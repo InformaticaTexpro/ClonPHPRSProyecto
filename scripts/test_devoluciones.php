@@ -1,0 +1,479 @@
+<?php
+declare(strict_types=1);
+
+require_once dirname(__DIR__) . '/api/bootstrap.php';
+
+if (PHP_SAPI !== 'cli' || !in_array(env('DB_HOST'), ['localhost', '127.0.0.1', '::1'], true)) {
+    exit("Esta prueba requiere PHP CLI y MariaDB local.\n");
+}
+
+if (($argv[1] ?? '') === '--softland') {
+    try {
+        $lector = new DevolucionesSoftlandService(new Database());
+        $tipo = $argv[2] ?? 'FACTURA';
+        $folio = $argv[3] ?? '';
+        if (!in_array($tipo, ['FACTURA','GUIA'], true) || !ctype_digit($folio)) {
+            throw new RuntimeException('Uso: php scripts/test_devoluciones.php --softland FACTURA|GUIA folio [bodega]', 422);
+        }
+        $doc = $lector->documento($tipo, $folio, $argv[4] ?? null);
+        if (!$doc['nroint_origen'] || !$doc['lineas']) throw new RuntimeException('Documento sin identidad o líneas.', 422);
+        echo "Softland READ ONLY: 1 comprobación correcta.\n";
+        exit(0);
+    } catch (Throwable $error) {
+        echo 'Softland READ ONLY: ', $error->getMessage(), PHP_EOL;
+        exit(1);
+    }
+}
+
+$admin = (new Database())->mysql();
+$schema = 'test_devoluciones_' . bin2hex(random_bytes(8));
+$original = $_ENV['DB_NAME'] ?? null;
+$creado = false;
+$comprobaciones = 0;
+$salida = 0;
+
+function comprobar(bool $ok, string $caso): void
+{
+    global $comprobaciones;
+    if (!$ok) throw new RuntimeException("Falló: $caso");
+    $comprobaciones++;
+}
+
+function rechaza(int $codigo, callable $operacion, string $caso): void
+{
+    try {
+        $operacion();
+    } catch (RuntimeException $error) {
+        comprobar($error->getCode() === $codigo, "$caso (HTTP {$error->getCode()})");
+        return;
+    }
+    throw new RuntimeException("Falló: $caso aceptado indebidamente.");
+}
+
+function items(int $linea, mixed $cantidad, int $motivo): array
+{
+    return ['linea_origen' => $linea, 'cantidad_solicitada' => $cantidad, 'motivo_id' => $motivo];
+}
+
+function fisico(int $item, mixed $cantidad): array
+{
+    return ['items' => [['devolucion_item_id' => $item, 'cantidad' => $cantidad]]];
+}
+
+function fixtureDocumento(string $tipo, string $folio, ?string $bodega, ?int $nroInt = null): array
+{
+    $coincidencias = match ("$tipo:$folio") {
+        'FACTURA:100' => [[101, '01'], [102, '02']],
+        'FACTURA:101' => [[103, '01']],
+        'FACTURA:110', 'FACTURA:111', 'FACTURA:112', 'FACTURA:113', 'FACTURA:114', 'FACTURA:115' => [[(int)$folio + 100, '01']],
+        'GUIA:200' => [[201, '01']],
+        'NOTA_CREDITO:500' => [[501, '01']],
+        'GUIA_ENTRADA:701' => [[601, '102']],
+        default => [],
+    };
+    foreach ($coincidencias as [$identidad, $almacen]) {
+        if (($bodega !== null && $bodega !== $almacen) || ($nroInt !== null && $nroInt !== $identidad)) continue;
+        return [
+            'tipo_documento_origen' => $tipo, 'tipo_softland' => ['FACTURA'=>'F','GUIA'=>'S','NOTA_CREDITO'=>'N','GUIA_ENTRADA'=>'E'][$tipo],
+            'folio_origen' => $folio, 'nroint_origen' => $identidad, 'fecha_documento_origen' => '2026-11-24',
+            'bodega_origen' => $almacen, 'rut_cliente' => '11.111.111-1', 'codaux_cliente' => '11111111',
+            'cliente_nombre' => 'Cliente de prueba', 'codigo_vendedor' => '09', 'vendedor_nombre' => 'Ventas prueba',
+            'lineas' => [
+                ['linea_origen'=>1,'codigo_producto'=>'DEMO1','descripcion_producto'=>'Producto 1','unidad'=>'KG','cantidad_documento'=>'10.0000'],
+                ['linea_origen'=>2,'codigo_producto'=>'DEMO1','descripcion_producto'=>'Producto repetido en otra línea','unidad'=>'KG','cantidad_documento'=>'25.0000'],
+                ['linea_origen'=>3,'codigo_producto'=>'DEMO3','descripcion_producto'=>'Tercer producto','unidad'=>'KG','cantidad_documento'=>'8.0000'],
+            ],
+        ];
+    }
+    throw new RuntimeException('Documento no encontrado.', 404);
+}
+
+if (($argv[1] ?? '') === '--worker') {
+    $nombre = $argv[2] ?? '';
+    $folio = $argv[3] ?? '';
+    if (!preg_match('/^test_devoluciones_[0-9a-f]{16}$/D', $nombre) || !in_array($folio, ['110','111','112'], true)) exit(2);
+    $_ENV['DB_NAME'] = $nombre;
+    $svc = new DevolucionesService(new Database(), 'fixtureDocumento');
+    while (microtime(true) < (float)$argv[4]) usleep(5000);
+    try {
+        $fila = $svc->guardar(['id'=>1,'area'=>'facturacion'], [
+            'documento'=>['tipo'=>'FACTURA','folio'=>$folio], 'items'=>[items(1, 6, 1)],
+        ]);
+        echo json_encode(['status'=>201,'numero'=>$fila['numero']]);
+    } catch (Throwable $error) {
+        echo json_encode(['status'=>(int)$error->getCode()]);
+    }
+    exit;
+}
+
+function paralelos(string $schema, string ...$folios): array
+{
+    $inicio = (string)(microtime(true) + 0.6);
+    $procesos = [];
+    try {
+        foreach ($folios as $folio) {
+            $proc = proc_open([PHP_BINARY, __FILE__, '--worker', $schema, $folio, $inicio],
+                [0=>['pipe','r'], 1=>['pipe','w'], 2=>['pipe','w']], $canales);
+            if (!is_resource($proc)) throw new RuntimeException('No se pudo iniciar el trabajador de prueba.');
+            fclose($canales[0]);
+            $procesos[] = [$proc, $canales[1], $canales[2]];
+        }
+        $respuestas = [];
+        foreach ($procesos as [$proc, $stdout, $stderr]) {
+            $respuestas[] = json_decode(stream_get_contents($stdout), true, 512, JSON_THROW_ON_ERROR);
+        }
+        return $respuestas;
+    } finally {
+        foreach ($procesos as [$proc, $stdout, $stderr]) {
+            fclose($stdout);
+            fclose($stderr);
+            proc_close($proc);
+        }
+    }
+}
+
+function peticion(string $base, string $ruta, ?string $token = null, ?array $multipart = null): array
+{
+    $curl = curl_init($base . $ruta);
+    curl_setopt_array($curl, [CURLOPT_RETURNTRANSFER=>true, CURLOPT_CONNECTTIMEOUT_MS=>250, CURLOPT_TIMEOUT=>4, CURLOPT_PROXY=>'']);
+    if ($token !== null) curl_setopt($curl, CURLOPT_HTTPHEADER, ['Authorization: Bearer ' . $token]);
+    if ($multipart !== null) curl_setopt($curl, CURLOPT_POSTFIELDS, $multipart);
+    $body = curl_exec($curl);
+    $status = (int)curl_getinfo($curl, CURLINFO_RESPONSE_CODE);
+    curl_close($curl);
+    return [$status, $body];
+}
+
+function probarHttp(string $schema, PDO $pdo, int $id, int $itemId, int $otroDev): void
+{
+    $socket = stream_socket_server('tcp://127.0.0.1:0');
+    if (!$socket) throw new RuntimeException('No se pudo reservar un puerto local para la prueba HTTP.');
+    $host = stream_socket_get_name($socket, false);
+    fclose($socket);
+    $base = 'http://' . $host . '/api/devoluciones';
+    $dir = sys_get_temp_dir() . DIRECTORY_SEPARATOR . $schema;
+    if (!mkdir($dir, 0700)) throw new RuntimeException('No se pudo crear la carpeta temporal de prueba.');
+    $router = $dir . DIRECTORY_SEPARATOR . 'router.php';
+    $storage = $dir . DIRECTORY_SEPARATOR . 'adjuntos';
+    $bootstrap = var_export(dirname(__DIR__) . '/api/bootstrap.php', true);
+    $servidor = null;
+    try {
+        file_put_contents($router, "<?php require $bootstrap; " . <<<'PHP'
+            $_ENV['DB_NAME'] = (string)getenv('DEV_TEST_SCHEMA');
+            $_ENV['JWT_SECRET'] = (string)getenv('DEV_TEST_JWT');
+            $_ENV['DEVOLUCIONES_STORAGE_DIR'] = (string)getenv('DEV_TEST_STORAGE');
+            (new ApiApplication())->run();
+            PHP);
+        $secret = bin2hex(random_bytes(32));
+        $env = array_replace(getenv(), ['DEV_TEST_SCHEMA'=>$schema, 'DEV_TEST_JWT'=>$secret, 'DEV_TEST_STORAGE'=>$storage]);
+        $servidor = proc_open([PHP_BINARY, '-d', 'upload_tmp_dir=' . $dir, '-d', 'display_errors=0', '-S', $host, $router], [
+            0=>['pipe','r'], 1=>['file', $dir . '/http.out', 'w'], 2=>['file', $dir . '/http.err', 'w'],
+        ], $canales, null, $env);
+        if (!is_resource($servidor)) throw new RuntimeException('No se pudo iniciar el servidor HTTP local de prueba.');
+        fclose($canales[0]);
+        $status = 0;
+        for ($i = 0; $i < 40 && !$status; $i++) {
+            [$status] = peticion($base, '/catalogos');
+            if (!$status) usleep(50000);
+        }
+        comprobar($status === 401, 'ruta API exige autenticación');
+        $token = Security::jwt_encode_session(['sub'=>1], $secret);
+        $ajeno = Security::jwt_encode_session(['sub'=>5], $secret);
+        comprobar(peticion($base, '/catalogos', $token)[0] === 200, 'ruta API registrada y autentica Facturación');
+        comprobar((int)$pdo->query('SELECT COUNT(*) FROM menu')->fetchColumn() === 0, 'autenticación de Devoluciones lee los menús');
+        [$status, $body] = peticion($base, "/$id/resoluciones", $token);
+        $resolucion = json_decode($body, true, 512, JSON_THROW_ON_ERROR)['datos'][0] ?? [];
+        comprobar($status === 200 && $resolucion['items'][0]['cantidad'] === '2.0000', 'ruta API consulta resoluciones y cantidades');
+        $png = dirname(__DIR__) . '/src/assets/images/Isotipo-TEXPRO_fondo_blanco.png';
+        [$status, $body] = peticion($base, "/$id/adjuntos", $token, [
+            'contexto'=>'ITEM','devolucion_item_id'=>(string)$itemId, 'archivo'=>new CURLFile($png, 'image/png', 'respaldo.png'),
+        ]);
+        comprobar($status === 201, "carga multipart real (HTTP $status)");
+        $meta = json_decode($body, true, 512, JSON_THROW_ON_ERROR)['datos'];
+        comprobar($meta['nombre_original'] === 'respaldo.png' && $meta['sha256'] === hash_file('sha256', $png), 'metadata y SHA-256 del adjunto');
+        [$status, $body] = peticion($base, "/$id/adjuntos", $token);
+        $listado = json_decode($body, true, 512, JSON_THROW_ON_ERROR)['datos'];
+        comprobar($status === 200 && count($listado) === 1 && !isset($listado[0]['ruta']), 'listado de adjuntos sin ruta privada');
+        $ruta = "/$id/adjuntos/" . $meta['id'];
+        [$status, $body] = peticion($base, $ruta, $token);
+        comprobar($status === 200 && $body === file_get_contents($png), 'descarga autenticada reproduce el archivo');
+        comprobar(peticion($base, $ruta, $ajeno)[0] === 403, 'otro vendedor no descarga adjunto');
+        comprobar(peticion($base, "/$otroDev/adjuntos/" . $meta['id'], $token)[0] === 404, 'adjunto no pertenece a otro expediente');
+    } finally {
+        if (is_resource($servidor)) {
+            proc_terminate($servidor);
+            proc_close($servidor);
+        }
+        foreach (glob($storage . DIRECTORY_SEPARATOR . '*.bin') ?: [] as $archivo) unlink($archivo);
+        if (is_dir($storage)) rmdir($storage);
+        foreach ([$router, $dir . '/http.out', $dir . '/http.err'] as $archivo) if (is_file($archivo)) unlink($archivo);
+        rmdir($dir);
+    }
+}
+
+try {
+    $admin->exec("CREATE DATABASE `$schema` CHARACTER SET utf8mb4 COLLATE utf8mb4_general_ci");
+    $creado = true;
+    $_ENV['DB_NAME'] = $schema;
+    $db = new Database();
+    $pdo = $db->mysql();
+    $pdo->exec("CREATE TABLE usuario (
+        id BIGINT PRIMARY KEY, nombre VARCHAR(150), email VARCHAR(254), area VARCHAR(40),
+        is_active TINYINT NOT NULL DEFAULT 1, is_admin TINYINT NOT NULL DEFAULT 0
+    ) ENGINE=InnoDB;
+    CREATE TABLE perfil (id INT PRIMARY KEY, codigo VARCHAR(40), activo TINYINT, nombre VARCHAR(100), descripcion VARCHAR(150));
+    CREATE TABLE usuario_perfil (usuario_id BIGINT, perfil_id INT, activo TINYINT);
+    CREATE TABLE usuario_vendedor (usuario_id BIGINT, cod_vendedor VARCHAR(30), tipo CHAR(1));
+    CREATE TABLE menu (id INT PRIMARY KEY, codigo VARCHAR(60), nombre VARCHAR(100), url VARCHAR(255), icono VARCHAR(100),
+        grupo VARCHAR(50), orden INT, activo TINYINT);
+    CREATE TABLE usuario_menu (usuario_id BIGINT, menu_id INT, activo TINYINT);
+    CREATE TABLE perfil_menu (perfil_id INT, menu_id INT, activo TINYINT);
+    INSERT INTO usuario (id,nombre,email,area) VALUES
+        (1,'Facturación prueba','facturacion@example.invalid','facturacion'),
+        (2,'Ventas prueba','ventas@example.invalid','ventas'),
+        (3,'Bodega prueba','bodega@example.invalid',''),
+        (4,'Administración prueba','admin@example.invalid','administracion'),
+        (5,'Ventas ajeno','ajeno@example.invalid','ventas'),
+        (6,'Ejecutivo prueba','ejecutivo@example.invalid','facturacion');
+    INSERT INTO perfil VALUES (1,'bodega',1,'Bodega','Perfil de prueba');
+    INSERT INTO usuario_perfil VALUES (3,1,1);
+    INSERT INTO usuario_vendedor VALUES (2,'09','P'), (5,'99','P');");
+    $migrations = dirname(__DIR__) . '/database/migrations/';
+    $catalogos = file_get_contents($migrations . '001_devoluciones_catalogos.sql');
+    $pdo->exec($catalogos);
+    $pdo->exec(file_get_contents($migrations . '002_devoluciones_nucleo.sql'));
+    $pdo->exec($catalogos);
+    $tablas = $pdo->query("SHOW TABLES LIKE 'devolucion%'")->fetchAll(PDO::FETCH_COLUMN);
+    comprobar(count($tablas) === 17, '17 tablas en MariaDB y seeds reaplicables');
+
+    $service = new DevolucionesService($db, 'fixtureDocumento', static function (string $evento) use ($pdo): void {
+        if ($pdo->inTransaction()) throw new Error('Notificación dentro de transacción.');
+        if ($evento === 'RESPALDO_SOLICITADO') throw new RuntimeException('Falla de notificación simulada.');
+    });
+    $fact = ['id'=>1,'nombre'=>'Facturación prueba','area'=>'facturacion'];
+    $ventas = ['id'=>2,'nombre'=>'Ventas prueba','area'=>'ventas','vendedores'=>[['cod_vendedor'=>'09']]];
+    $ajeno = ['id'=>5,'nombre'=>'Ventas ajeno','area'=>'ventas','vendedores'=>[['cod_vendedor'=>'99']]];
+    $bodega = ['id'=>3,'nombre'=>'Bodega prueba','perfiles'=>[['codigo'=>'bodega']]];
+    $administracion = ['id'=>4,'nombre'=>'Administración prueba','area'=>'administracion'];
+    $catalogos = $service->catalogos($fact);
+    $motivos = array_column($catalogos['motivos'], null, 'codigo');
+    $destinos = array_column($catalogos['destinos'], null, 'codigo');
+    $resoluciones = array_column($catalogos['resoluciones'], null, 'codigo');
+    comprobar(count($motivos) === 6 && count($catalogos['responsabilidades']) === 4, 'catálogos de motivos y responsabilidades');
+    comprobar((int)$motivos['DEV06']['requiere_calidad_default'] === 1 && !(int)$motivos['DEV01']['requiere_calidad_default'], 'DEV06 activa Calidad');
+    comprobar((int)$destinos['PNC']['bloquea_venta'] === 1 && (int)$destinos['PNC']['requiere_calidad'] === 1 && isset($destinos['DISPOSICION']), 'catálogo PNC y Disposición');
+    comprobar(!$resoluciones['ANULAR_GUIA']['requiere_documento'] && !$resoluciones['ANULAR_GUIA']['aplica_factura']
+        && $resoluciones['REENVIO']['aplica_factura'] && $resoluciones['REENVIO']['aplica_guia'], 'contrato de resoluciones');
+    $m1 = (int)$motivos['DEV01']['id'];
+    $m6 = (int)$motivos['DEV06']['id'];
+
+    $factura = ['tipo'=>'FACTURA','folio'=>'100'];
+    $guia = ['tipo'=>'GUIA','folio'=>'200'];
+    comprobar($service->buscar($fact, $factura)['nroint_origen'] === 101, 'factura por primera coincidencia');
+    comprobar($service->buscar($fact, $factura + ['bodega'=>'02'])['nroint_origen'] === 102, 'factura refinada por bodega');
+    comprobar($service->buscar($fact, $guia)['tipo_softland'] === 'S', 'guía');
+    rechaza(404, fn() => $service->buscar($fact, ['tipo'=>'GUIA','folio'=>'999']), 'folio inexistente');
+    rechaza(401, fn() => $service->catalogos([]), 'autenticación');
+    rechaza(403, fn() => $service->guardar($ventas, []), 'Ventas no crea expediente');
+    rechaza(422, fn() => $service->guardar($fact, ['documento'=>$factura,'items'=>[items(1, 0, $m1)]]), 'cantidad cero');
+    $a = $service->guardar($fact, [
+        'documento'=>$factura, 'items'=>[items(1, 10, $m1),items(2, '2.5000', $m6)],
+        'estado_comercial'=>'CERRADA', 'creado_por_usuario_id'=>5,
+    ]);
+    $id = (int)$a['id'];
+    comprobar($a['numero'] === 'DEV-' . date('Y') . '-000001', 'primer correlativo y rollback previo');
+    comprobar($a['estado_comercial'] === 'BORRADOR' && (int)$a['creado_por_usuario_id'] === 1, 'estado y autor vienen del servidor');
+    comprobar((int)$a['nroint_origen'] === 101 && $a['cliente_nombre'] === 'Cliente de prueba', 'snapshot persistido');
+    comprobar(count($a['items']) === 2 && $a['items'][1]['cantidad_solicitada'] === '2.5000'
+        && (int)$a['items'][1]['requiere_calidad'] === 1, 'múltiples líneas, motivos distintos y devolución parcial');
+    rechaza(409, fn() => $service->guardar($fact, ['documento'=>$factura,'items'=>[items(1, 1, $m1)]]), 'sobredevolución histórica');
+    rechaza(409, fn() => $service->guardar($fact, ['documento'=>$factura,'items'=>[items(2, 23, $m1)]]), 'saldo de una línea parcial');
+    $otro = $service->guardar($fact, ['documento'=>$factura+['bodega'=>'02'],'items'=>[items(1, 1, $m1)]]);
+    comprobar($otro['numero'] === 'DEV-' . date('Y') . '-000002', 'segundo correlativo sin consumir números por errores');
+    $otroId = (int)$otro['id'];
+    $otroItem = (int)$otro['items'][0]['id'];
+    rechaza(409, fn() => $service->comercial($fact, $id, 'autorizar', []), 'transición inválida');
+    rechaza(422, fn() => $service->comercial($fact, $otroId, 'rechazar', []), 'rechazo exige motivo');
+    comprobar($service->comercial($fact, $otroId, 'rechazar', ['motivo'=>'Documento incorrecto'])['motivo_rechazo'] === 'Documento incorrecto', 'rechazo auditable');
+    $reutilizado = $service->guardar($fact, ['documento'=>$factura+['bodega'=>'02'],'items'=>[items(1, 10, $m1)]]);
+    comprobar($reutilizado['estado_comercial'] === 'BORRADOR', 'rechazado no consume saldo');
+    $service->comercial($fact, (int)$reutilizado['id'], 'anular', ['motivo'=>'Prueba']);
+    $reutilizado = $service->guardar($fact, ['documento'=>$factura+['bodega'=>'02'],'items'=>[items(1, 10, $m1)]]);
+    comprobar($reutilizado['estado_comercial'] === 'BORRADOR', 'anulado tampoco consume saldo');
+    $editado = $service->guardar($fact, ['items'=>[items(1, 10, $m1),items(2, '2.5000', $m6)],'observaciones'=>'Revisado'], $id);
+    comprobar($editado['numero'] === $a['numero'] && $editado['observaciones'] === 'Revisado' && $editado['items'][0]['id'] === $a['items'][0]['id'], 'edición conserva identidad');
+    comprobar((int)$service->asignar($administracion, $id, ['ejecutivo_usuario_id'=>6])['ejecutivo_usuario_id'] === 6, 'asignación por Administración');
+
+    $r = $service->solicitarRespaldo($fact, $id, ['motivo_solicitud'=>'Confirmar datos','fecha_limite'=>'2026-12-30']);
+    $rid = (int)$r['respaldo_id'];
+    comprobar($r['estado_comercial'] === 'PENDIENTE_RESPALDO' && (int)$r['responsable_usuario_id'] === 2, 'respaldo solicitado al vendedor relacionado');
+    comprobar($pdo->query("SELECT estado FROM devolucion_email_log WHERE evento='RESPALDO_SOLICITADO' AND devolucion_id=$id")->fetchColumn() === 'ERROR', 'falla de notificación posterior al commit');
+    comprobar($service->consultar($fact, $id)['estado_comercial'] === 'PENDIENTE_RESPALDO', 'falla conserva negocio');
+    rechaza(403, fn() => $service->gestionarRespaldo($ajeno, $id, $rid, 'responder', ['respuesta'=>'No']), 'otro vendedor no responde');
+    comprobar(count($service->listar($ventas, [])) === 1 && !$service->listar($ajeno, []), 'listado limitado al vendedor');
+    $respuesta = $service->gestionarRespaldo($ventas, $id, $rid, 'responder', ['respuesta'=>'Confirmado']);
+    comprobar($respuesta['estado_comercial'] === 'EN_REVISION' && (int)$respuesta['responsable_usuario_id'] === 6, 'respaldo vuelve al ejecutivo');
+    $service->gestionarRespaldo($fact, $id, $rid, 'validar', []);
+    comprobar($service->consultar($fact, $id)['respaldos'][0]['estado'] === 'VALIDADO', 'respaldo validado');
+    $autorizado = $service->comercial($fact, $id, 'autorizar', []);
+    comprobar($autorizado['estado_fisico'] === 'NO_RECIBIDO' && $autorizado['estado_comercial'] === 'AUTORIZADA', 'autorización independiente del físico');
+
+    $nc = ['resolucion_tipo_id'=>$resoluciones['NOTA_CREDITO']['id'],'resolucion_documento_folio'=>'500','resolucion_fuente'=>'SOFTLAND'];
+    $i1 = (int)$a['items'][0]['id'];
+    $i2 = (int)$a['items'][1]['id'];
+    rechaza(409, fn() => $service->resolver($fact, $id, $nc + fisico($i1, 1)), 'NC antes de recepción');
+    rechaza(403, fn() => $service->recibir($fact, $id, fisico($i1, 1)), 'Facturación no realiza recepción física');
+    rechaza(422, fn() => $service->recibir($bodega, $id, fisico($otroItem, 1)), 'ítem ajeno');
+    $parcial = $service->recibir($bodega, $id, fisico($i1, 4));
+    comprobar($parcial['estado_fisico'] === 'RECEPCION_PARCIAL', 'recepción 4 de 10');
+    rechaza(409, fn() => $service->resolver($fact, $id, $nc + fisico($i1, 5)), 'NC por más de las 4 unidades recibidas');
+    $ncParcial = $service->resolver($fact, $id, $nc + fisico($i1, 4));
+    comprobar($ncParcial['resolucion']['documento_nroint'] == 501 && $ncParcial['estado_comercial'] === 'AUTORIZADA'
+        && $ncParcial['resolucion']['items'][0]['cantidad'] === '4.0000', 'NC parcial por 4 con resto pendiente');
+    $ncManual = array_replace($nc, ['resolucion_documento_folio'=>'501','resolucion_fuente'=>'MANUAL']);
+    rechaza(409, fn() => $service->resolver($fact, $id, $ncManual + fisico($i1, 1)), 'no se puede resolver una unidad adicional sin recepción');
+    $completo = $service->recibir($bodega, $id, ['items'=>[
+        ['devolucion_item_id'=>$i1,'cantidad'=>6], ['devolucion_item_id'=>$i2,'cantidad'=>'2.5000','lote'=>'LOTE-1'],
+    ]]);
+    comprobar($completo['estado_fisico'] === 'RECIBIDO' && count($service->consultar($bodega, $id, 'recepciones')) === 2, 'segunda recepción y totales');
+    rechaza(409, fn() => $service->recibir($bodega, $id, fisico($i1, 1)), 'no admite recibir 11 de 10');
+    $solucionCompleta = $service->resolver($fact, $id, $ncManual + ['items'=>[
+        ['devolucion_item_id'=>$i1,'cantidad'=>6], ['devolucion_item_id'=>$i2,'cantidad'=>'2.5000'],
+    ]]);
+    comprobar($solucionCompleta['estado_comercial'] === 'RESUELTA' && count($solucionCompleta['resolucion']['items']) === 2,
+        'NC cubre dos ítems bajo el mismo documento, sin esperar Calidad');
+    rechaza(409, fn() => $service->cerrar($fact, $id), 'cierre sin movimientos');
+
+    $bod102 = ['destino_fisico_id'=>$destinos['BOD102']['id']];
+    $pnc = ['destino_fisico_id'=>$destinos['PNC']['id']];
+    rechaza(422, fn() => $service->mover($bodega, $id, $bod102 + fisico($i1, 4)), 'BOD102 exige guía de entrada');
+    rechaza(422, fn() => $service->mover($bodega, $id, $pnc + fisico($i1, 6)), 'PNC exige guía de entrada');
+    rechaza(422, fn() => $service->mover($bodega, $id, $pnc + ['documento_folio'=>'702'] + fisico($i1, 6)), 'PNC exige bodega de destino explícita');
+    $service->mover($bodega, $id, $bod102 + ['documento_folio'=>'701','fuente_documento'=>'SOFTLAND'] + fisico($i1, 4));
+    rechaza(409, fn() => $service->mover($bodega, $id, $pnc + ['documento_folio'=>'702','bodega_destino'=>'99'] + fisico($i1, 7)), 'cantidad movida no supera recibida');
+    $derivado = $service->mover($bodega, $id, $pnc + ['documento_folio'=>'702','bodega_destino'=>'99','items'=>[
+        ['devolucion_item_id'=>$i1,'cantidad'=>6], ['devolucion_item_id'=>$i2,'cantidad'=>'2.5000'],
+    ]]);
+    $movimientos = $service->consultar($fact, $id, 'movimientos');
+    comprobar($derivado['estado_fisico'] === 'DERIVADO' && array_column($movimientos,'documento_folio') === ['701','702'], 'dos destinos y dos guías en un solo DEV');
+    comprobar($movimientos[0]['fuente_documento'] === 'SOFTLAND' && $movimientos[1]['fuente_documento'] === 'MANUAL', 'fuentes documentales trazadas');
+    comprobar((int)$service->consultar($fact, $id)['items'][0]['requiere_calidad'] === 1, 'derivar a PNC activa Calidad');
+    $cerrado = $service->cerrar($fact, $id);
+    comprobar($cerrado['estado_comercial'] === 'CERRADA' && $cerrado['estado_fisico'] === 'CERRADO' && (int)$cerrado['cerrado_por_usuario_id'] === 1, 'cierre integral');
+    $historial = array_column($service->consultar($fact, $id, 'historial'), null, 'accion');
+    comprobar(isset($historial['DERIVADO_102'],$historial['DERIVADO_PNC'],$historial['RESPALDO_RESPONDIDO'],$historial['RECEPCION_PARCIAL'],$historial['DEV_CERRADO']), 'historial de movimientos y transiciones');
+    comprobar($historial['CALIDAD_REQUERIDA']['usuario_id'] === null && $historial['CALIDAD_REQUERIDA']['usuario_nombre'] === 'SISTEMA', 'auditoría de sistema');
+    comprobar($historial['AUTORIZADO']['area'] === 'FACTURACION' && (int)$historial['AUTORIZADO']['usuario_id'] === 1
+        && $historial['AUTORIZADO']['estado_comercial_anterior'] === 'EN_REVISION' && $historial['AUTORIZADO']['creado_en'] !== '', 'auditoría de actor, área, fecha y estado');
+
+    $g = $service->guardar($fact, ['documento'=>$guia,'items'=>[items(1, 1, $m1)]]);
+    $gid = (int)$g['id'];
+    $service->comercial($fact, $gid, 'revisar', []);
+    $service->comercial($fact, $gid, 'autorizar', []);
+    $anular = ['resolucion_tipo_id'=>$resoluciones['ANULAR_GUIA']['id']];
+    rechaza(422, fn() => $service->resolver($fact, $gid, $anular), 'anular guía exige estado final');
+    rechaza(422, fn() => $service->resolver($fact, $gid, $nc), 'NC no aplica a guía');
+    $anulada = $service->resolver($fact, $gid, $anular + ['estado_guia_final'=>'ANULADA']);
+    comprobar($anulada['estado_comercial'] === 'RESUELTA' && $anulada['resolucion']['documento_folio'] === null
+        && $anulada['resolucion']['documento_nroint'] === null && $anulada['estado_fisico'] === 'NO_RECIBIDO', 'anulación completa sin documento nuevo e independiente de recepción');
+    comprobar($anulada['resolucion']['alcance'] === 'DOCUMENTO_COMPLETO' && $anulada['resolucion']['items'] === [], 'ANULAR_GUIA carece de asignaciones parciales');
+    rechaza(422, fn() => $service->resolver($fact, $gid, $anular + ['estado_guia_final'=>'ANULADA','alcance'=>'ITEMS']), 'no existe anulación por línea');
+    rechaza(422, fn() => $service->resolver($fact, $gid, $anular + ['estado_guia_final'=>'ANULADA'] + fisico((int)$g['items'][0]['id'], 1)), 'anulación completa rechaza ítems enviados');
+    comprobar(in_array('GUIA_ANULADA', array_column($service->consultar($fact, $gid, 'historial'), 'accion'), true), 'historial de anulación de guía');
+    $f = $service->guardar($fact, ['documento'=>['tipo'=>'FACTURA','folio'=>'101'],'items'=>[items(2, 2, $m1)]]);
+    $fid = (int)$f['id'];
+    $service->comercial($fact, $fid, 'revisar', []);
+    $service->comercial($fact, $fid, 'autorizar', []);
+    rechaza(422, fn() => $service->resolver($fact, $fid, $anular + ['estado_guia_final'=>'ANULADA']), 'anular guía no aplica a factura');
+    rechaza(422, fn() => $service->adjuntar($fact, $fid, ['contexto'=>'DEV'], []), 'adjunto exige carga HTTP');
+    rechaza(404, fn() => $service->descargar($fact, $fid, 1), 'adjunto ausente');
+
+    comprobar(count($service->buscar($fact, ['tipo'=>'FACTURA','folio'=>'101'])['lineas']) === 3, 'factura de tres productos');
+    $productoB = (int)$f['items'][0]['id'];
+    $service->recibir($bodega, $fid, fisico($productoB, 2));
+    $soloB = $service->resolver($fact, $fid, $nc + fisico($productoB, 2));
+    comprobar($soloB['estado_comercial'] === 'RESUELTA' && $soloB['resolucion']['items'] === [
+        ['devolucion_item_id'=>$productoB,'cantidad'=>'2.0000'],
+    ], 'NC de dos unidades del único producto devuelto');
+
+    $crearAutorizada = static function (string $folio, array $lineas) use ($service, $fact): array {
+        $dev = $service->guardar($fact, ['documento'=>['tipo'=>'FACTURA','folio'=>$folio], 'items'=>$lineas]);
+        $id = (int)$dev['id'];
+        $service->comercial($fact, $id, 'revisar', []);
+        $service->comercial($fact, $id, 'autorizar', []);
+        return $dev;
+    };
+    $dosItems = $crearAutorizada('115', [items(1, 10, $m1), items(2, 5, $m1)]);
+    $dosId = (int)$dosItems['id'];
+    [$dosA, $dosB] = array_map('intval', array_column($dosItems['items'], 'id'));
+    $service->recibir($bodega, $dosId, fisico($dosA, 10));
+    $ncDeA = $service->resolver($fact, $dosId, $nc + fisico($dosA, 10));
+    comprobar($ncDeA['estado_comercial'] === 'AUTORIZADA' && $ncDeA['resolucion']['items'][0]['cantidad'] === '10.0000'
+        && $service->consultar($fact, $dosId)['items'][1]['cantidad_recibida'] === '0.0000', 'una NC cubre A antes de recibir B');
+    rechaza(409, fn() => $service->resolver($fact, $dosId, $ncManual + fisico($dosB, 1)), 'NC para B aún no recibido');
+
+    $mixto = $crearAutorizada('113', [items(1, 10, $m1), items(2, 5, $m1), items(3, 8, $m1)]);
+    $mixtoId = (int)$mixto['id'];
+    [$ma, $mb, $mc] = array_map('intval', array_column($mixto['items'], 'id'));
+    $service->recibir($bodega, $mixtoId, fisico($ma, 10));
+    $parte = $service->resolver($fact, $mixtoId, $nc + fisico($ma, 10));
+    comprobar($parte['estado_comercial'] === 'AUTORIZADA' && $parte['estado_fisico'] === 'RECEPCION_PARCIAL',
+        'NC completa de A con B y C sin recibir');
+    rechaza(409, fn() => $service->cerrar($fact, $mixtoId), 'cierre con cantidades comerciales pendientes');
+    rechaza(422, fn() => $service->resolver($fact, $mixtoId, $ncManual + fisico($productoB, 1)), 'resolución no admite ítem ajeno');
+    $reenvio = ['resolucion_tipo_id'=>$resoluciones['REENVIO']['id'],'resolucion_documento_folio'=>'900'];
+    $sinModificacion = ['resolucion_tipo_id'=>$resoluciones['SIN_MODIFICACION']['id']];
+    $service->recibir($bodega, $mixtoId, fisico($mb, 5));
+    $reenviado = $service->resolver($fact, $mixtoId, $reenvio + fisico($mb, 5));
+    comprobar($reenviado['estado_comercial'] === 'AUTORIZADA' && $reenviado['resolucion']['documento_folio'] === '900',
+        'reenvío de B coexiste con NC de A y deja C pendiente');
+    $service->recibir($bodega, $mixtoId, fisico($mc, 8));
+    $terminado = $service->resolver($fact, $mixtoId, $sinModificacion + fisico($mc, 8));
+    comprobar($terminado['estado_comercial'] === 'RESUELTA' && $terminado['resolucion']['documento_folio'] === null,
+        'C sin modificación completa la cobertura comercial');
+    $detalles = $service->consultar($fact, $mixtoId, 'resoluciones');
+    comprobar(array_map('intval', array_column($detalles, 'secuencia')) === [1,2,3]
+        && count($service->consultar($fact, $mixtoId)['resoluciones']) === 3, 'resoluciones enumeradas y visibles en detalle');
+    $historiaMixta = array_column($service->consultar($fact, $mixtoId, 'historial'), null, 'accion');
+    $detalleNc = json_decode($historiaMixta['NOTA_CREDITO_REGISTRADA']['detalle_json'], true, 512, JSON_THROW_ON_ERROR)['resolucion'];
+    comprobar($detalleNc['tipo_codigo'] === 'NOTA_CREDITO' && $detalleNc['documento_folio'] === '500'
+        && $detalleNc['items'][0]['cantidad'] === '10.0000' && (int)$historiaMixta['NOTA_CREDITO_REGISTRADA']['usuario_id'] === 1,
+        'historial audita resolución, tipo, folio, ítem, cantidad y usuario');
+    comprobar(isset($historiaMixta['REENVIO_REGISTRADO'],$historiaMixta['SIN_MODIFICACION_REGISTRADA'])
+        && $pdo->query("SELECT estado FROM devolucion_email_log WHERE devolucion_id=$mixtoId AND evento='SIN_MODIFICACION_REGISTRADA'")->fetchColumn() === 'PENDIENTE',
+        'eventos por tipo y bitácora posterior al commit');
+
+    $doble = $crearAutorizada('114', [items(1, 10, $m1), items(2, 5, $m1)]);
+    $dobleId = (int)$doble['id'];
+    [$da, $dbItem] = array_map('intval', array_column($doble['items'], 'id'));
+    $service->recibir($bodega, $dobleId, fisico($da, 10));
+    rechaza(409, fn() => $service->resolver($fact, $dobleId, $nc + ['items'=>[
+        ['devolucion_item_id'=>$da,'cantidad'=>4], ['devolucion_item_id'=>$dbItem,'cantidad'=>1],
+    ]]), 'resolución multítem se rechaza íntegra si una línea no tiene recepción');
+    comprobar(!$service->consultar($fact, $dobleId, 'resoluciones'), 'resolución inválida no deja cabecera');
+    $primeraNc = $service->resolver($fact, $dobleId, $nc + fisico($da, 4));
+    $segundaNc = $service->resolver($fact, $dobleId, $ncManual + fisico($da, 6));
+    comprobar($primeraNc['resolucion']['items'][0]['cantidad'] === '4.0000' && $segundaNc['resolucion']['items'][0]['cantidad'] === '6.0000',
+        'dos NC de 4 y 6 consumen las 10 unidades recibidas');
+    rechaza(409, fn() => $service->resolver($fact, $dobleId, $ncManual + fisico($da, 1)), 'tercera NC de una unidad supera el saldo');
+    $competencia = array_column(paralelos($schema, '110', '110'), 'status');
+    sort($competencia);
+    comprobar($competencia === [201,409], 'dos conexiones no sobredevuelven la misma línea');
+    $simultaneos = paralelos($schema, '111', '112');
+    comprobar(array_column($simultaneos, 'status') === [201,201] && $simultaneos[0]['numero'] !== $simultaneos[1]['numero'],
+        'dos documentos concurrentes reciben correlativos distintos');
+    probarHttp($schema, $pdo, $fid, (int)$f['items'][0]['id'], $id);
+    echo "$comprobaciones comprobaciones correctas.\n";
+} catch (Throwable $error) {
+    $mensaje = $error instanceof PDOException ? 'Error PDO en la base de pruebas (SQLSTATE ' . $error->getCode() . ').' : $error->getMessage();
+    fwrite(STDERR, $mensaje . ' Línea ' . $error->getLine() . ' del script/servicio.' . PHP_EOL);
+    $salida = 1;
+} finally {
+    unset($service, $db, $pdo);
+    if ($original !== null) $_ENV['DB_NAME'] = $original;
+    else unset($_ENV['DB_NAME']);
+    if ($creado && preg_match('/^test_devoluciones_[0-9a-f]{16}$/D', $schema)) {
+        $admin->exec("DROP DATABASE `$schema`");
+    }
+}
+exit($salida);

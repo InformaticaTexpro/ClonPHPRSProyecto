@@ -79,7 +79,7 @@ final class AuthService
         ];
     }
 
-    public function current_user_payload(string $token): array
+    public function current_user_payload(string $token, bool $inicializarMenus = true): array
     {
         $decoded = Security::jwt_decode($token, (string)env('JWT_SECRET', ''));
         $userId = (int)($decoded['sub'] ?? $decoded['id'] ?? 0);
@@ -97,7 +97,7 @@ final class AuthService
         }
 
         $vendedores = $this->load_vendedores($userId);
-        $menusData = $this->load_user_menus($userId);
+        $menusData = $this->load_user_menus($userId, $inicializarMenus);
 
         return $this->build_payload(
             $user,
@@ -156,9 +156,9 @@ final class AuthService
         }, $rows));
     }
 
-    private function load_user_menus(int $userId): array
+    private function load_user_menus(int $userId, bool $inicializarMenus = true): array
     {
-        $this->ensure_common_menus();
+        if ($inicializarMenus) $this->ensure_common_menus();
         $menusDirectos = $this->db->fetchAll(
             'SELECT DISTINCT
                 m.id, m.codigo, m.nombre, m.url, m.icono, m.grupo, m.orden
