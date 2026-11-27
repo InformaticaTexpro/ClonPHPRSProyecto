@@ -5,7 +5,8 @@ return static function (string $method, string $path, array $query, array $body,
     $service = $services['devoluciones'];
     try {
         $actor = require_current_user(false);
-        if ($method === 'GET' && $path === '/contexto') json_response(['ok' => true, 'datos' => $service->contexto($actor)]);
+        $scope = $service->validarScope($actor, $query['scope'] ?? null);
+        if ($method === 'GET' && $path === '/contexto') json_response(['ok' => true, 'datos' => $service->contexto($actor, $scope)]);
         if ($method === 'GET' && $path === '/catalogos') json_response(['ok' => true, 'datos' => $service->catalogos($actor)]);
         if ($method === 'GET' && $path === '/documentos') json_response(['ok' => true, 'datos' => $service->buscar($actor, $query)]);
         if ($path === '/') {
@@ -25,12 +26,12 @@ return static function (string $method, string $path, array $query, array $body,
         }
         if ($method === 'GET') {
             if ($subpath === '' || in_array($subpath, ['/historial','/recepciones','/movimientos','/resoluciones','/adjuntos'], true)) {
-                json_response(['ok' => true, 'datos' => $service->consultar($actor, $id, $subpath === '' ? 'detalle' : substr($subpath, 1))]);
+                json_response(['ok' => true, 'datos' => $service->consultar($actor, $id, $subpath === '' ? 'detalle' : substr($subpath, 1), $scope)]);
             }
             if (preg_match('#^/adjuntos/([1-9][0-9]*)$#D', $subpath, $adjunto)) {
                 $adjuntoId = filter_var($adjunto[1], FILTER_VALIDATE_INT);
                 if ($adjuntoId === false) throw new RuntimeException('Identificador de adjunto inválido.', 422);
-                $file = $service->descargar($actor, $id, $adjuntoId);
+                $file = $service->descargar($actor, $id, $adjuntoId, $scope);
                 header('Content-Type: application/octet-stream');
                 header('X-Content-Type-Options: nosniff');
                 header('Cache-Control: private, no-store');

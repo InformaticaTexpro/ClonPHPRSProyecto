@@ -10,6 +10,10 @@ const formAccion = porId('form-accion');
 const vistas = ['bandeja', 'nueva-devolucion', 'detalle'];
 const formatoCantidad = new Intl.NumberFormat('es-CL', { maximumFractionDigits: 4 });
 const fechaLocal = new Intl.DateTimeFormat('sv-SE', { timeZone: 'America/Santiago' });
+const scope = document.body.dataset.devolucionesContexto;
+const areaEntrada = { facturacion: 'Facturación', ventas: 'Ventas', bodega: 'Bodega', laboratorio: 'Laboratorio' }[scope];
+const tabInicial = { ventas: 'respaldo', bodega: 'recepciones', laboratorio: 'calidad' }[scope] ?? 'resumen';
+const relaciones = { CLIENTE: 'Cliente', VENDEDOR_TEXPRO: 'Vendedor TEXPRO', TRANSPORTE: 'Transporte', OTRO: 'Otro' };
 
 const comerciales = {
   BORRADOR: 'Borrador', PENDIENTE_RESPALDO: 'Pendiente respaldo', EN_REVISION: 'En revisión',
@@ -26,7 +30,7 @@ const estados = {
   FACTURA: 'Factura', GUIA: 'Guía', GUIA_ENTRADA: 'Guía de Entrada', NOTA_CREDITO: 'Nota de Crédito',
   MANUAL: 'Registro manual', SOFTLAND: 'Softland',
 };
-const areas = { FACTURACION: 'Facturación', VENTAS: 'Ventas', BODEGA: 'Bodega', CALIDAD: 'Control de Calidad', GERENCIA: 'Gerencia', ADMINISTRACION: 'Administración' };
+const areas = { FACTURACION: 'Facturación', VENTAS: 'Ventas', BODEGA: 'Bodega', LABORATORIO: 'Laboratorio', CALIDAD: 'Control de Calidad', GERENCIA: 'Gerencia', ADMINISTRACION: 'Administración' };
 const acciones = {
   editar_borrador: 'Editar borrador', solicitar_respaldo: 'Solicitar respaldo', revisar: 'Enviar a revisión',
   autorizar: 'Autorizar', rechazar: 'Rechazar', asignar_ejecutivo: 'Asignar ejecutivo',
@@ -58,7 +62,17 @@ const indicadores = [
   ['recepcion', 'Pendientes recepción', 'verde', 'M3 5h18v15H3z M8 9v6h8'],
   ['movimiento', 'Pendientes movimiento Bodega', 'azul', 'M3 12h18m-5-5 5 5-5 5'],
   ['resolucion', 'Pendientes resolución', 'naranja', 'M20 12a8 8 0 1 1-8-8 M9 11l3 3 8-8'],
+  ['respondidos', 'Respaldos respondidos', 'verde', 'M5 12l4 4L19 6'],
+  ['recepcion_parcial', 'Recepción parcial', 'naranja', 'M3 5h18v15H3z M8 12h8'],
+  ['calidad', 'Pendientes Calidad', 'naranja', 'M12 3l9 17H3z M12 9v5'],
+  ['productos_pnc', 'Productos en PNC', 'azul', 'M3 5h18v15H3z M8 9h8'],
 ];
+const kpisPorArea = {
+  facturacion: ['facturacion', 'respaldo', 'recepcion', 'movimiento', 'resolucion'],
+  ventas: ['respaldo', 'respondidos'],
+  bodega: ['recepcion', 'recepcion_parcial', 'movimiento'],
+  laboratorio: ['calidad', 'productos_pnc'],
+};
 const alcanceAdjunto = { DEV: 'General', ITEM: 'Ítem', RESPALDO: 'Respaldo', RECEPCION: 'Recepción' };
 const PAGE_SIZE = 25;
 let catalogos;
@@ -92,6 +106,12 @@ function badge(codigo) {
       : ['PENDIENTE_RESPALDO','RECEPCION_PARCIAL','PENDIENTE','PARCIAL'].includes(codigo) ? 'naranja'
         : ['AUTORIZADA','EN_REVISION','REGISTRADO'].includes(codigo) ? 'azul' : 'gris';
   return `<span class="badge badge--${color}">${escapar(etiqueta(codigo))}</span>`;
+}
+
+function badgesGestion(pendientes = []) {
+  return pendientes.length
+    ? pendientes.map(area => `<span class="badge badge--azul">${escapar(areas[area] ?? area)}</span>`).join('')
+    : '<span class="dev-muted">Ninguna</span>';
 }
 
 function fecha(valor) {
@@ -146,7 +166,8 @@ async function api(ruta = '', { method = 'GET', body, binario = false } = {}) {
   }
   let respuesta;
   try {
-    respuesta = await fetch(BASE + ruta, { method, headers, body, cache: 'no-store' });
+    const separador = ruta.includes('?') ? '&' : '?';
+    respuesta = await fetch(BASE + ruta + separador + consulta({ scope }), { method, headers, body, cache: 'no-store' });
   } catch {
     throw new Error('No se pudo conectar con Devoluciones. Reintenta.');
   }
@@ -208,19 +229,24 @@ async function cargarBandeja() {
   porId('anterior').disabled = porId('siguiente').disabled = true;
   aviso('estado-listado', 'Cargando devoluciones…');
   try {
-    const query = consulta({ ...criterios, limite: PAGE_SIZE + 1, antes_de: cursors.at(-1) });
+    const query = consulta({ ...criterios, limite: PAGE_SIZE + 1, ...cursors.at(-1) });
     const { datos: filas, resumen } = await api(`?${query}`);
     if (version !== versionBandeja) return;
     const pagina = filas.slice(0, PAGE_SIZE);
-    nextCursor = filas.length > PAGE_SIZE ? pagina.at(-1).id : null;
-    porId('indicadores').innerHTML = indicadores.map(([clave, texto, color, trazo]) => `<div class="kpi-card">
+    const ultima = pagina.at(-1);
+    nextCursor = filas.length > PAGE_SIZE ? {
+      antes_de: ultima.id,
+      prioridad_anterior: scope === 'bodega' ? Number(ultima.areas_pendientes.includes('BODEGA')) : null,
+    } : null;
+    porId('indicadores').innerHTML = indicadores.filter(([clave]) => kpisPorArea[scope].includes(clave))
+      .map(([clave, texto, color, trazo]) => `<div class="kpi-card">
       <span class="kpi-icono kpi-icono--${color}" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="${trazo}"/></svg></span>
       <div class="kpi-info"><span class="kpi-label">${texto}</span><strong class="kpi-valor">${cantidad(resumen[clave])}</strong></div></div>`).join('');
     porId('devoluciones').innerHTML = pagina.map(dev => `<tr>
       <td><strong class="fac-codigo">${escapar(dev.numero)}</strong></td><td>${escapar(fecha(dev.fecha))}</td>
       <td>${escapar(etiqueta(dev.tipo_documento_origen))} ${escapar(dev.folio_origen)}</td><td>${escapar(dev.cliente_nombre)}</td>
       <td>${escapar(dev.vendedor_nombre)}</td><td>${badge(dev.estado_comercial)}</td><td>${badge(dev.estado_fisico)}</td>
-      <td>${escapar(dev.responsable_nombre ?? 'Sin asignar')}</td>
+      <td><div class="dev-gestiones">${badgesGestion(dev.areas_pendientes)}</div></td>
       <td><button type="button" class="btn-buscar btn-buscar--ghost" data-dev="${escapar(dev.id)}" aria-label="Abrir ${escapar(dev.numero)}">Ver detalle</button></td></tr>`).join('')
       || '<tr class="tabla-empty"><td colspan="9">No hay devoluciones para estos filtros.</td></tr>';
     porId('resultados').textContent = `Página ${cursors.length} · ${resumen.total} devoluciones`;
@@ -382,7 +408,7 @@ function bloqueoFormulario(form, bloqueado) {
   for (const boton of form.querySelectorAll('button')) boton.disabled = bloqueado;
 }
 
-async function abrirDetalle(id, tab = 'resumen', mensaje = '', refrescar = false) {
+async function abrirDetalle(id, tab = tabInicial, mensaje = '', refrescar = false) {
   const version = refrescar ? ++versionVista : verVista('detalle', 'titulo-detalle');
   if (!refrescar) porId('titulo-detalle').textContent = 'Detalle de devolución';
   detalle = null;
@@ -424,7 +450,8 @@ function botonAccion(clave, id = '') {
 }
 
 function renderDetalle() {
-  porId('flujos').innerHTML = `<p class="dev-owner">Responsable actual: ${escapar(detalle.responsable_nombre ?? 'Sin asignar')}</p>
+  porId('flujos').innerHTML = `<p class="dev-owner">Ejecutivo: ${escapar(detalle.ejecutivo_nombre ?? 'Sin asignar')}</p>
+    <div class="dev-gestiones"><strong>Gestiones pendientes:</strong> ${badgesGestion(detalle.areas_pendientes)}</div>
     ${flujo('Estado comercial', [['BORRADOR'],['EN_REVISION','PENDIENTE_RESPALDO'],['AUTORIZADA'],['RESUELTA'],['CERRADA']],
       detalle.estado_comercial, ['RECHAZADA','ANULADA'])}
     ${flujo('Estado físico', [['NO_RECIBIDO'],['RECEPCION_PARCIAL'],['RECIBIDO'],['DERIVADO'],['CERRADO']], detalle.estado_fisico)}`;
@@ -458,7 +485,6 @@ function resumenPanel() {
     ['Cliente', detalle.cliente_nombre], ['RUT', detalle.rut_cliente], ['CodAux', detalle.codaux_cliente],
     ['Vendedor', detalle.vendedor_nombre], ['Código vendedor', detalle.codigo_vendedor],
     ['Creado por', detalle.creado_por_nombre], ['Ejecutivo', detalle.ejecutivo_nombre],
-    ['Responsable actual', detalle.responsable_nombre ?? 'Sin asignar'],
     ['Fecha de creación', fecha(detalle.creado_en)], ['Última actualización', fecha(detalle.actualizado_en)],
     ['Autorización', detalle.autorizado_en && `${fecha(detalle.autorizado_en)} · ${detalle.autorizado_por_nombre ?? '—'}`],
     ['Rechazo', detalle.rechazado_en && `${fecha(detalle.rechazado_en)} · ${detalle.rechazado_por_nombre ?? '—'}`],
@@ -527,7 +553,7 @@ function registroPanel(tipo) {
       : `${nombreResolucion}${r.documento_folio ? ` ${r.documento_folio}` : ''}`;
     const camposRegistro = esRecepcion ? [
       ['Fecha', fecha(r.fecha_recepcion)], ['Usuario', r.usuario_nombre], ['Persona que entrega', r.persona_entrega],
-      ['Relación', r.relacion_entrega], ['Observaciones', r.observaciones],
+      ['Relación', relaciones[r.relacion_entrega] ?? r.relacion_entrega], ['Observaciones', r.observaciones],
     ] : [
       ['Usuario', r.usuario_nombre], ['Registrado', fecha(r.registrado_en ?? r.creado_en)],
       ['Destino', destino], ['Bodega destino', r.bodega_destino],
@@ -541,11 +567,12 @@ function registroPanel(tipo) {
 }
 
 function calidadPanel() {
-  const items = detalle.items.filter(i => Number(i.requiere_calidad));
+  const items = detalle.items.filter(i => Number(i.cantidad_pnc) > 0);
   return tarjeta('Control de Calidad', `<p class="dev-body dev-muted">La evaluación estructurada de Control de Calidad se incorporará en una etapa posterior.</p>
-    ${tabla('Productos con seguimiento de Calidad', ['Producto','Cantidad','Motivo','Destino','Seguimiento','Estado físico del producto'],
-      items.map(i => [escapar(etiquetaItem(i.id)), cantidad(i.cantidad_solicitada), escapar(catalogo('motivos', i.motivo_id)?.nombre),
-        escapar(destinosItem(i)), 'Requiere Calidad', badge(i.estado)]), 'Ningún producto requiere seguimiento de Calidad.')}`);
+    ${tabla('Productos con seguimiento de Calidad', ['Producto','Cantidad PNC','Motivo','Destino','Seguimiento','Estado físico del producto'],
+      items.map(i => [escapar(etiquetaItem(i.id)), cantidad(i.cantidad_pnc), escapar(catalogo('motivos', i.motivo_id)?.nombre),
+        'Producto No Conforme (PNC)', 'Seguimiento de Calidad pendiente', '<span class="badge badge--naranja">Derivado a PNC</span>']),
+      'Ningún producto requiere seguimiento de Calidad.')}`);
 }
 
 function adjuntosPanel() {
@@ -632,10 +659,13 @@ function actualizarMovimiento() {
   const guia = ['BOD102','PNC'].includes(destino);
   if (destino === 'BOD102') campos.bodega_destino.value = '102';
   else if (campos.bodega_destino.readOnly) campos.bodega_destino.value = '';
+  if (destino === 'PNC') campos.bodega_destino.value = 'PNC';
+  if (!guia && campos.bodega_destino.value === 'PNC') campos.bodega_destino.value = '';
   campos.bodega_destino.readOnly = destino === 'BOD102';
   campos.bodega_destino.required = destino === 'PNC';
   campos.documento_folio.required = guia;
   porId('rotulo-guia').textContent = guia ? 'Folio de Guía de Entrada Softland' : 'Folio del documento (opcional)';
+  porId('rotulo-fecha-documento').textContent = guia ? 'Fecha de la Guía de Entrada (opcional)' : 'Fecha del documento (opcional)';
   if (!guia) campos.fuente_documento.value = 'MANUAL';
   campos.fuente_documento.disabled = !guia;
   aviso('aviso-pnc', destino === 'PNC' ? 'Este movimiento requiere seguimiento de Control de Calidad.' : '');
@@ -654,7 +684,6 @@ function actualizarResolucion() {
   mostrarCampo(campos.estado_guia_final, anular, true);
   mostrarCampo(campos.resolucion_documento_tipo, tipo?.codigo === 'OTRA');
   mostrarCampo(campos.resolucion_documento_folio, Boolean(tipo) && !sinDocumento, Boolean(Number(tipo?.requiere_documento)));
-  mostrarCampo(campos.resolucion_documento_nroint, Boolean(tipo) && !sinDocumento);
   mostrarCampo(campos.resolucion_fuente, puedeVerificar);
   mostrarCampo(campos.bodega_documento, puedeVerificar && campos.resolucion_fuente.value === 'SOFTLAND');
   campos.resolucion_observacion.required = tipo?.codigo === 'OTRA';
@@ -688,15 +717,14 @@ function camposPara(clave, respaldoId) {
       return `<div class="dev-form-grid">
         <label>Fecha de registro<input type="date" value="${fechaLocal.format(new Date())}" readonly></label>
         <label>Persona que entrega<input name="persona_entrega" maxlength="150"></label>
-        <label>Relación<input name="relacion_entrega" maxlength="50"></label>
+        <label>Relación<select name="relacion_entrega">${opciones(Object.entries(relaciones).map(([id, nombre]) => ({ id, nombre })))}</select></label>
         </div>${textarea('Observaciones', 'observaciones')}${tablaCantidades('recepcion')}`;
     case 'registrar_movimiento':
       return `<div class="dev-form-grid">
         <label>Destino<select name="destino_fisico_id" required>${opciones(catalogos.destinos)}</select></label>
         <label>Bodega destino<input name="bodega_destino" maxlength="30"></label>
         <label><span id="rotulo-guia"></span><input name="documento_folio" maxlength="50"></label>
-        <label>NroInt (opcional)<input name="documento_nroint" inputmode="numeric" pattern="[1-9][0-9]*"></label>
-        <label>Fecha del documento (opcional)<input type="date" name="fecha_documento"></label>
+        <label><span id="rotulo-fecha-documento"></span><input type="date" name="fecha_documento"></label>
         ${fuente('fuente_documento')}</div>
         <p class="dev-notice" id="aviso-pnc" role="status" hidden></p>
         ${textarea('Observaciones', 'observaciones')}${tablaCantidades('movimiento')}`;
@@ -709,7 +737,6 @@ function camposPara(clave, respaldoId) {
         <label>Estado final de la guía<input name="estado_guia_final" maxlength="40"></label>
         <label>Tipo de documento (opcional)<input name="resolucion_documento_tipo" maxlength="30"></label>
         <label>Folio del documento<input name="resolucion_documento_folio" maxlength="50"></label>
-        <label>NroInt (opcional)<input name="resolucion_documento_nroint" inputmode="numeric" pattern="[1-9][0-9]*"></label>
         ${fuente('resolucion_fuente')}
         <label>Bodega del documento (opcional)<input name="bodega_documento" maxlength="30"></label></div>
         <p class="dev-notice" id="aviso-anular-guia" role="status" hidden></p>
@@ -859,6 +886,8 @@ async function iniciar() {
   }
 }
 
+document.querySelector('.header-title').textContent = areaEntrada;
+document.querySelector('.dev-breadcrumb').textContent = `${areaEntrada.toLocaleUpperCase('es-CL')} · DEVOLUCIONES`;
 for (const [nombre, mapa] of [['estado_comercial', comerciales], ['estado_fisico', fisicos]]) {
   filtros.elements[nombre].innerHTML = opciones(Object.entries(mapa).map(([id,nombre]) => ({ id,nombre })), '', 'Todos');
 }

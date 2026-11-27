@@ -65,7 +65,7 @@ function fixtureDocumento(string $tipo, string $folio, ?string $bodega, ?int $nr
     $coincidencias = match ("$tipo:$folio") {
         'FACTURA:100' => [[101, '01'], [102, '02']],
         'FACTURA:101' => [[103, '01']],
-        'FACTURA:110', 'FACTURA:111', 'FACTURA:112', 'FACTURA:113', 'FACTURA:114', 'FACTURA:115' => [[(int)$folio + 100, '01']],
+        'FACTURA:110', 'FACTURA:111', 'FACTURA:112', 'FACTURA:113', 'FACTURA:114', 'FACTURA:115', 'FACTURA:116', 'FACTURA:117' => [[(int)$folio + 100, '01']],
         'GUIA:200' => [[201, '01']],
         'NOTA_CREDITO:500' => [[501, '01']],
         'GUIA_ENTRADA:701' => [[601, '102']],
@@ -77,9 +77,9 @@ function fixtureDocumento(string $tipo, string $folio, ?string $bodega, ?int $nr
             'tipo_documento_origen' => $tipo, 'tipo_softland' => ['FACTURA'=>'F','GUIA'=>'S','NOTA_CREDITO'=>'N','GUIA_ENTRADA'=>'E'][$tipo],
             'folio_origen' => $folio, 'nroint_origen' => $identidad, 'fecha_documento_origen' => '2026-11-24',
             'bodega_origen' => $almacen, 'rut_cliente' => '11.111.111-1', 'codaux_cliente' => '11111111',
-            'cliente_nombre' => 'Cliente de prueba', 'codigo_vendedor' => '09', 'vendedor_nombre' => 'Ventas prueba',
+            'cliente_nombre' => 'Cliente de prueba', 'codigo_vendedor' => $folio === '117' ? '99' : '09', 'vendedor_nombre' => 'Ventas prueba',
             'lineas' => [
-                ['linea_origen'=>1,'codigo_producto'=>'DEMO1','descripcion_producto'=>'Producto 1','unidad'=>'KG','cantidad_documento'=>'10.0000'],
+                ['linea_origen'=>1,'codigo_producto'=>'DEMO1','descripcion_producto'=>'Producto 1','unidad'=>'KG','cantidad_documento'=>$folio === '116' ? '30.0000' : '10.0000'],
                 ['linea_origen'=>2,'codigo_producto'=>'DEMO1','descripcion_producto'=>'Producto repetido en otra línea','unidad'=>'KG','cantidad_documento'=>'25.0000'],
                 ['linea_origen'=>3,'codigo_producto'=>'DEMO3','descripcion_producto'=>'Tercer producto','unidad'=>'KG','cantidad_documento'=>'8.0000'],
             ],
@@ -179,6 +179,7 @@ function probarHttp(string $schema, PDO $pdo, int $id, int $itemId, int $otroDev
         comprobar($status === 401, 'ruta API exige autenticación');
         $token = Security::jwt_encode_session(['sub'=>1], $secret);
         $ajeno = Security::jwt_encode_session(['sub'=>5], $secret);
+        $tokenLab = Security::jwt_encode_session(['sub'=>7], $secret);
         comprobar(peticion($base, '/catalogos', $token)[0] === 200, 'ruta API registrada y autentica Facturación');
         comprobar((int)$pdo->query('SELECT COUNT(*) FROM menu')->fetchColumn() === 0, 'autenticación de Devoluciones lee los menús');
         [$status, $body] = peticion($base, '/contexto', $token);
@@ -186,6 +187,11 @@ function probarHttp(string $schema, PDO $pdo, int $id, int $itemId, int $otroDev
         [$status, $body] = peticion($base, '/?folio_origen=101', $token);
         $pagina = json_decode($body, true, 512, JSON_THROW_ON_ERROR);
         comprobar($status === 200 && $pagina['resumen']['total'] === 1 && count($pagina['datos']) === 1, 'página filtrada con indicadores');
+        comprobar(peticion($base, '/?scope=facturacion', $ajeno)[0] === 403, 'API deniega bandeja global a Ventas');
+        comprobar(peticion($base, '/contexto?scope=laboratorio', $tokenLab)[0] === 200, 'API habilita contexto propio de Laboratorio');
+        comprobar(peticion($base, "/$id?scope=laboratorio", $tokenLab)[0] === 403, 'API deniega detalle sin PNC a Laboratorio');
+        comprobar(peticion($base, "/$otroDev/movimientos?scope=laboratorio", $tokenLab)[0] === 200, 'API abre historial de movimientos PNC a Laboratorio');
+        comprobar(peticion($base, '/?scope%5B%5D=facturacion', $token)[0] === 422, 'API valida formato del scope explícito');
         [$status, $body] = peticion($base, "/$id/resoluciones", $token);
         $resolucion = json_decode($body, true, 512, JSON_THROW_ON_ERROR)['datos'][0] ?? [];
         comprobar($status === 200 && $resolucion['items'][0]['cantidad'] === '2.0000', 'ruta API consulta resoluciones y cantidades');
@@ -239,7 +245,8 @@ try {
         (3,'Bodega prueba','bodega@example.invalid',''),
         (4,'Administración prueba','admin@example.invalid','administracion'),
         (5,'Ventas ajeno','ajeno@example.invalid','ventas'),
-        (6,'Ejecutivo prueba','ejecutivo@example.invalid','facturacion');
+        (6,'Ejecutivo prueba','ejecutivo@example.invalid','facturacion'),
+        (7,'Laboratorio prueba','laboratorio@example.invalid','laboratorio');
     INSERT INTO perfil VALUES (1,'bodega',1,'Bodega','Perfil de prueba');
     INSERT INTO usuario_perfil VALUES (3,1,1);
     INSERT INTO usuario_vendedor VALUES (2,'09','P'), (5,'99','P');");
@@ -259,6 +266,7 @@ try {
     $ventas = ['id'=>2,'nombre'=>'Ventas prueba','area'=>'ventas','vendedores'=>[['cod_vendedor'=>'09']]];
     $ajeno = ['id'=>5,'nombre'=>'Ventas ajeno','area'=>'ventas','vendedores'=>[['cod_vendedor'=>'99']]];
     $bodega = ['id'=>3,'nombre'=>'Bodega prueba','perfiles'=>[['codigo'=>'bodega']]];
+    $lab = ['id'=>7,'nombre'=>'Laboratorio prueba','area'=>'laboratorio'];
     $administracion = ['id'=>4,'nombre'=>'Administración prueba','area'=>'administracion'];
     $catalogos = $service->catalogos($fact);
     $motivos = array_column($catalogos['motivos'], null, 'codigo');
@@ -320,7 +328,9 @@ try {
     comprobar($pdo->query("SELECT estado FROM devolucion_email_log WHERE evento='RESPALDO_SOLICITADO' AND devolucion_id=$id")->fetchColumn() === 'ERROR', 'falla de notificación posterior al commit');
     comprobar($service->consultar($fact, $id)['estado_comercial'] === 'PENDIENTE_RESPALDO', 'falla conserva negocio');
     rechaza(403, fn() => $service->gestionarRespaldo($ajeno, $id, $rid, 'responder', ['respuesta'=>'No']), 'otro vendedor no responde');
-    comprobar(count($service->listar($ventas, [])) === 1 && !$service->listar($ajeno, []), 'listado limitado al vendedor');
+    $pendientesVentas = ['scope'=>'ventas','estado_comercial'=>'PENDIENTE_RESPALDO'];
+    comprobar(count($service->listar($ventas, $pendientesVentas)) === 1 && !$service->listar($ajeno, $pendientesVentas), 'listado de respaldos limitado al vendedor');
+    comprobar($service->consultar($ventas, $id, 'detalle', 'ventas')['areas_pendientes'] === ['VENTAS'], 'respaldo solicitado deja gestión en Ventas');
     comprobar($service->resumen($ventas, ['cliente_nombre'=>'prueba','vendedor_nombre'=>'Ventas'])['respaldo'] === 1
         && $service->resumen($ajeno, [])['total'] === 0, 'resumen aplica filtros y acceso de vendedores');
     $vistaVendedor = $service->consultar($ventas, $id);
@@ -329,9 +339,12 @@ try {
     $respuesta = $service->gestionarRespaldo($ventas, $id, $rid, 'responder', ['respuesta'=>'Confirmado']);
     comprobar($respuesta['estado_comercial'] === 'EN_REVISION' && (int)$respuesta['responsable_usuario_id'] === 6, 'respaldo vuelve al ejecutivo');
     $service->gestionarRespaldo($fact, $id, $rid, 'validar', []);
+    comprobar($service->resumen($ventas, ['scope'=>'ventas'])['respondidos'] === 1, 'Ventas conserva trazabilidad del respaldo respondido');
     comprobar($service->consultar($fact, $id)['respaldos'][0]['estado'] === 'VALIDADO', 'respaldo validado');
     $autorizado = $service->comercial($fact, $id, 'autorizar', []);
     comprobar($autorizado['estado_fisico'] === 'NO_RECIBIDO' && $autorizado['estado_comercial'] === 'AUTORIZADA', 'autorización independiente del físico');
+    comprobar($service->consultar($bodega, $id, 'detalle', 'bodega')['areas_pendientes'] === ['BODEGA'], 'autorizada sin recibir deja gestión en Bodega');
+    rechaza(403, fn() => $service->consultar($lab, $id, 'detalle', 'laboratorio'), 'motivo de Calidad sin movimiento PNC no da visibilidad a Laboratorio');
 
     $nc = ['resolucion_tipo_id'=>$resoluciones['NOTA_CREDITO']['id'],'resolucion_documento_folio'=>'500','resolucion_fuente'=>'SOFTLAND'];
     $i1 = (int)$a['items'][0]['id'];
@@ -339,6 +352,7 @@ try {
     rechaza(409, fn() => $service->resolver($fact, $id, $nc + fisico($i1, 1)), 'NC antes de recepción');
     rechaza(403, fn() => $service->recibir($fact, $id, fisico($i1, 1)), 'Facturación no realiza recepción física');
     rechaza(422, fn() => $service->recibir($bodega, $id, fisico($otroItem, 1)), 'ítem ajeno');
+    rechaza(422, fn() => $service->recibir($bodega, $id, fisico($i1, 4) + ['relacion_entrega'=>'da']), 'recepción rechaza relación de texto libre');
     $parcial = $service->recibir($bodega, $id, fisico($i1, 4));
     comprobar($parcial['estado_fisico'] === 'RECEPCION_PARCIAL', 'recepción 4 de 10');
     $vistaParcial = $service->consultar($bodega, $id);
@@ -422,6 +436,50 @@ try {
         $service->comercial($fact, $id, 'autorizar', []);
         return $dev;
     };
+    $separado = $crearAutorizada('116', [items(1, 30, $m1)]);
+    $pncId = (int)$separado['id'];
+    $pncItem = (int)$separado['items'][0]['id'];
+    $service->recibir($bodega, $pncId, fisico($pncItem, 10) + ['relacion_entrega'=>'TRANSPORTE']);
+    comprobar($service->consultar($bodega, $pncId, 'recepciones', 'bodega')[0]['relacion_entrega'] === 'TRANSPORTE', 'recepción conserva el código de relación');
+    comprobar($service->resumen($bodega, ['scope'=>'bodega','numero'=>$separado['numero']])['recepcion_parcial'] === 1, 'Bodega cuenta las recepciones parciales');
+    $service->recibir($bodega, $pncId, fisico($pncItem, 20));
+    $service->mover($bodega, $pncId, $bod102 + ['documento_folio'=>'703'] + fisico($pncItem, 10));
+    comprobar($service->consultar($fact, $pncId)['items'][0]['cantidad_pnc'] === '0.0000', 'Bodega 102 aporta cero a cantidad PNC');
+    $service->mover($bodega, $pncId, $pnc + ['documento_folio'=>'704','bodega_destino'=>'PNC'] + fisico($pncItem, 20));
+    $detallePnc = $service->consultar($lab, $pncId, 'detalle', 'laboratorio');
+    comprobar($detallePnc['items'][0]['cantidad_solicitada'] === '30.0000' && $detallePnc['items'][0]['cantidad_pnc'] === '20.0000',
+        'Laboratorio ve 20 PNC de las 30 unidades, con 10 a Bodega 102');
+    comprobar($detallePnc['areas_pendientes'] === ['FACTURACION','LABORATORIO'] && !$detallePnc['acciones_permitidas'],
+        'Facturación y Laboratorio pueden quedar pendientes en paralelo, con Laboratorio informativo');
+    $ids = static fn(array $filas): array => array_map('intval', array_column($filas, 'id'));
+    $devAjeno = $service->guardar($fact, ['documento'=>['tipo'=>'FACTURA','folio'=>'117'],'items'=>[items(1, 1, $m1)]]);
+    $idAjeno = (int)$devAjeno['id'];
+    $listaVentas = $ids($service->listar($ventas, ['scope'=>'ventas']));
+    comprobar(in_array($id, $listaVentas, true) && in_array($pncId, $listaVentas, true) && !in_array($idAjeno, $listaVentas, true),
+        'Ventas incluye respaldo histórico y DEV propio sin respaldo, excluye DEV de otro vendedor');
+    comprobar($ids($service->listar($ajeno, ['scope'=>'ventas'])) === [$idAjeno], 'el otro vendedor ve exclusivamente sus DEV');
+    rechaza(403, fn() => $service->consultar($ventas, $idAjeno, 'historial', 'ventas'), 'Ventas no abre un DEV ajeno directamente');
+    $listaBodega = $ids($service->listar($bodega, ['scope'=>'bodega']));
+    comprobar(in_array($pncId, $listaBodega, true) && in_array($id, $listaBodega, true) && !in_array($idAjeno, $listaBodega, true),
+        'Bodega ve expedientes físicos e historial pertinente y excluye borradores');
+    $prioritarias = $service->listar($bodega, ['scope'=>'bodega','limite'=>1]);
+    comprobar(in_array('BODEGA', $prioritarias[0]['areas_pendientes'], true) && (int)$prioritarias[0]['id'] < $pncId,
+        'Bodega prioriza gestiones pendientes por encima de expedientes físicos más recientes');
+    comprobar($ids($service->listar($bodega, ['scope'=>'bodega','antes_de'=>$prioritarias[0]['id'],'prioridad_anterior'=>'1']))
+        === array_slice($listaBodega, 1), 'paginación de Bodega incluye historial con ID mayor sin duplicar expedientes');
+    $listaLab = $ids($service->listar($lab, ['scope'=>'laboratorio']));
+    comprobar(in_array($pncId, $listaLab, true) && !in_array($fid, $listaLab, true) && !in_array($idAjeno, $listaLab, true),
+        'Laboratorio queda limitado a movimientos PNC efectivos');
+    comprobar($service->resumen($lab, ['scope'=>'laboratorio','numero'=>$separado['numero']])['productos_pnc'] === 1, 'KPI Laboratorio cuenta productos derivados');
+    foreach ([$ventas, $bodega, $lab] as $restringido) {
+        rechaza(403, fn() => $service->listar($restringido, ['scope'=>'facturacion']), 'scope global requiere un rol permitido');
+    }
+    rechaza(422, fn() => $service->listar($fact, ['scope'=>['facturacion']]), 'formato de scope inválido');
+    comprobar(in_array($idAjeno, $ids($service->listar($fact, ['scope'=>'facturacion'])), true), 'Facturación conserva la bandeja global');
+    $adminPerfil = ['id'=>4,'perfiles'=>[['codigo'=>'admin']]];
+    comprobar(!$service->contexto($adminPerfil, 'facturacion')['puede_crear']
+        && $service->resumen($adminPerfil, ['scope'=>'facturacion'])['total'] === $service->resumen($fact, ['scope'=>'facturacion'])['total'],
+        'el perfil opcional admin puede consultar la bandeja de su menú con sus permisos comerciales existentes');
     $dosItems = $crearAutorizada('115', [items(1, 10, $m1), items(2, 5, $m1)]);
     $dosId = (int)$dosItems['id'];
     [$dosA, $dosB] = array_map('intval', array_column($dosItems['items'], 'id'));

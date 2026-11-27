@@ -14,6 +14,11 @@ final class DevolucionesService
         'bodega_origen', 'rut_cliente', 'codaux_cliente', 'cliente_nombre', 'codigo_vendedor', 'vendedor_nombre',
     ];
     private const FISICOS_HABILITADOS = ['AUTORIZADA', 'RESUELTA'];
+    private const RELACIONES_ENTREGA = ['CLIENTE', 'VENDEDOR_TEXPRO', 'TRANSPORTE', 'OTRO'];
+    private const DESDE_PNC = "FROM devolucion_movimiento m
+        JOIN devolucion_movimiento_item mi ON mi.movimiento_id=m.id
+        JOIN devolucion_destino_fisico destino ON destino.id=m.destino_fisico_id
+        WHERE m.devolucion_id=d.id AND m.estado='REGISTRADO' AND destino.codigo='PNC'";
     private Closure $leerDocumento;
 
     public function __construct(private Database $db, ?callable $lector = null, private ?Closure $pruebaNotificacion = null)
@@ -143,15 +148,10 @@ final class DevolucionesService
         return $fila;
     }
 
-    private function ver(array $actor, array $dev): void
+    private function ver(array $actor, array $dev, ?string $scope = null): void
     {
-        if ($this->area($actor, 'facturacion') || $this->area($actor, 'administracion') || $this->area($actor, 'gerencia')) return;
-        if ($this->area($actor, 'bodega') && in_array($dev['estado_comercial'], [...self::FISICOS_HABILITADOS, 'CERRADA'], true)) return;
-        if ($this->area($actor, 'laboratorio') && $this->fila('SELECT id FROM devolucion_item WHERE devolucion_id=? AND requiere_calidad=1 LIMIT 1', [$dev['id']])) return;
-        if ($this->vendedor($actor, $dev['codigo_vendedor']) && $this->fila(
-            'SELECT id FROM devolucion_respaldo WHERE devolucion_id=? AND (vendedor_usuario_id IS NULL OR vendedor_usuario_id=?) LIMIT 1',
-            [$dev['id'], $this->usuario($actor)]
-        )) return;
+        [$visibilidad, $params] = $this->visibilidad($actor, $scope);
+        if ($visibilidad === '1=1' || $this->fila("SELECT d.id FROM devolucion d WHERE d.id=? AND ($visibilidad)", [$dev['id'], ...$params])) return;
         throw new RuntimeException('Sin acceso a esta devolución.', 403);
     }
 
@@ -165,7 +165,7 @@ final class DevolucionesService
 
     public function catalogos(array $actor): array
     {
-        $this->exigir($actor, 'facturacion', 'administracion', 'gerencia', 'ventas', 'bodega', 'laboratorio');
+        $this->exigir($actor, 'facturacion', 'administracion', 'admin', 'gerencia', 'ventas', 'bodega', 'laboratorio');
         $datos = [];
         foreach (self::CATALOGOS as $clave => $tabla) {
             $datos[$clave] = $this->filas("SELECT * FROM $tabla WHERE activo=1 ORDER BY orden, id");
@@ -173,11 +173,13 @@ final class DevolucionesService
         return $datos;
     }
 
-    public function contexto(array $actor): array
+    public function contexto(array $actor, ?string $scope = null): array
     {
+        $this->validarScope($actor, $scope);
         $catalogos = $this->catalogos($actor);
-        return ['catalogos' => $catalogos, 'puede_crear' => $this->gestiona($actor),
-            'ejecutivos' => $this->puedeAsignar($actor) ? $this->usuariosArea('facturacion', todos: true) : []];
+        $comercial = $scope === null || $scope === 'facturacion';
+        return ['catalogos' => $catalogos, 'puede_crear' => $comercial && $this->gestiona($actor),
+            'ejecutivos' => $comercial && $this->puedeAsignar($actor) ? $this->usuariosArea('facturacion', todos: true) : []];
     }
 
     private function gestiona(array $actor): bool
@@ -592,7 +594,11 @@ final class DevolucionesService
     public function recibir(array $actor, int $id, array $datos): array
     {
         $this->exigir($actor, 'bodega');
-        $dev = $this->transaccion(function () use ($actor, $id, $datos): array {
+        $relacion = $this->texto($datos, 'relacion_entrega', 50);
+        if ($relacion !== null && !in_array($relacion, self::RELACIONES_ENTREGA, true)) {
+            throw new RuntimeException('Seleccione una relación de entrega válida.', 422);
+        }
+        $dev = $this->transaccion(function () use ($actor, $id, $datos, $relacion): array {
             $antes = $this->expediente($id, true);
             $this->estadoPermitido($antes, self::FISICOS_HABILITADOS);
             $items = array_column($this->items($id), null, 'id');
@@ -608,7 +614,7 @@ final class DevolucionesService
             $recepcion = $this->insertar('devolucion_recepcion', [
                 'devolucion_id' => $id, 'secuencia' => $this->secuencia('devolucion_recepcion', $id),
                 'recibido_por_usuario_id' => $this->usuario($actor), 'persona_entrega' => $this->texto($datos, 'persona_entrega', 150),
-                'relacion_entrega' => $this->texto($datos, 'relacion_entrega', 50), 'observaciones' => $this->texto($datos, 'observaciones', 4000),
+                'relacion_entrega' => $relacion, 'observaciones' => $this->texto($datos, 'observaciones', 4000),
                 'estado' => $completa ? 'COMPLETA' : 'PARCIAL',
             ]);
             $i = 0;
@@ -858,51 +864,133 @@ final class DevolucionesService
         return $dev;
     }
 
+    public function validarScope(array $actor, mixed $scope): ?string
+    {
+        if ($scope === null) return null;
+        $roles = match ($scope) {
+            'facturacion' => ['facturacion','administracion','admin','gerencia'],
+            'ventas', 'bodega', 'laboratorio' => [$scope],
+            default => throw new RuntimeException('Área de Devoluciones inválida.', 422),
+        };
+        $this->exigir($actor, ...$roles);
+        return $scope;
+    }
+
+    private function visibilidad(array $actor, ?string $scope): array
+    {
+        $this->exigir($actor, 'facturacion', 'administracion', 'admin', 'gerencia', 'ventas', 'bodega', 'laboratorio');
+        $this->validarScope($actor, $scope);
+        if ($scope === 'facturacion' || ($scope === null && ($this->gestiona($actor) || $this->area($actor, 'admin') || $this->area($actor, 'gerencia')))) {
+            return ['1=1', []];
+        }
+        $visibles = [];
+        $params = [];
+        if ($scope === 'ventas' || ($scope === null && $this->area($actor, 'ventas'))) {
+            $visibles[] = '(EXISTS (SELECT 1 FROM usuario_vendedor v WHERE v.usuario_id=? AND TRIM(v.cod_vendedor)=d.codigo_vendedor)
+                OR EXISTS (SELECT 1 FROM devolucion_respaldo r WHERE r.devolucion_id=d.id
+                    AND (r.vendedor_usuario_id=? OR r.respondido_por_usuario_id=?)))';
+            $usuario = $this->usuario($actor);
+            $params = [$usuario, $usuario, $usuario];
+        }
+        if ($scope === 'bodega' || ($scope === null && $this->area($actor, 'bodega'))) {
+            $visibles[] = "(d.estado_comercial IN ('AUTORIZADA','RESUELTA') OR (d.estado_comercial='CERRADA'
+                AND EXISTS (SELECT 1 FROM devolucion_recepcion r WHERE r.devolucion_id=d.id AND r.estado IN ('PARCIAL','COMPLETA'))))";
+        }
+        if ($scope === 'laboratorio' || ($scope === null && $this->area($actor, 'laboratorio'))) {
+            $visibles[] = 'EXISTS (SELECT 1 ' . self::DESDE_PNC . ')';
+        }
+        return ['(' . implode(' OR ', $visibles) . ')', $params];
+    }
+
+    private function gestionesSql(): array
+    {
+        $recepcion = "d.estado_comercial IN ('AUTORIZADA','RESUELTA') AND d.estado_fisico IN ('NO_RECIBIDO','RECEPCION_PARCIAL')";
+        $movimiento = "d.estado_comercial IN ('AUTORIZADA','RESUELTA') AND EXISTS (
+            SELECT 1 FROM devolucion_item i WHERE i.devolucion_id=d.id AND i.cantidad_recibida>COALESCE((
+                SELECT SUM(mi.cantidad) FROM devolucion_movimiento_item mi
+                JOIN devolucion_movimiento m ON m.id=mi.movimiento_id
+                WHERE mi.devolucion_item_id=i.id AND m.estado='REGISTRADO'),0))";
+        $resolucion = "d.estado_comercial='AUTORIZADA' AND (EXISTS (
+            SELECT 1 FROM devolucion_item i WHERE i.devolucion_id=d.id AND i.cantidad_recibida>COALESCE((
+                SELECT SUM(ri.cantidad) FROM devolucion_resolucion_item ri
+                JOIN devolucion_resolucion r ON r.id=ri.resolucion_id
+                WHERE ri.devolucion_item_id=i.id AND r.estado='ACTIVA'),0))
+            OR (d.tipo_documento_origen='GUIA' AND NOT EXISTS (
+                SELECT 1 FROM devolucion_resolucion r WHERE r.devolucion_id=d.id AND r.estado='ACTIVA')))";
+        return [
+            'facturacion' => "(d.estado_comercial IN ('BORRADOR','EN_REVISION') OR ($resolucion)
+                OR (d.estado_comercial='RESUELTA' AND d.estado_fisico='DERIVADO'))",
+            'respaldo' => "(d.estado_comercial='PENDIENTE_RESPALDO' AND EXISTS (
+                SELECT 1 FROM devolucion_respaldo r WHERE r.devolucion_id=d.id AND r.estado='PENDIENTE'))",
+            'recepcion' => "($recepcion)", 'movimiento' => "($movimiento)", 'resolucion' => "($resolucion)",
+            'bodega' => "(($recepcion) OR ($movimiento))",
+            'calidad' => 'EXISTS (SELECT 1 ' . self::DESDE_PNC . ')',
+        ];
+    }
+
+    private function camposGestiones(array $gestiones): string
+    {
+        return implode(', ', array_map(static fn(string $clave): string => $gestiones[$clave] . " AS g_$clave",
+            ['facturacion','respaldo','bodega','calidad']));
+    }
+
+    private function areasPendientes(array $fila): array
+    {
+        $areas = [];
+        foreach (['facturacion'=>'FACTURACION','respaldo'=>'VENTAS','bodega'=>'BODEGA','calidad'=>'LABORATORIO'] as $clave => $area) {
+            if ($fila["g_$clave"]) $areas[] = $area;
+            unset($fila["g_$clave"]);
+        }
+        return $fila + ['areas_pendientes' => $areas];
+    }
+
     public function listar(array $actor, array $query): array
     {
         $limite = min(100, $this->id($query['limite'] ?? 30, 'limite'));
-        [$where, $parametros] = $this->filtrosListado($actor, $query);
-        return $this->filas("SELECT d.*, u.nombre AS responsable_nombre FROM devolucion d
-            LEFT JOIN usuario u ON u.id=d.responsable_usuario_id $where ORDER BY d.id DESC LIMIT $limite", $parametros);
+        $scope = $this->validarScope($actor, $query['scope'] ?? null);
+        $gestiones = $this->gestionesSql();
+        [$where, $parametros] = $this->filtrosListado($actor, $query, $scope, $gestiones);
+        $orden = $scope === 'bodega' ? 'g_bodega DESC, d.id DESC' : 'd.id DESC';
+        $campos = $this->camposGestiones($gestiones);
+        $filas = $this->filas("SELECT d.*, u.nombre AS responsable_nombre, $campos FROM devolucion d
+            LEFT JOIN usuario u ON u.id=d.responsable_usuario_id $where ORDER BY $orden LIMIT $limite", $parametros);
+        return array_map($this->areasPendientes(...), $filas);
     }
 
     public function resumen(array $actor, array $query): array
     {
-        unset($query['antes_de']);
-        [$where, $parametros] = $this->filtrosListado($actor, $query);
+        unset($query['antes_de'], $query['prioridad_anterior']);
+        $scope = $this->validarScope($actor, $query['scope'] ?? null);
+        $gestiones = $this->gestionesSql();
+        [$where, $parametros] = $this->filtrosListado($actor, $query, $scope, $gestiones);
+        $respondidos = $scope === 'ventas' ? 'EXISTS (SELECT 1 FROM devolucion_respaldo r WHERE r.devolucion_id=d.id AND r.respondido_por_usuario_id=?)' : '0';
+        if ($scope === 'ventas') array_unshift($parametros, $this->usuario($actor));
+        $productosPnc = self::DESDE_PNC;
         $fila = $this->fila("SELECT COUNT(*) AS total,
-            SUM(d.estado_comercial IN ('BORRADOR','EN_REVISION')) AS facturacion,
-            SUM(d.estado_comercial='PENDIENTE_RESPALDO') AS respaldo,
-            SUM(d.estado_comercial IN ('AUTORIZADA','RESUELTA') AND d.estado_fisico IN ('NO_RECIBIDO','RECEPCION_PARCIAL')) AS recepcion,
-            SUM(d.estado_comercial IN ('AUTORIZADA','RESUELTA') AND EXISTS (
-                SELECT 1 FROM devolucion_item i WHERE i.devolucion_id=d.id AND i.cantidad_recibida>COALESCE((
-                    SELECT SUM(mi.cantidad) FROM devolucion_movimiento_item mi
-                    JOIN devolucion_movimiento m ON m.id=mi.movimiento_id
-                    WHERE mi.devolucion_item_id=i.id AND m.estado='REGISTRADO'),0)
-            )) AS movimiento,
-            SUM(d.estado_comercial='AUTORIZADA') AS resolucion FROM devolucion d $where", $parametros);
+            SUM({$gestiones['facturacion']}) AS facturacion, SUM({$gestiones['respaldo']}) AS respaldo,
+            SUM({$gestiones['recepcion']}) AS recepcion, SUM({$gestiones['movimiento']}) AS movimiento,
+            SUM({$gestiones['resolucion']}) AS resolucion, SUM({$gestiones['calidad']}) AS calidad,
+            SUM(d.estado_fisico='RECEPCION_PARCIAL') AS recepcion_parcial, SUM($respondidos) AS respondidos,
+            SUM((SELECT COUNT(DISTINCT mi.devolucion_item_id) $productosPnc)) AS productos_pnc FROM devolucion d $where", $parametros);
         return array_map('intval', $fila);
     }
 
-    private function filtrosListado(array $actor, array $query): array
+    private function filtrosListado(array $actor, array $query, ?string $scope, array $gestiones): array
     {
-        $this->exigir($actor, 'facturacion', 'administracion', 'gerencia', 'ventas', 'bodega', 'laboratorio');
-        $parametros = [];
-        $condiciones = [];
-        if (!$this->area($actor, 'facturacion') && !$this->area($actor, 'administracion') && !$this->area($actor, 'gerencia')) {
-            $visibles = [];
-            if ($this->area($actor, 'bodega')) $visibles[] = "d.estado_comercial IN ('AUTORIZADA','RESUELTA','CERRADA')";
-            if ($this->area($actor, 'laboratorio')) $visibles[] = 'EXISTS (SELECT 1 FROM devolucion_item i WHERE i.devolucion_id=d.id AND i.requiere_calidad=1)';
-            if ($this->area($actor, 'ventas')) {
-                $visibles[] = 'EXISTS (SELECT 1 FROM devolucion_respaldo r JOIN usuario_vendedor v ON v.usuario_id=? AND TRIM(v.cod_vendedor)=r.codigo_vendedor
-                    WHERE r.devolucion_id=d.id AND (r.vendedor_usuario_id IS NULL OR r.vendedor_usuario_id=v.usuario_id))';
-                $parametros[] = $this->usuario($actor);
-            }
-            $condiciones[] = '(' . implode(' OR ', $visibles) . ')';
-        }
+        [$visibilidad, $parametros] = $this->visibilidad($actor, $scope);
+        $condiciones = [$visibilidad];
         if (isset($query['antes_de'])) {
-            $condiciones[] = 'd.id<?';
-            $parametros[] = $this->id($query['antes_de'], 'antes_de');
+            $id = $this->id($query['antes_de'], 'antes_de');
+            if ($scope === 'bodega' && isset($query['prioridad_anterior'])) {
+                $prioridad = $query['prioridad_anterior'];
+                if (!in_array($prioridad, [0, 1, '0', '1'], true)) throw new RuntimeException('Prioridad de página inválida.', 422);
+                $bodega = $gestiones['bodega'];
+                $condiciones[] = "($bodega<? OR ($bodega=? AND d.id<?))";
+                array_push($parametros, (int)$prioridad, (int)$prioridad, $id);
+            } else {
+                $condiciones[] = 'd.id<?';
+                $parametros[] = $id;
+            }
         }
         foreach (['numero' => 15, 'folio_origen' => 50, 'estado_comercial' => 30, 'estado_fisico' => 30, 'tipo_documento_origen' => 10] as $campo => $max) {
             $valor = $this->texto($query, $campo, $max);
@@ -929,13 +1017,13 @@ final class DevolucionesService
         return [$condiciones ? 'WHERE ' . implode(' AND ', $condiciones) : '', $parametros];
     }
 
-    public function consultar(array $actor, int $id, string $tipo = 'detalle'): array
+    public function consultar(array $actor, int $id, string $tipo = 'detalle', ?string $scope = null): array
     {
         $this->usuario($actor);
         $dev = $this->expediente($id);
-        $this->ver($actor, $dev);
+        $this->ver($actor, $dev, $scope);
         return match ($tipo) {
-            'detalle' => $this->detalle($actor, $dev),
+            'detalle' => $this->detalle($actor, $dev, $scope),
             'historial' => $this->filas('SELECT * FROM devolucion_historial WHERE devolucion_id=? ORDER BY id', [$id]),
             'recepciones' => $this->detalleConItems($id, 'recepcion'),
             'movimientos' => $this->detalleConItems($id, 'movimiento'),
@@ -946,14 +1034,21 @@ final class DevolucionesService
         };
     }
 
-    private function detalle(array $actor, array $dev): array
+    private function detalle(array $actor, array $dev, ?string $scope): array
     {
         $id = (int)$dev['id'];
-        $nombres = $this->fila('SELECT c.nombre AS creado_por_nombre, e.nombre AS ejecutivo_nombre,
+        $camposGestiones = $this->camposGestiones($this->gestionesSql());
+        $nombres = $this->areasPendientes($this->fila("SELECT c.nombre AS creado_por_nombre, e.nombre AS ejecutivo_nombre,
+            $camposGestiones,
             u.nombre AS responsable_nombre, a.nombre AS autorizado_por_nombre, r.nombre AS rechazado_por_nombre, f.nombre AS cerrado_por_nombre
             FROM devolucion d LEFT JOIN usuario c ON c.id=d.creado_por_usuario_id LEFT JOIN usuario e ON e.id=d.ejecutivo_usuario_id
             LEFT JOIN usuario u ON u.id=d.responsable_usuario_id LEFT JOIN usuario a ON a.id=d.autorizado_por_usuario_id
-            LEFT JOIN usuario r ON r.id=d.rechazado_por_usuario_id LEFT JOIN usuario f ON f.id=d.cerrado_por_usuario_id WHERE d.id=?', [$id]);
+            LEFT JOIN usuario r ON r.id=d.rechazado_por_usuario_id LEFT JOIN usuario f ON f.id=d.cerrado_por_usuario_id WHERE d.id=?", [$id]));
+        $pnc = array_column($this->filas("SELECT mi.devolucion_item_id, SUM(mi.cantidad) AS cantidad
+            FROM devolucion d JOIN devolucion_movimiento m ON m.devolucion_id=d.id
+            JOIN devolucion_movimiento_item mi ON mi.movimiento_id=m.id
+            JOIN devolucion_destino_fisico destino ON destino.id=m.destino_fisico_id
+            WHERE d.id=? AND m.estado='REGISTRADO' AND destino.codigo='PNC' GROUP BY mi.devolucion_item_id", [$id]), 'cantidad', 'devolucion_item_id');
         $movidos = $this->cantidadesPorItem($id, 'movimiento');
         $resueltos = $this->cantidadesPorItem($id, 'resolucion');
         $resoluciones = $this->detalleConItems($id, 'resolucion');
@@ -966,7 +1061,7 @@ final class DevolucionesService
             $solicitado = $this->unidades($item['cantidad_solicitada']);
             $movido = $this->unidades($movidos[$itemId] ?? 0, true);
             $resuelto = $documentoCompleto ? $solicitado : $this->unidades($resueltos[$itemId] ?? 0, true);
-            $item += ['cantidad_movida' => $this->decimal($movido), 'cantidad_resuelta' => $this->decimal($resuelto),
+            $item += ['cantidad_pnc' => $pnc[$itemId] ?? '0.0000', 'cantidad_movida' => $this->decimal($movido), 'cantidad_resuelta' => $this->decimal($resuelto),
                 'pendiente_recepcion' => $this->decimal(max(0, $solicitado - $recibido)),
                 'disponible_movimiento' => $this->decimal(max(0, $recibido - $movido)),
                 'disponible_resolucion' => $this->decimal(max(0, $recibido - $resuelto))];
@@ -975,11 +1070,13 @@ final class DevolucionesService
         $respaldos = $this->filas('SELECT r.*, u.nombre AS solicitante_nombre, v.nombre AS respondedor_nombre
             FROM devolucion_respaldo r LEFT JOIN usuario u ON u.id=r.solicitado_por_usuario_id
             LEFT JOIN usuario v ON v.id=r.respondido_por_usuario_id WHERE r.devolucion_id=? ORDER BY r.id', [$id]);
-        $gestiona = $this->gestiona($actor);
+        $esFacturacion = $scope === null || $scope === 'facturacion';
+        $esBodega = ($esFacturacion || $scope === 'bodega') && $this->area($actor, 'bodega');
+        $gestiona = $esFacturacion && $this->gestiona($actor);
         $estado = $dev['estado_comercial'];
         $abierto = !in_array($estado, ['CERRADA','RECHAZADA','ANULADA'], true);
         foreach ($respaldos as &$respaldo) {
-            $vendedor = $this->vendedor($actor, $respaldo['codigo_vendedor'],
+            $vendedor = ($esFacturacion || $scope === 'ventas') && $this->vendedor($actor, $respaldo['codigo_vendedor'],
                 isset($respaldo['vendedor_usuario_id']) ? (int)$respaldo['vendedor_usuario_id'] : null);
             $pendiente = $estado === 'PENDIENTE_RESPALDO' && $respaldo['estado'] === 'PENDIENTE';
             $revision = $estado === 'EN_REVISION' && $respaldo['estado'] === 'RECIBIDO';
@@ -990,7 +1087,7 @@ final class DevolucionesService
             ]));
         }
         unset($respaldo);
-        $accionFisica = $this->area($actor, 'bodega') && in_array($estado, self::FISICOS_HABILITADOS, true);
+        $accionFisica = $esBodega && in_array($estado, self::FISICOS_HABILITADOS, true);
         $haySaldo = static fn(string $campo): bool => (bool)array_filter($items, static fn(array $i): bool => (float)$i[$campo] > 0);
         $acciones = array_keys(array_filter([
             'editar_borrador' => $gestiona && $estado === 'BORRADOR',
@@ -999,14 +1096,14 @@ final class DevolucionesService
             'autorizar' => $gestiona && $estado === 'EN_REVISION',
             'rechazar' => $gestiona && in_array($estado, ['BORRADOR','EN_REVISION','PENDIENTE_RESPALDO'], true),
             'anular' => $gestiona && $abierto && $estado !== 'RESUELTA' && $dev['estado_fisico'] === 'NO_RECIBIDO',
-            'asignar_ejecutivo' => $abierto && $this->puedeAsignar($actor),
+            'asignar_ejecutivo' => $esFacturacion && $abierto && $this->puedeAsignar($actor),
             'registrar_recepcion' => $accionFisica && $haySaldo('pendiente_recepcion'),
             'registrar_movimiento' => $accionFisica && $haySaldo('disponible_movimiento'),
             'registrar_resolucion' => $gestiona && $estado === 'AUTORIZADA'
                 && ($haySaldo('disponible_resolucion') || ($dev['tipo_documento_origen'] === 'GUIA'
                     && !in_array('ACTIVA', array_column($resoluciones, 'estado'), true))),
             'cerrar' => $gestiona && $estado === 'RESUELTA' && $dev['estado_fisico'] === 'DERIVADO',
-            'adjuntar_dev' => $abierto && $gestiona, 'adjuntar_recepcion' => $abierto && $this->area($actor, 'bodega'),
+            'adjuntar_dev' => $abierto && $gestiona, 'adjuntar_recepcion' => $abierto && $esBodega,
         ]));
         return $dev + $nombres + ['items' => $items, 'respaldos' => $respaldos, 'resoluciones' => $resoluciones,
             'acciones_permitidas' => $acciones];
@@ -1109,10 +1206,10 @@ final class DevolucionesService
         }
     }
 
-    public function descargar(array $actor, int $id, int $adjuntoId): array
+    public function descargar(array $actor, int $id, int $adjuntoId, ?string $scope = null): array
     {
         $this->usuario($actor);
-        $this->ver($actor, $this->expediente($id));
+        $this->ver($actor, $this->expediente($id), $scope);
         $adjunto = $this->fila('SELECT nombre_original, nombre_almacenado, ruta FROM devolucion_adjunto WHERE id=? AND devolucion_id=?', [$adjuntoId, $id]);
         if (!$adjunto || !preg_match('/^[0-9a-f]{64}\.bin$/D', $adjunto['ruta']) || $adjunto['ruta'] !== $adjunto['nombre_almacenado']) {
             throw new RuntimeException('Adjunto no encontrado.', 404);

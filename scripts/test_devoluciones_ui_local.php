@@ -8,6 +8,7 @@ $dir = $raiz . '/src/modulo/facturacion/devoluciones';
 $html = file_get_contents($dir . '/index.html');
 $css = file_get_contents($dir . '/devoluciones.css');
 $js = file_get_contents($dir . '/devoluciones.js');
+$entrada = file_get_contents($dir . '/entrada.js');
 $fuentes = $html . $css . $js;
 $comprobaciones = 0;
 
@@ -22,6 +23,14 @@ $esperado = [
     'existe HTML' => is_file($dir . '/index.html'),
     'existe CSS' => is_file($dir . '/devoluciones.css'),
     'existe JS' => is_file($dir . '/devoluciones.js'),
+    'entrada de Facturación' => str_contains($html, 'data-devoluciones-contexto="facturacion"')
+        && str_contains($html, 'devoluciones.js') && str_contains($html, 'devoluciones.css'),
+    'carga central de estructura y JS' => str_contains($entrada, "new URL('index.html', import.meta.url)")
+        && str_contains($entrada, "import('./devoluciones.js')") && str_contains($entrada, 'app-sidebar.js'),
+    'columna Gestión pendiente' => str_contains($html, '>Gestión pendiente</th>') && !str_contains($fuentes, 'Responsable actual'),
+    'sin NroInt visible' => !preg_match('/nro_?int/i', $fuentes),
+    'relación como selector' => str_contains($js, '<select name="relacion_entrega">'),
+    'Calidad muestra cantidad PNC' => str_contains($js, 'cantidad(i.cantidad_pnc)') && str_contains($js, 'Cantidad PNC'),
     'sin dependencia de la maqueta' => !str_contains($js, './demo/'),
     'sin fixture Softland' => !str_contains($fuentes, 'facturas-softland.local.js'),
     'sin datos ficticios de DEV' => !preg_match('/DEV-DEMO|facturaEjemplo|const ejemplos/i', $js),
@@ -57,6 +66,12 @@ $esperado = [
         && str_contains($css, 'max-width: 560px') && str_contains($css, 'minmax(0, 1fr)'),
 ];
 foreach ($esperado as $nombre => $valor) comprobarUi($valor, $nombre);
+foreach (['ventas', 'bodega', 'laboratorio'] as $area) {
+    $shell = file_get_contents("$raiz/src/modulo/$area/devoluciones/index.html");
+    comprobarUi(str_contains($shell, "data-devoluciones-contexto=\"$area\""), "entrada de $area");
+    comprobarUi(str_contains($shell, '/facturacion/devoluciones/devoluciones.css')
+        && str_contains($shell, '/facturacion/devoluciones/entrada.js') && !preg_match('/DEMO|<form\b|<table\b/i', $shell), "frontend compartido de $area");
+}
 echo "$comprobaciones comprobaciones de archivos correctas.\n";
 
 $navegador = 'C:/Program Files (x86)/Microsoft/Edge/Application/msedge.exe';
@@ -67,14 +82,15 @@ $prueba = <<<'JS'
 const el = id => document.getElementById(id);
 const solicitud = {id: 9, numero:'DEV-TEST-1', fecha:'2026-11-26', tipo_documento_origen:'FACTURA', folio_origen:'100',
   cliente_nombre:'Empresa <script>', vendedor_nombre:'Vendedora prueba', responsable_nombre:'Usuario prueba', estado_comercial:'BORRADOR',
-  estado_fisico:'NO_RECIBIDO', creado_por_nombre:'Usuario prueba', ejecutivo_nombre:'Usuario prueba', acciones_permitidas:['editar_borrador','solicitar_respaldo','revisar']};
+  estado_fisico:'NO_RECIBIDO', creado_por_nombre:'Usuario prueba', ejecutivo_nombre:'Usuario prueba',
+  areas_pendientes:['FACTURACION','LABORATORIO'], acciones_permitidas:['editar_borrador','solicitar_respaldo','revisar']};
 const linea = {linea_origen:2, codigo_producto:'B', descripcion_producto:'Producto B', unidad:'UN', cantidad_documento:'10.0000', cantidad_disponible:'10.0000'};
 const origen = {tipo_documento_origen:'FACTURA', folio_origen:'100', bodega_origen:'01', ...solicitud, lineas:[
   {...linea,linea_origen:1,codigo_producto:'A'}, linea, {...linea,linea_origen:3,codigo_producto:'C'},
 ]};
 const item = {id:13, ...linea, cantidad_solicitada:'10.0000', cantidad_recibida:'0.0000', pendiente_recepcion:'10.0000',
   cantidad_movida:'0.0000', disponible_movimiento:'0.0000', cantidad_resuelta:'0.0000', disponible_resolucion:'0.0000',
-  motivo_id:1, origen_responsabilidad_id:1, requiere_calidad:0, estado:'PENDIENTE'};
+  motivo_id:1, origen_responsabilidad_id:1, requiere_calidad:0, cantidad_pnc:'0.0000', estado:'PENDIENTE'};
 const cat = {motivos:[{id:1,nombre:'Motivo de prueba'}], responsabilidades:[{id:1,nombre:'No determinado',codigo:'NO_DETERMINADO'}],
   destinos:[{id:1,codigo:'BOD102',nombre:'Bodega 102'},{id:2,codigo:'PNC',nombre:'Producto No Conforme'}],
   resoluciones:[{id:1,codigo:'NOTA_CREDITO',nombre:'Nota de crédito',aplica_factura:1,requiere_documento:1},
@@ -82,23 +98,28 @@ const cat = {motivos:[{id:1,nombre:'Motivo de prueba'}], responsabilidades:[{id:
     {id:3,codigo:'ANULAR_GUIA',nombre:'Anulación de guía',aplica_guia:1,requiere_documento:0}]};
 let respuestaAcceso = 200, cabecera = null, movimientos = [], recepciones = [], resoluciones = [], ultima = null, lecturasDetalle = 0;
 window.fetch = async (url, options) => {
-  const ruta = new URL(url, 'http://localhost').pathname.replace('/api/devoluciones','');
+  const solicitudUrl = new URL(url, 'http://localhost');
+  const ruta = solicitudUrl.pathname.replace('/api/devoluciones','');
+  const scopeSolicitado = solicitudUrl.searchParams.get('scope');
+  if (scopeSolicitado !== document.body.dataset.devolucionesContexto) throw new Error('Scope incorrecto');
   const payload = options.body ? JSON.parse(options.body) : null;
   let datos, resumen;
   if (ruta === '/contexto') {
     if (respuestaAcceso !== 200) return new Response(JSON.stringify({ok:false}),{status:respuestaAcceso});
-    datos = {catalogos:cat, puede_crear:true, ejecutivos:[]};
+    datos = {catalogos:cat, puede_crear:scopeSolicitado==='facturacion', ejecutivos:[]};
   } else if (ruta === '/documentos') datos = origen;
   else if (!ruta && options.method === 'GET') {
-    datos = cabecera ? [cabecera] : [];
-    resumen = {total:datos.length,facturacion:datos.length,respaldo:0,recepcion:0,movimiento:0,resolucion:0};
+    datos = cabecera ? [cabecera] : scopeSolicitado === 'facturacion' ? [] : [solicitud];
+    resumen = {total:datos.length,facturacion:datos.length,respaldo:0,recepcion:0,movimiento:0,resolucion:0,
+      respondidos:0,recepcion_parcial:0,calidad:1,productos_pnc:1};
   } else if (!ruta && options.method === 'POST') {
     ultima = payload;
     cabecera = solicitud;
     datos = solicitud;
   } else if (ruta === '/9') {
     lecturasDetalle++;
-    datos = {...cabecera, items:[item], respaldos:[], resoluciones};
+    datos = scopeSolicitado === 'facturacion' ? {...cabecera, items:[item], respaldos:[], resoluciones}
+      : {...solicitud, acciones_permitidas:[], items:[{...item,cantidad_solicitada:30,cantidad_pnc:20}], respaldos:[], resoluciones};
   } else if (ruta === '/9/recepciones' && options.method === 'POST') {
     ultima = payload;
     const ahora = Number(item.cantidad_recibida) + payload.items[0].cantidad;
@@ -113,7 +134,10 @@ window.fetch = async (url, options) => {
     ultima = payload;
     item.cantidad_movida = String(Number(item.cantidad_movida) + payload.items[0].cantidad);
     item.disponible_movimiento = String(Number(item.cantidad_recibida) - Number(item.cantidad_movida));
-    if (String(payload.destino_fisico_id)==='2') item.requiere_calidad=1;
+    if (String(payload.destino_fisico_id)==='2') {
+      item.requiere_calidad=1;
+      item.cantidad_pnc=String(payload.items[0].cantidad);
+    }
     movimientos.push({...payload, secuencia:movimientos.length+1, estado:'REGISTRADO',documento_tipo:'GUIA_ENTRADA'});
     datos = cabecera;
   } else if (ruta === '/9/resolucion') {
@@ -144,54 +168,81 @@ $asserts = <<<'JS'
   let salida;
   try {
     await esperar(()=>!el('bandeja').hidden && el('resultados').textContent,'bandeja');
-    verificar(!el('nueva').hidden && el('indicadores').children.length===5,'contexto y KPI');
-    el('nueva').click();q('[name=folio]').value='100';el('buscar-documento').requestSubmit();
-    await esperar(()=>!el('formulario').hidden,'resultado Softland');
-    verificar(el('productos').rows.length===3 && el('documento-encontrado').textContent.includes('01'),'bodega y tres líneas');
-    verificar(!el('documento-encontrado').querySelector('script'),'texto de API escapado');
-    q('[data-linea="2"] [data-cantidad]').value='10';q('[data-linea="2"] [data-motivo]').value='1';
-    q('[value=borrador]').click();await esperar(()=>el('titulo-detalle').textContent===solicitud.numero,'guardar');
-    verificar(ultima.items.length===1 && ultima.items[0].linea_origen==='2' && ultima.items[0].cantidad_solicitada===10,'solo B en payload');
-    verificar(el('flujos').querySelectorAll('[aria-current]').length===2,'dos estados independientes');
-    verificar(!q('[data-accion=autorizar]'),'permiso de backend para acciones');
-    el('tab-productos').click();el('tab-productos').dispatchEvent(new KeyboardEvent('keydown',{key:'ArrowRight',bubbles:true}));
-    verificar(el('tab-respaldo').getAttribute('aria-selected')==='true','tabs por teclado');
-    cabecera.estado_comercial='AUTORIZADA';cabecera.acciones_permitidas=['registrar_recepcion','registrar_movimiento','registrar_resolucion'];
-    q('#detalle [data-bandeja]').click();await esperar(()=>q('[data-dev]'),'retorno');await abrirFila();
-    const paso = async (accion, valor, pestaña) => {
-      const lecturas=lecturasDetalle;abrir(accion);q('#form-accion [data-item]').value=valor;enviar();
-      await esperar(()=>lecturasDetalle>lecturas && !el('detalle-contenido').hidden,'recarga '+pestaña);
-      verificar(el('tab-'+pestaña).getAttribute('aria-selected')==='true','pestaña '+pestaña);
-    };
-    await paso('registrar_recepcion','4','recepciones');
-    verificar(el('flujos').textContent.includes('Recepción parcial'),'recepción parcial');
-    el('tab-productos').click();verificar(el('panel-detalle').textContent.includes('4 / 10'),'recibido / solicitado');
-    await paso('registrar_recepcion','6','recepciones');
-    verificar(el('panel-detalle').textContent.includes('Recepción 2'),'dos recepciones independientes');
-    for(const [destino, guia, cantidad] of [['1','1001','6'],['2','1002','4']]){
-      abrir('registrar_movimiento');cambiar('[name=destino_fisico_id]',destino);
-      verificar(q('[name=documento_folio]').required,'guía obligatoria '+destino);
-      if(destino==='2') {q('[name=bodega_destino]').value='99';verificar(!el('aviso-pnc').hidden,'aviso PNC visible');}
-      q('[name=documento_folio]').value=guia;q('#form-accion [data-item]').value=cantidad;enviar();
-      await esperar(()=>!el('modal-accion').open && !el('detalle-contenido').hidden && el('panel-detalle').textContent.includes(guia),'movimiento '+guia);
-    }
-    verificar(el('panel-detalle').textContent.includes('1001')&&el('panel-detalle').textContent.includes('1002'),'guías separadas');
-    el('tab-calidad').click();verificar(el('panel-detalle').textContent.includes('Producto B')&&!el('panel-detalle').querySelector('input'),'Calidad informativa');
-    for(const [tipo, cantidad, folio] of [['1','4','5001'],['2','6','5002']]){
-      abrir('registrar_resolucion');cambiar('[name=resolucion_tipo_id]',tipo);
-      q('[name=resolucion_documento_folio]').value=folio;q('#form-accion [data-item]').value=cantidad;enviar();
-      await esperar(()=>!el('detalle-contenido').hidden && el('panel-detalle').textContent.includes(folio),'resolución '+folio);
-      verificar(ultima.items.length===1 && ultima.items[0].cantidad===Number(cantidad),'resolución por cantidad');
-    }
-    verificar(el('panel-detalle').textContent.includes('Reenvío')&&el('panel-detalle').textContent.includes('Nota de crédito'),'resoluciones independientes');
-    verificar(el('flujos').textContent.includes('Resuelta'),'estado vuelve de API');
-    const w=innerWidth;
-    verificar(w>1200 || document.documentElement.scrollWidth===document.documentElement.clientWidth,'sin overflow global en móvil');
-    for (const status of [403,401]) {
-      respuestaAcceso=status;
-      el('reintentar-acceso').click();
-      await esperar(()=>!el('puerta').hidden && el('enlace-acceso').getAttribute('href').includes(status===401?'login':'sin-acceso'),'error de acceso '+status);
-      verificar(el('bandeja').hidden && el('detalle').hidden,'contenido protegido permanece oculto');
+    const contextoActual = document.body.dataset.devolucionesContexto;
+    const [rotulo, kpi, tab] = {
+      facturacion:['FACTURACIÓN',5,'resumen'], ventas:['VENTAS',2,'respaldo'],
+      bodega:['BODEGA',3,'recepciones'], laboratorio:['LABORATORIO',2,'calidad'],
+    }[contextoActual];
+    verificar(q('.dev-breadcrumb').textContent===rotulo+' · DEVOLUCIONES','breadcrumb por contexto');
+    verificar(el('indicadores').children.length===kpi,'KPI por contexto');
+    if (contextoActual !== 'facturacion') {
+      verificar(el('nueva').hidden,'contexto respeta las capacidades del backend');
+      verificar(q('#devoluciones .dev-gestiones').textContent.trim()==='FacturaciónLaboratorio','badges de gestión simultánea');
+      await abrirFila();
+      verificar(el('tab-'+tab).getAttribute('aria-selected')==='true','pestaña inicial por área');
+      verificar(document.documentElement.scrollWidth===document.documentElement.clientWidth,'entrada de área sin desborde');
+      if (contextoActual === 'laboratorio') {
+        verificar(q('#panel-detalle tbody tr').cells[1].textContent==='20','Calidad muestra 20 PNC de 30 solicitadas');
+        verificar(el('panel-detalle').textContent.includes('Derivado a PNC') && !el('panel-detalle').textContent.includes('Bodega 102'),'estado y destino propios de PNC');
+      }
+    } else {
+      verificar(!el('nueva').hidden && el('indicadores').children.length===5,'contexto y KPI');
+      el('nueva').click();q('[name=folio]').value='100';el('buscar-documento').requestSubmit();
+      await esperar(()=>!el('formulario').hidden,'resultado Softland');
+      verificar(el('productos').rows.length===3 && el('documento-encontrado').textContent.includes('01'),'bodega y tres líneas');
+      verificar(!el('documento-encontrado').querySelector('script'),'texto de API escapado');
+      q('[data-linea="2"] [data-cantidad]').value='10';q('[data-linea="2"] [data-motivo]').value='1';
+      q('[value=borrador]').click();await esperar(()=>el('titulo-detalle').textContent===solicitud.numero,'guardar');
+      verificar(ultima.items.length===1 && ultima.items[0].linea_origen==='2' && ultima.items[0].cantidad_solicitada===10,'solo B en payload');
+      verificar(el('flujos').querySelectorAll('[aria-current]').length===2,'dos estados independientes');
+      verificar(!q('[data-accion=autorizar]'),'permiso de backend para acciones');
+      el('tab-productos').click();el('tab-productos').dispatchEvent(new KeyboardEvent('keydown',{key:'ArrowRight',bubbles:true}));
+      verificar(el('tab-respaldo').getAttribute('aria-selected')==='true','tabs por teclado');
+      cabecera.estado_comercial='AUTORIZADA';cabecera.acciones_permitidas=['registrar_recepcion','registrar_movimiento','registrar_resolucion'];
+      q('#detalle [data-bandeja]').click();await esperar(()=>q('[data-dev]'),'retorno');await abrirFila();
+      const paso = async (accion, valor, pestaña) => {
+        const lecturas=lecturasDetalle;abrir(accion);q('#form-accion [data-item]').value=valor;
+        const relacion = q('select[name=relacion_entrega]');
+        verificar([...relacion.options].map(o=>o.value).join(',')===',CLIENTE,VENDEDOR_TEXPRO,TRANSPORTE,OTRO','selector de relación');
+        relacion.value='TRANSPORTE';enviar();
+        await esperar(()=>lecturasDetalle>lecturas && !el('detalle-contenido').hidden,'recarga '+pestaña);
+        verificar(ultima.relacion_entrega==='TRANSPORTE','código de relación enviado');
+        verificar(el('tab-'+pestaña).getAttribute('aria-selected')==='true','pestaña '+pestaña);
+      };
+      await paso('registrar_recepcion','4','recepciones');
+      verificar(el('flujos').textContent.includes('Recepción parcial'),'recepción parcial');
+      el('tab-productos').click();verificar(el('panel-detalle').textContent.includes('4 / 10'),'recibido / solicitado');
+      await paso('registrar_recepcion','6','recepciones');
+      verificar(el('panel-detalle').textContent.includes('Recepción 2'),'dos recepciones independientes');
+      for(const [destino, guia, cantidad] of [['1','1001','6'],['2','1002','4']]){
+        abrir('registrar_movimiento');cambiar('[name=destino_fisico_id]',destino);
+        verificar(q('[name=documento_folio]').required,'guía obligatoria '+destino);
+        verificar(!q('[name=documento_nroint]') && !el('campos-modal').textContent.includes('NroInt'),'NroInt oculto');
+        verificar(el('rotulo-fecha-documento').textContent==='Fecha de la Guía de Entrada (opcional)' && !q('[name=fecha_documento]').required,'fecha de guía opcional');
+        verificar(q('[name=bodega_destino]').value===(destino==='1'?'102':'PNC'),'bodega sugerida por destino');
+        if(destino==='2') verificar(!el('aviso-pnc').hidden,'aviso PNC visible');
+        q('[name=documento_folio]').value=guia;q('#form-accion [data-item]').value=cantidad;enviar();
+        await esperar(()=>!el('modal-accion').open && !el('detalle-contenido').hidden && el('panel-detalle').textContent.includes(guia),'movimiento '+guia);
+      }
+      verificar(el('panel-detalle').textContent.includes('1001')&&el('panel-detalle').textContent.includes('1002'),'guías separadas');
+      el('tab-calidad').click();verificar(el('panel-detalle').textContent.includes('Producto B')&&!el('panel-detalle').querySelector('input'),'Calidad informativa');
+      verificar(q('#panel-detalle tbody tr').cells[1].textContent==='4','Calidad excluye seis unidades movidas a Bodega 102');
+      for(const [tipo, cantidad, folio] of [['1','4','5001'],['2','6','5002']]){
+        abrir('registrar_resolucion');cambiar('[name=resolucion_tipo_id]',tipo);
+        q('[name=resolucion_documento_folio]').value=folio;q('#form-accion [data-item]').value=cantidad;enviar();
+        await esperar(()=>!el('detalle-contenido').hidden && el('panel-detalle').textContent.includes(folio),'resolución '+folio);
+        verificar(ultima.items.length===1 && ultima.items[0].cantidad===Number(cantidad),'resolución por cantidad');
+      }
+      verificar(el('panel-detalle').textContent.includes('Reenvío')&&el('panel-detalle').textContent.includes('Nota de crédito'),'resoluciones independientes');
+      verificar(el('flujos').textContent.includes('Resuelta'),'estado vuelve de API');
+      const w=innerWidth;
+      verificar(w>1200 || document.documentElement.scrollWidth===document.documentElement.clientWidth,'sin overflow global en móvil');
+      for (const status of [403,401]) {
+        respuestaAcceso=status;
+        el('reintentar-acceso').click();
+        await esperar(()=>!el('puerta').hidden && el('enlace-acceso').getAttribute('href').includes(status===401?'login':'sin-acceso'),'error de acceso '+status);
+        verificar(el('bandeja').hidden && el('detalle').hidden,'contenido protegido permanece oculto');
+      }
     }
     salida='OK '+n;
   } catch(e) { salida='ERROR '+e.message; }
@@ -207,14 +258,17 @@ $dashboard = file_get_contents($raiz . '/src/modulo/ventas/dashboard/dashboard.c
 $fact = file_get_contents($raiz . '/src/modulo/facturacion/facturacion/facturacion.css');
 $insercion = "<style>$tokens$dashboard$fact$css</style><script>$prueba</script><script type=\"module\">$js</script>";
 $insercion .= '<script type="module">' . $asserts . '</script>';
-$path = $temp . '/devoluciones.html';
-file_put_contents($path, str_replace('</body>', $insercion . '</body>', $html));
-
-foreach ([1440, 900, 500] as $ancho) {
+$pagina = str_replace('</body>', $insercion . '</body>', $html);
+$escenarios = [['facturacion', 1440], ['facturacion', 900], ['facturacion', 500],
+    ['ventas', 1440], ['ventas', 500], ['bodega', 900], ['bodega', 500], ['laboratorio', 1440], ['laboratorio', 500]];
+foreach ($escenarios as [$area, $ancho]) {
+    $nombre = "$area-$ancho";
+    $path = "$temp/$nombre.html";
+    file_put_contents($path, str_replace('data-devoluciones-contexto="facturacion"', "data-devoluciones-contexto=\"$area\"", $pagina));
     $args = [$navegador,'--headless','--window-size=' . $ancho . ',900','--disable-gpu','--disable-background-networking',
-        '--disable-extensions','--no-first-run','--dump-dom','--virtual-time-budget=8000','--user-data-dir=' . $temp . '/perfil-' . $ancho,
+        '--disable-extensions','--no-first-run','--dump-dom','--virtual-time-budget=8000','--user-data-dir=' . $temp . '/perfil-' . $nombre,
         'file:///' . str_replace('\\','/',$path)];
-    $proc = proc_open($args, [0=>['pipe','r'],1=>['pipe','w'],2=>['file',$temp . '/navegador-' . $ancho . '.log','w']], $canales);
+    $proc = proc_open($args, [0=>['pipe','r'],1=>['pipe','w'],2=>['file',$temp . '/navegador-' . $nombre . '.log','w']], $canales);
     if (!is_resource($proc)) throw new RuntimeException('No se pudo abrir el navegador local.');
     fclose($canales[0]);
     $salida = stream_get_contents($canales[1]);
@@ -223,7 +277,7 @@ foreach ([1440, 900, 500] as $ancho) {
     if (!preg_match('~<output id="resultado-prueba">([^<]+)~', $salida, $match)) {
         throw new RuntimeException("El navegador no devolvió resultado. Registro en $temp");
     }
-    echo "$ancho px: {$match[1]}\n";
+    echo "$area a $ancho px: {$match[1]}\n";
     if (!str_starts_with($match[1], 'OK ')) exit(1);
     $comprobaciones += (int)substr($match[1], 3);
 }

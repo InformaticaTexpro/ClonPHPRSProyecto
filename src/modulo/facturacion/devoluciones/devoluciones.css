@@ -26,6 +26,15 @@
   align-items: stretch;
   gap: var(--space-3);
 }
+.dev-page:not([data-devoluciones-contexto="facturacion"]) .dev-kpis {
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 165px), 1fr));
+}
+.dev-gestiones {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-2);
+}
 
 .dev-page .kpi-card { padding: var(--space-3); }
 .dev-page .kpi-icono { width: 36px; height: 36px; }
