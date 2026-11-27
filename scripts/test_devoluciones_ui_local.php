@@ -40,7 +40,9 @@ $esperado = [
     'selector de tipo' => str_contains($html, '<select name="tipo">'),
     'folio' => str_contains($html, 'name="folio"'),
     'bodega opcional' => str_contains($html, 'Bodega (opcional)'),
-    'estados separados' => str_contains($js, "flujo('Estado comercial'") && str_contains($js, "flujo('Estado físico'"),
+    'estados separados' => str_contains($js, 'Estado comercial') && str_contains($js, 'Estado físico'),
+    'progreso y acciones desde API' => str_contains($js, 'estadoProceso(detalle.proceso)')
+        && str_contains($js, 'accion_actual: actual') && str_contains($js, 'siguiente_accion: siguiente'),
     'tabla de productos' => str_contains($html, 'id="productos"'),
     'catálogo de motivos' => str_contains($js, 'catalogos.motivos'),
     'catálogo de responsabilidades' => str_contains($js, 'catalogos.responsabilidades'),
@@ -80,9 +82,27 @@ if (!is_file($navegador)) throw new RuntimeException('No hay navegador local dis
 
 $prueba = <<<'JS'
 const el = id => document.getElementById(id);
+const autorizar = {codigo:'AUTORIZACION',area:'FACTURACION',descripcion:'Facturación debe revisar y autorizar el expediente.'};
+const recibir = {codigo:'RECEPCION',area:'BODEGA',descripcion:'Bodega debe registrar la recepción.'};
+const resolver = {codigo:'RESOLUCION_COMERCIAL',area:'FACTURACION',descripcion:'Facturación debe registrar la resolución comercial.'};
+const cerrar = {codigo:'CIERRE',area:'FACTURACION',descripcion:'Facturación realizará el cierre final de la devolución.'};
+const calidad = cantidad => ({codigo:'CONTROL_CALIDAD',area:'LABORATORIO',descripcion:'Control de Calidad debe evaluar las '+cantidad+' unidades enviadas a PNC.'});
+function procesoFixture(accion_actual, siguiente_accion, {cantidad_pnc=0, corresponde_al_usuario=true, terminadas=[], impedimento_cierre=null}={}) {
+  const etapas = ['RESPALDO_VENTAS','AUTORIZACION','RECEPCION','MOVIMIENTO_FISICO','RESOLUCION_COMERCIAL','CONTROL_CALIDAD','CIERRE'].map(codigo => ({
+    codigo, estado: terminadas.includes(codigo) ? 'COMPLETADA' : codigo===accion_actual.codigo ? 'PENDIENTE'
+      : codigo==='RESPALDO_VENTAS' || (codigo==='CONTROL_CALIDAD' && cantidad_pnc===0) ? 'NO_REQUERIDA' : 'EN_ESPERA',
+  }));
+  return {etapas, accion_actual, siguiente_accion, corresponde_al_usuario, cantidad_pnc, impedimento_cierre};
+}
+const previas = ['AUTORIZACION','RECEPCION','MOVIMIENTO_FISICO','RESOLUCION_COMERCIAL'];
+const procesoPnc = (cantidad, corresponde) => procesoFixture(calidad(cantidad), cerrar, {
+  cantidad_pnc:cantidad, corresponde_al_usuario:corresponde, terminadas:previas,
+  impedimento_cierre:'El cierre está en espera del Control de Calidad de las unidades PNC.',
+});
 const solicitud = {id: 9, numero:'DEV-TEST-1', fecha:'2026-11-26', tipo_documento_origen:'FACTURA', folio_origen:'100',
   cliente_nombre:'Empresa <script>', vendedor_nombre:'Vendedora prueba', responsable_nombre:'Usuario prueba', estado_comercial:'BORRADOR',
   estado_fisico:'NO_RECIBIDO', creado_por_nombre:'Usuario prueba', ejecutivo_nombre:'Usuario prueba',
+  proceso:procesoFixture(autorizar, recibir), accion_actual:autorizar,
   areas_pendientes:['FACTURACION','LABORATORIO'], acciones_permitidas:['editar_borrador','solicitar_respaldo','revisar']};
 const linea = {linea_origen:2, codigo_producto:'B', descripcion_producto:'Producto B', unidad:'UN', cantidad_documento:'10.0000', cantidad_disponible:'10.0000'};
 const origen = {tipo_documento_origen:'FACTURA', folio_origen:'100', bodega_origen:'01', ...solicitud, lineas:[
@@ -109,7 +129,8 @@ window.fetch = async (url, options) => {
     datos = {catalogos:cat, puede_crear:scopeSolicitado==='facturacion', ejecutivos:[]};
   } else if (ruta === '/documentos') datos = origen;
   else if (!ruta && options.method === 'GET') {
-    datos = cabecera ? [cabecera] : scopeSolicitado === 'facturacion' ? [] : [solicitud];
+    datos = cabecera ? [{...cabecera,accion_actual:cabecera.proceso.accion_actual}]
+      : scopeSolicitado === 'facturacion' ? [] : [{...solicitud,accion_actual:calidad(20)}];
     resumen = {total:datos.length,facturacion:datos.length,respaldo:0,recepcion:0,movimiento:0,resolucion:0,
       respondidos:0,recepcion_parcial:0,calidad:1,productos_pnc:1};
   } else if (!ruta && options.method === 'POST') {
@@ -119,7 +140,8 @@ window.fetch = async (url, options) => {
   } else if (ruta === '/9') {
     lecturasDetalle++;
     datos = scopeSolicitado === 'facturacion' ? {...cabecera, items:[item], respaldos:[], resoluciones}
-      : {...solicitud, acciones_permitidas:[], items:[{...item,cantidad_solicitada:30,cantidad_pnc:20}], respaldos:[], resoluciones};
+      : {...solicitud, estado_comercial:'RESUELTA', estado_fisico:'DERIVADO', acciones_permitidas:[],
+        proceso:procesoPnc(20,scopeSolicitado==='laboratorio'), items:[{...item,cantidad_solicitada:30,cantidad_pnc:20}], respaldos:[], resoluciones};
   } else if (ruta === '/9/recepciones' && options.method === 'POST') {
     ultima = payload;
     const ahora = Number(item.cantidad_recibida) + payload.items[0].cantidad;
@@ -128,6 +150,7 @@ window.fetch = async (url, options) => {
     item.disponible_movimiento = item.cantidad_recibida;
     item.disponible_resolucion = item.cantidad_recibida;
     cabecera.estado_fisico = ahora === 10 ? 'RECIBIDO' : 'RECEPCION_PARCIAL';
+    if (ahora === 10) cabecera.proceso=procesoFixture(resolver, null, {terminadas:['AUTORIZACION','RECEPCION']});
     recepciones.push({secuencia:recepciones.length+1,items:payload.items,estado:ahora===10?'COMPLETA':'PARCIAL'});
     datos = cabecera;
   } else if (ruta === '/9/movimientos' && options.method === 'POST') {
@@ -138,6 +161,7 @@ window.fetch = async (url, options) => {
       item.requiere_calidad=1;
       item.cantidad_pnc=String(payload.items[0].cantidad);
     }
+    if (Number(item.disponible_movimiento)===0) cabecera.estado_fisico='DERIVADO';
     movimientos.push({...payload, secuencia:movimientos.length+1, estado:'REGISTRADO',documento_tipo:'GUIA_ENTRADA'});
     datos = cabecera;
   } else if (ruta === '/9/resolucion') {
@@ -145,7 +169,11 @@ window.fetch = async (url, options) => {
     resoluciones.push({...payload, items:payload.items, documento_folio:payload.resolucion_documento_folio, estado:'ACTIVA'});
     item.cantidad_resuelta = String(Number(item.cantidad_resuelta) + payload.items[0].cantidad);
     item.disponible_resolucion = String(Number(item.cantidad_recibida) - Number(item.cantidad_resuelta));
-    if (Number(item.disponible_resolucion)===0) cabecera.estado_comercial='RESUELTA';
+    if (Number(item.disponible_resolucion)===0) {
+      cabecera.estado_comercial='RESUELTA';
+      cabecera.acciones_permitidas=[];
+      cabecera.proceso=procesoPnc(Number(item.cantidad_pnc),false);
+    }
     datos = cabecera;
   } else if (ruta === '/9/recepciones') datos = recepciones;
   else if (ruta === '/9/movimientos') datos = movimientos;
@@ -177,13 +205,16 @@ $asserts = <<<'JS'
     verificar(el('indicadores').children.length===kpi,'KPI por contexto');
     if (contextoActual !== 'facturacion') {
       verificar(el('nueva').hidden,'contexto respeta las capacidades del backend');
-      verificar(q('#devoluciones .dev-gestiones').textContent.trim()==='FacturaciónLaboratorio','badges de gestión simultánea');
+      verificar(el('devoluciones').rows[0].cells[7].textContent==='Laboratorio','solo el área actual en bandeja');
       await abrirFila();
       verificar(el('tab-'+tab).getAttribute('aria-selected')==='true','pestaña inicial por área');
       verificar(document.documentElement.scrollWidth===document.documentElement.clientWidth,'entrada de área sin desborde');
       if (contextoActual === 'laboratorio') {
         verificar(q('#panel-detalle tbody tr').cells[1].textContent==='20','Calidad muestra 20 PNC de 30 solicitadas');
         verificar(el('panel-detalle').textContent.includes('Derivado a PNC') && !el('panel-detalle').textContent.includes('Bodega 102'),'estado y destino propios de PNC');
+        verificar(q('.dev-proceso-ahora strong').textContent==='Laboratorio' && q('.dev-proceso-ahora').textContent.includes('20 unidades'),
+          'Calidad es la acción actual de Laboratorio');
+        verificar(!q('.dev-proceso-ahora').textContent.includes('No requiere') && el('acciones-detalle').hidden,'Calidad informativa sin botones operativos');
       }
     } else {
       verificar(!el('nueva').hidden && el('indicadores').children.length===5,'contexto y KPI');
@@ -194,11 +225,15 @@ $asserts = <<<'JS'
       q('[data-linea="2"] [data-cantidad]').value='10';q('[data-linea="2"] [data-motivo]').value='1';
       q('[value=borrador]').click();await esperar(()=>el('titulo-detalle').textContent===solicitud.numero,'guardar');
       verificar(ultima.items.length===1 && ultima.items[0].linea_origen==='2' && ultima.items[0].cantidad_solicitada===10,'solo B en payload');
-      verificar(el('flujos').querySelectorAll('[aria-current]').length===2,'dos estados independientes');
+      verificar(q('.dev-expediente-estados').textContent.includes('Estado comercial') && q('.dev-expediente-estados').textContent.includes('Estado físico'),'dos estados independientes');
+      verificar(el('proceso-etapas').textContent==='Estado del proceso' && el('proceso-ahora').textContent==='Acción requerida ahora'
+        && el('proceso-despues').textContent==='Próximo paso','bloques de progreso, acción y próximo paso');
+      verificar(q('.dev-proceso [aria-current="step"]').textContent.includes('Autorización'),'etapa actual marcada');
       verificar(!q('[data-accion=autorizar]'),'permiso de backend para acciones');
       el('tab-productos').click();el('tab-productos').dispatchEvent(new KeyboardEvent('keydown',{key:'ArrowRight',bubbles:true}));
       verificar(el('tab-respaldo').getAttribute('aria-selected')==='true','tabs por teclado');
       cabecera.estado_comercial='AUTORIZADA';cabecera.acciones_permitidas=['registrar_recepcion','registrar_movimiento','registrar_resolucion'];
+      cabecera.proceso=procesoFixture(recibir, resolver, {corresponde_al_usuario:false,terminadas:['AUTORIZACION']});
       q('#detalle [data-bandeja]').click();await esperar(()=>q('[data-dev]'),'retorno');await abrirFila();
       const paso = async (accion, valor, pestaña) => {
         const lecturas=lecturasDetalle;abrir(accion);q('#form-accion [data-item]').value=valor;
@@ -227,6 +262,17 @@ $asserts = <<<'JS'
       verificar(el('panel-detalle').textContent.includes('1001')&&el('panel-detalle').textContent.includes('1002'),'guías separadas');
       el('tab-calidad').click();verificar(el('panel-detalle').textContent.includes('Producto B')&&!el('panel-detalle').querySelector('input'),'Calidad informativa');
       verificar(q('#panel-detalle tbody tr').cells[1].textContent==='4','Calidad excluye seis unidades movidas a Bodega 102');
+      abrir('registrar_resolucion');
+      verificar(!q('[name=resolucion_tipo_id] option[value="3"]'),'Factura no ofrece ANULAR_GUIA');
+      el('cancelar-accion').click();
+      cabecera.tipo_documento_origen='GUIA';
+      q('#detalle [data-bandeja]').click();await esperar(()=>q('[data-dev]'),'retorno para guía');await abrirFila();
+      abrir('registrar_resolucion');cambiar('[name=resolucion_tipo_id]','3');
+      verificar(q('[name=resolucion_tipo_id] option[value="3"]') && q('[name=estado_guia_final]').required
+        && el('cantidades-resolucion').hidden,'Guía ofrece ANULAR_GUIA para el documento completo');
+      el('cancelar-accion').click();
+      cabecera.tipo_documento_origen='FACTURA';
+      q('#detalle [data-bandeja]').click();await esperar(()=>q('[data-dev]'),'retorno para factura');await abrirFila();
       for(const [tipo, cantidad, folio] of [['1','4','5001'],['2','6','5002']]){
         abrir('registrar_resolucion');cambiar('[name=resolucion_tipo_id]',tipo);
         q('[name=resolucion_documento_folio]').value=folio;q('#form-accion [data-item]').value=cantidad;enviar();
@@ -235,6 +281,22 @@ $asserts = <<<'JS'
       }
       verificar(el('panel-detalle').textContent.includes('Reenvío')&&el('panel-detalle').textContent.includes('Nota de crédito'),'resoluciones independientes');
       verificar(el('flujos').textContent.includes('Resuelta'),'estado vuelve de API');
+      verificar(q('.dev-proceso-ahora strong').textContent==='Laboratorio' && q('.dev-proceso-ahora').textContent.includes('No requiere una acción de su área'),
+        'Facturación reconoce que la acción actual pertenece a Laboratorio');
+      verificar(q('.dev-proceso [aria-current="step"]').textContent.includes('Pendiente · 4 unidades PNC')
+        && q('.dev-proceso-etapas li:last-child').textContent.includes('En espera'),'PNC en curso y cierre en espera');
+      verificar(q('.dev-proceso-despues').textContent.includes('Facturación realizará el cierre final') && !q('[data-accion=cerrar]'),
+        'cierre futuro sin botón mientras espera Calidad');
+      q('#detalle [data-bandeja]').click();
+      await esperar(()=>el('devoluciones').rows[0]?.cells[7]?.textContent==='Laboratorio','bandeja tras resolución');
+      verificar(el('devoluciones').rows[0].cells[7].textContent==='Laboratorio','bandeja tras resolver muestra solo Laboratorio');
+      cabecera.proceso=procesoFixture(cerrar, null, {terminadas:previas});
+      cabecera.acciones_permitidas=['cerrar'];
+      item.cantidad_pnc=0;
+      await abrirFila();
+      verificar(q('.dev-proceso [aria-current="step"]').textContent.includes('Cierre final')
+        && q('[data-accion=cerrar]') && q('.dev-proceso-etapas li:nth-child(6)').textContent.includes('No requerido')
+        && !el('proceso-despues'),'expediente listo sin PNC muestra Cerrar y no tiene próximo paso');
       const w=innerWidth;
       verificar(w>1200 || document.documentElement.scrollWidth===document.documentElement.clientWidth,'sin overflow global en móvil');
       for (const status of [403,401]) {

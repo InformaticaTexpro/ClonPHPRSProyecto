@@ -65,7 +65,8 @@ function fixtureDocumento(string $tipo, string $folio, ?string $bodega, ?int $nr
     $coincidencias = match ("$tipo:$folio") {
         'FACTURA:100' => [[101, '01'], [102, '02']],
         'FACTURA:101' => [[103, '01']],
-        'FACTURA:110', 'FACTURA:111', 'FACTURA:112', 'FACTURA:113', 'FACTURA:114', 'FACTURA:115', 'FACTURA:116', 'FACTURA:117' => [[(int)$folio + 100, '01']],
+        'FACTURA:110', 'FACTURA:111', 'FACTURA:112', 'FACTURA:113', 'FACTURA:114', 'FACTURA:115',
+        'FACTURA:116', 'FACTURA:117', 'FACTURA:118' => [[(int)$folio + 100, '01']],
         'GUIA:200' => [[201, '01']],
         'NOTA_CREDITO:500' => [[501, '01']],
         'GUIA_ENTRADA:701' => [[601, '102']],
@@ -191,6 +192,9 @@ function probarHttp(string $schema, PDO $pdo, int $id, int $itemId, int $otroDev
         comprobar(peticion($base, '/contexto?scope=laboratorio', $tokenLab)[0] === 200, 'API habilita contexto propio de Laboratorio');
         comprobar(peticion($base, "/$id?scope=laboratorio", $tokenLab)[0] === 403, 'API deniega detalle sin PNC a Laboratorio');
         comprobar(peticion($base, "/$otroDev/movimientos?scope=laboratorio", $tokenLab)[0] === 200, 'API abre historial de movimientos PNC a Laboratorio');
+        [$status, $body] = peticion($base, "/$otroDev/cerrar?scope=facturacion", $token, ['confirmar'=>'1']);
+        comprobar($status === 409 && str_contains(json_decode($body, true, 512, JSON_THROW_ON_ERROR)['error'], 'Control de Calidad'),
+            'POST de cierre devuelve un bloqueo explícito por Calidad pendiente');
         comprobar(peticion($base, '/?scope%5B%5D=facturacion', $token)[0] === 422, 'API valida formato del scope explícito');
         [$status, $body] = peticion($base, "/$id/resoluciones", $token);
         $resolucion = json_decode($body, true, 512, JSON_THROW_ON_ERROR)['datos'][0] ?? [];
@@ -313,9 +317,15 @@ try {
     rechaza(409, fn() => $service->comercial($fact, $id, 'autorizar', []), 'transición inválida');
     rechaza(422, fn() => $service->comercial($fact, $otroId, 'rechazar', []), 'rechazo exige motivo');
     comprobar($service->comercial($fact, $otroId, 'rechazar', ['motivo'=>'Documento incorrecto'])['motivo_rechazo'] === 'Documento incorrecto', 'rechazo auditable');
+    $rechazado = $service->consultar($fact, $otroId)['proceso'];
+    comprobar($rechazado['accion_actual'] === null && array_column($rechazado['etapas'], 'estado', 'codigo')['AUTORIZACION'] === 'RECHAZADA',
+        'rechazo queda como etapa terminal');
     $reutilizado = $service->guardar($fact, ['documento'=>$factura+['bodega'=>'02'],'items'=>[items(1, 10, $m1)]]);
     comprobar($reutilizado['estado_comercial'] === 'BORRADOR', 'rechazado no consume saldo');
     $service->comercial($fact, (int)$reutilizado['id'], 'anular', ['motivo'=>'Prueba']);
+    $cancelado = $service->consultar($fact, (int)$reutilizado['id'])['proceso'];
+    comprobar($cancelado['siguiente_accion'] === null && array_column($cancelado['etapas'], 'estado', 'codigo')['AUTORIZACION'] === 'ANULADA',
+        'anulación del DEV termina el proceso');
     $reutilizado = $service->guardar($fact, ['documento'=>$factura+['bodega'=>'02'],'items'=>[items(1, 10, $m1)]]);
     comprobar($reutilizado['estado_comercial'] === 'BORRADOR', 'anulado tampoco consume saldo');
     $editado = $service->guardar($fact, ['items'=>[items(1, 10, $m1),items(2, '2.5000', $m6)],'observaciones'=>'Revisado'], $id);
@@ -336,14 +346,22 @@ try {
     $vistaVendedor = $service->consultar($ventas, $id);
     comprobar($vistaVendedor['respaldos'][0]['acciones_permitidas'] === ['responder','adjuntar']
         && !in_array('autorizar', $vistaVendedor['acciones_permitidas'], true), 'vendedor puede responder y adjuntar sin autorización comercial');
+    comprobar($vistaVendedor['proceso']['accion_actual']['codigo'] === 'RESPALDO_VENTAS'
+        && $vistaVendedor['proceso']['accion_actual']['area'] === 'VENTAS'
+        && $vistaVendedor['proceso']['siguiente_accion']['codigo'] === 'AUTORIZACION'
+        && $vistaVendedor['proceso']['corresponde_al_usuario'], 'respaldo activo en Ventas y autorización como próximo paso');
     $respuesta = $service->gestionarRespaldo($ventas, $id, $rid, 'responder', ['respuesta'=>'Confirmado']);
     comprobar($respuesta['estado_comercial'] === 'EN_REVISION' && (int)$respuesta['responsable_usuario_id'] === 6, 'respaldo vuelve al ejecutivo');
+    $proceso = $service->consultar($fact, $id)['proceso'];
+    comprobar(array_column($proceso['etapas'], 'estado', 'codigo')['RESPALDO_VENTAS'] === 'COMPLETADA'
+        && $proceso['accion_actual']['codigo'] === 'AUTORIZACION', 'respuesta de Ventas completa respaldo y habilita autorización');
     $service->gestionarRespaldo($fact, $id, $rid, 'validar', []);
     comprobar($service->resumen($ventas, ['scope'=>'ventas'])['respondidos'] === 1, 'Ventas conserva trazabilidad del respaldo respondido');
     comprobar($service->consultar($fact, $id)['respaldos'][0]['estado'] === 'VALIDADO', 'respaldo validado');
     $autorizado = $service->comercial($fact, $id, 'autorizar', []);
     comprobar($autorizado['estado_fisico'] === 'NO_RECIBIDO' && $autorizado['estado_comercial'] === 'AUTORIZADA', 'autorización independiente del físico');
     comprobar($service->consultar($bodega, $id, 'detalle', 'bodega')['areas_pendientes'] === ['BODEGA'], 'autorizada sin recibir deja gestión en Bodega');
+    comprobar($service->consultar($bodega, $id)['proceso']['accion_actual']['codigo'] === 'RECEPCION', 'recepción es el paso activo tras autorizar');
     rechaza(403, fn() => $service->consultar($lab, $id, 'detalle', 'laboratorio'), 'motivo de Calidad sin movimiento PNC no da visibilidad a Laboratorio');
 
     $nc = ['resolucion_tipo_id'=>$resoluciones['NOTA_CREDITO']['id'],'resolucion_documento_folio'=>'500','resolucion_fuente'=>'SOFTLAND'];
@@ -356,6 +374,8 @@ try {
     $parcial = $service->recibir($bodega, $id, fisico($i1, 4));
     comprobar($parcial['estado_fisico'] === 'RECEPCION_PARCIAL', 'recepción 4 de 10');
     $vistaParcial = $service->consultar($bodega, $id);
+    comprobar($vistaParcial['proceso']['accion_actual']['codigo'] === 'RECEPCION'
+        && array_column($vistaParcial['proceso']['etapas'], 'estado', 'codigo')['RECEPCION'] === 'PARCIAL', 'recepción parcial mantiene el paso actual en Bodega');
     comprobar($vistaParcial['items'][0]['pendiente_recepcion'] === '6.0000' && $vistaParcial['items'][0]['disponible_movimiento'] === '4.0000'
         && in_array('registrar_movimiento', $vistaParcial['acciones_permitidas'], true), 'saldos de Bodega derivados desde el expediente');
     rechaza(409, fn() => $service->resolver($fact, $id, $nc + fisico($i1, 5)), 'NC por más de las 4 unidades recibidas');
@@ -391,10 +411,10 @@ try {
     comprobar($derivado['estado_fisico'] === 'DERIVADO' && array_column($movimientos,'documento_folio') === ['701','702'], 'dos destinos y dos guías en un solo DEV');
     comprobar($movimientos[0]['fuente_documento'] === 'SOFTLAND' && $movimientos[1]['fuente_documento'] === 'MANUAL', 'fuentes documentales trazadas');
     comprobar((int)$service->consultar($fact, $id)['items'][0]['requiere_calidad'] === 1, 'derivar a PNC activa Calidad');
-    $cerrado = $service->cerrar($fact, $id);
-    comprobar($cerrado['estado_comercial'] === 'CERRADA' && $cerrado['estado_fisico'] === 'CERRADO' && (int)$cerrado['cerrado_por_usuario_id'] === 1, 'cierre integral');
+    rechaza(409, fn() => $service->cerrar($fact, $id), 'cierre espera Calidad aun con resolución y movimientos completos');
     $historial = array_column($service->consultar($fact, $id, 'historial'), null, 'accion');
-    comprobar(isset($historial['DERIVADO_102'],$historial['DERIVADO_PNC'],$historial['RESPALDO_RESPONDIDO'],$historial['RECEPCION_PARCIAL'],$historial['DEV_CERRADO']), 'historial de movimientos y transiciones');
+    comprobar(isset($historial['DERIVADO_102'],$historial['DERIVADO_PNC'],$historial['RESPALDO_RESPONDIDO'],$historial['RECEPCION_PARCIAL'])
+        && !isset($historial['DEV_CERRADO']), 'historial conserva movimientos y transiciones tras un cierre rechazado');
     comprobar($historial['CALIDAD_REQUERIDA']['usuario_id'] === null && $historial['CALIDAD_REQUERIDA']['usuario_nombre'] === 'SISTEMA', 'auditoría de sistema');
     comprobar($historial['AUTORIZADO']['area'] === 'FACTURACION' && (int)$historial['AUTORIZADO']['usuario_id'] === 1
         && $historial['AUTORIZADO']['estado_comercial_anterior'] === 'EN_REVISION' && $historial['AUTORIZADO']['creado_en'] !== '', 'auditoría de actor, área, fecha y estado');
@@ -443,6 +463,9 @@ try {
     comprobar($service->consultar($bodega, $pncId, 'recepciones', 'bodega')[0]['relacion_entrega'] === 'TRANSPORTE', 'recepción conserva el código de relación');
     comprobar($service->resumen($bodega, ['scope'=>'bodega','numero'=>$separado['numero']])['recepcion_parcial'] === 1, 'Bodega cuenta las recepciones parciales');
     $service->recibir($bodega, $pncId, fisico($pncItem, 20));
+    $antesDeMover = $service->consultar($fact, $pncId);
+    comprobar($antesDeMover['proceso']['accion_actual']['codigo'] === 'RESOLUCION_COMERCIAL'
+        && in_array('registrar_resolucion', $antesDeMover['acciones_permitidas'], true), 'recibido completo habilita resolución sin esperar movimiento');
     $service->mover($bodega, $pncId, $bod102 + ['documento_folio'=>'703'] + fisico($pncItem, 10));
     comprobar($service->consultar($fact, $pncId)['items'][0]['cantidad_pnc'] === '0.0000', 'Bodega 102 aporta cero a cantidad PNC');
     $service->mover($bodega, $pncId, $pnc + ['documento_folio'=>'704','bodega_destino'=>'PNC'] + fisico($pncItem, 20));
@@ -451,6 +474,29 @@ try {
         'Laboratorio ve 20 PNC de las 30 unidades, con 10 a Bodega 102');
     comprobar($detallePnc['areas_pendientes'] === ['FACTURACION','LABORATORIO'] && !$detallePnc['acciones_permitidas'],
         'Facturación y Laboratorio pueden quedar pendientes en paralelo, con Laboratorio informativo');
+    comprobar($detallePnc['proceso']['accion_actual']['codigo'] === 'RESOLUCION_COMERCIAL'
+        && $detallePnc['proceso']['siguiente_accion']['codigo'] === 'CONTROL_CALIDAD', 'una vez derivado a PNC la resolución todavía puede ser la acción actual');
+    $resultadoNc = $service->resolver($fact, $pncId, $nc + fisico($pncItem, 30));
+    comprobar($resultadoNc['estado_comercial'] === 'RESUELTA' && $resultadoNc['estado_fisico'] === 'DERIVADO'
+        && $resultadoNc['resolucion']['items'][0]['cantidad'] === '30.0000', 'NC de 30 se registra con las 20 PNC pendientes');
+    $vistaPnc = $service->consultar($fact, $pncId, 'detalle', 'facturacion');
+    $proceso = $vistaPnc['proceso'];
+    $etapas = array_column($proceso['etapas'], 'estado', 'codigo');
+    comprobar($etapas === ['RESPALDO_VENTAS'=>'NO_REQUERIDA', 'AUTORIZACION'=>'COMPLETADA', 'RECEPCION'=>'COMPLETADA',
+        'MOVIMIENTO_FISICO'=>'COMPLETADA', 'RESOLUCION_COMERCIAL'=>'COMPLETADA', 'CONTROL_CALIDAD'=>'PENDIENTE', 'CIERRE'=>'EN_ESPERA'],
+        'progreso completo del expediente de 30 unidades y Calidad pendiente');
+    comprobar($proceso['cantidad_pnc'] === '20.0000' && $proceso['accion_actual']['area'] === 'LABORATORIO'
+        && $proceso['accion_actual']['codigo'] === 'CONTROL_CALIDAD' && !$proceso['corresponde_al_usuario']
+        && $proceso['siguiente_accion']['area'] === 'FACTURACION' && $proceso['siguiente_accion']['codigo'] === 'CIERRE',
+        'Calidad de 20 es la acción actual y cierre es el próximo paso de Facturación');
+    comprobar(!in_array('cerrar', $vistaPnc['acciones_permitidas'], true) && str_contains($proceso['impedimento_cierre'], 'Control de Calidad'),
+        'detalle explica por qué no ofrece cerrar');
+    comprobar($service->consultar($lab, $pncId, 'detalle', 'laboratorio')['proceso']['corresponde_al_usuario'], 'Laboratorio reconoce su acción informativa actual');
+    $filaPnc = $service->listar($fact, ['scope'=>'facturacion','numero'=>$separado['numero']])[0];
+    comprobar($filaPnc['accion_actual']['area'] === 'LABORATORIO' && $filaPnc['areas_pendientes'] === ['LABORATORIO'],
+        'bandeja muestra Laboratorio y el cierre futuro no se cuenta como gestión actual');
+    rechaza(409, fn() => $service->cerrar($fact, $pncId), 'petición directa no cierra el DEV con 20 PNC');
+    comprobar($service->consultar($fact, $pncId)['estado_comercial'] === 'RESUELTA', 'cierre bloqueado preserva el estado real');
     $ids = static fn(array $filas): array => array_map('intval', array_column($filas, 'id'));
     $devAjeno = $service->guardar($fact, ['documento'=>['tipo'=>'FACTURA','folio'=>'117'],'items'=>[items(1, 1, $m1)]]);
     $idAjeno = (int)$devAjeno['id'];
@@ -471,6 +517,23 @@ try {
     comprobar(in_array($pncId, $listaLab, true) && !in_array($fid, $listaLab, true) && !in_array($idAjeno, $listaLab, true),
         'Laboratorio queda limitado a movimientos PNC efectivos');
     comprobar($service->resumen($lab, ['scope'=>'laboratorio','numero'=>$separado['numero']])['productos_pnc'] === 1, 'KPI Laboratorio cuenta productos derivados');
+    $sinPnc = $crearAutorizada('118', [items(1, 10, $m1)]);
+    $sinPncId = (int)$sinPnc['id'];
+    $sinPncItem = (int)$sinPnc['items'][0]['id'];
+    $service->recibir($bodega, $sinPncId, fisico($sinPncItem, 10));
+    $service->resolver($fact, $sinPncId, $nc + fisico($sinPncItem, 10));
+    $service->mover($bodega, $sinPncId, $bod102 + ['documento_folio'=>'705'] + fisico($sinPncItem, 10));
+    $listo = $service->consultar($fact, $sinPncId);
+    comprobar(array_column($listo['proceso']['etapas'], 'estado', 'codigo')['CONTROL_CALIDAD'] === 'NO_REQUERIDA'
+        && $listo['proceso']['accion_actual']['codigo'] === 'CIERRE' && $listo['proceso']['accion_actual']['area'] === 'FACTURACION'
+        && $listo['proceso']['siguiente_accion'] === null && in_array('cerrar', $listo['acciones_permitidas'], true),
+        'expediente con 10 a Bodega 102 y NC de 10 queda listo para cerrar');
+    $cerrado = $service->cerrar($fact, $sinPncId);
+    comprobar($cerrado['estado_comercial'] === 'CERRADA' && $cerrado['estado_fisico'] === 'CERRADO' && (int)$cerrado['cerrado_por_usuario_id'] === 1, 'cierre integral sin PNC');
+    $procesoCerrado = $service->consultar($fact, $sinPncId)['proceso'];
+    comprobar($procesoCerrado['accion_actual'] === null && array_column($procesoCerrado['etapas'],'estado','codigo')['CIERRE'] === 'COMPLETADA'
+        && in_array('DEV_CERRADO', array_column($service->consultar($fact, $sinPncId, 'historial'), 'accion'), true),
+        'cierre final completo y auditado');
     foreach ([$ventas, $bodega, $lab] as $restringido) {
         rechaza(403, fn() => $service->listar($restringido, ['scope'=>'facturacion']), 'scope global requiere un rol permitido');
     }
@@ -487,6 +550,10 @@ try {
     $ncDeA = $service->resolver($fact, $dosId, $nc + fisico($dosA, 10));
     comprobar($ncDeA['estado_comercial'] === 'AUTORIZADA' && $ncDeA['resolucion']['items'][0]['cantidad'] === '10.0000'
         && $service->consultar($fact, $dosId)['items'][1]['cantidad_recibida'] === '0.0000', 'una NC cubre A antes de recibir B');
+    $proceso = $service->consultar($fact, $dosId)['proceso'];
+    comprobar($proceso['accion_actual']['codigo'] === 'RECEPCION'
+        && array_column($proceso['etapas'], 'estado', 'codigo')['RESOLUCION_COMERCIAL'] === 'PARCIAL',
+        'la resolución parcial se registra aunque la recepción siga siendo el paso principal');
     rechaza(409, fn() => $service->resolver($fact, $dosId, $ncManual + fisico($dosB, 1)), 'NC para B aún no recibido');
 
     $mixto = $crearAutorizada('113', [items(1, 10, $m1), items(2, 5, $m1), items(3, 8, $m1)]);

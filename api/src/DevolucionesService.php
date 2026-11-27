@@ -15,10 +15,15 @@ final class DevolucionesService
     ];
     private const FISICOS_HABILITADOS = ['AUTORIZADA', 'RESUELTA'];
     private const RELACIONES_ENTREGA = ['CLIENTE', 'VENDEDOR_TEXPRO', 'TRANSPORTE', 'OTRO'];
+    private const AREAS_PROCESO = [
+        'RESPALDO_VENTAS'=>'VENTAS', 'AUTORIZACION'=>'FACTURACION', 'RECEPCION'=>'BODEGA',
+        'MOVIMIENTO_FISICO'=>'BODEGA', 'RESOLUCION_COMERCIAL'=>'FACTURACION', 'CONTROL_CALIDAD'=>'LABORATORIO',
+        'CIERRE'=>'FACTURACION',
+    ];
     private const DESDE_PNC = "FROM devolucion_movimiento m
         JOIN devolucion_movimiento_item mi ON mi.movimiento_id=m.id
         JOIN devolucion_destino_fisico destino ON destino.id=m.destino_fisico_id
-        WHERE m.devolucion_id=d.id AND m.estado='REGISTRADO' AND destino.codigo='PNC'";
+        WHERE m.estado='REGISTRADO' AND destino.codigo='PNC'";
     private Closure $leerDocumento;
 
     public function __construct(private Database $db, ?callable $lector = null, private ?Closure $pruebaNotificacion = null)
@@ -815,41 +820,7 @@ final class DevolucionesService
         $this->exigir($actor, 'facturacion', 'administracion');
         $dev = $this->transaccion(function () use ($actor, $id): array {
             $antes = $this->expediente($id, true);
-            $this->estadoPermitido($antes, ['RESUELTA']);
-            if ($antes['estado_fisico'] !== 'DERIVADO') throw new RuntimeException('Faltan recepciones o movimientos físicos.', 409);
-            $recibido = $this->cantidadesPorItem($id, 'recepcion');
-            $movido = $this->cantidadesPorItem($id, 'movimiento');
-            $items = $this->items($id);
-            $resoluciones = $this->filas("SELECT r.alcance, r.estado_guia_final, r.documento_folio, t.codigo, t.requiere_documento
-                FROM devolucion_resolucion r JOIN devolucion_resolucion_tipo t ON t.id=r.resolucion_tipo_id
-                WHERE r.devolucion_id=? AND r.estado='ACTIVA'", [$id]);
-            $guiaCompleta = count($resoluciones) === 1 && $resoluciones[0]['alcance'] === 'DOCUMENTO_COMPLETO'
-                && $resoluciones[0]['codigo'] === 'ANULAR_GUIA' && $resoluciones[0]['estado_guia_final']
-                && $antes['tipo_documento_origen'] === 'GUIA';
-            foreach ($resoluciones as $resolucion) {
-                if ($resolucion['requiere_documento'] && !$resolucion['documento_folio']) {
-                    throw new RuntimeException('Falta el documento de una resolución comercial.', 409);
-                }
-            }
-            if (!$guiaCompleta && !$this->coberturaCompleta($items, $this->cantidadesPorItem($id, 'resolucion'))) {
-                throw new RuntimeException('Hay cantidades sin resolución comercial vigente.', 409);
-            }
-            foreach ($items as $item) {
-                $solicitada = $this->unidades($item['cantidad_solicitada']);
-                if ($this->unidades($recibido[$item['id']] ?? 0, true) !== $solicitada || $this->unidades($movido[$item['id']] ?? 0, true) !== $solicitada) {
-                    throw new RuntimeException('Hay cantidades sin recepción o derivación confirmada.', 409);
-                }
-            }
-            if (!$items || $this->fila("SELECT m.id FROM devolucion_movimiento m JOIN devolucion_destino_fisico c ON c.id=m.destino_fisico_id
-                WHERE m.devolucion_id=? AND m.estado='REGISTRADO' AND c.codigo IN ('BOD102','PNC')
-                AND (COALESCE(m.documento_tipo,'')<>'GUIA_ENTRADA' OR COALESCE(m.documento_folio,'')='') LIMIT 1", [$id])) {
-                throw new RuntimeException('Faltan Guías de Entrada o líneas en el expediente.', 409);
-            }
-            $eventosResolucion = ['RESOLUCION_REGISTRADA','NOTA_CREDITO_REGISTRADA','GUIA_ANULADA','REENVIO_REGISTRADO','SIN_MODIFICACION_REGISTRADA'];
-            $eventos = array_column($this->filas('SELECT DISTINCT accion FROM devolucion_historial WHERE devolucion_id=?', [$id]), 'accion');
-            if (array_diff(['DEV_CREADO', 'AUTORIZADO'], $eventos) || !array_intersect($eventosResolucion, $eventos)) {
-                throw new RuntimeException('Falta historial de creación, autorización o resolución.', 409);
-            }
+            $this->validarCierre($antes);
             $this->db->execute("UPDATE devolucion_item SET estado='CERRADO' WHERE devolucion_id=?", [$id]);
             $this->actualizar('devolucion', $id, ['estado_comercial' => 'CERRADA', 'estado_fisico' => 'CERRADO',
                 'responsable_usuario_id' => null, 'cerrado_por_usuario_id' => $this->usuario($actor), 'cerrado_en' => date('Y-m-d H:i:s')]);
@@ -862,6 +833,52 @@ final class DevolucionesService
             $this->notificarArea($id, 'DEV_CERRADO_VENTAS', 'ventas', 'Expediente cerrado.', $dev['codigo_vendedor']);
         }
         return $dev;
+    }
+
+    private function validarCierre(array $antes): void
+    {
+        $id = (int)$antes['id'];
+        $this->estadoPermitido($antes, ['RESUELTA']);
+        if ($antes['estado_fisico'] !== 'DERIVADO') throw new RuntimeException('Faltan recepciones o movimientos físicos.', 409);
+        if ($this->fila("SELECT 1 " . self::DESDE_PNC . " AND m.devolucion_id=? LIMIT 1", [$id])) {
+            throw new RuntimeException('El cierre está en espera del Control de Calidad de las unidades PNC.', 409);
+        }
+        if ($this->fila("SELECT id FROM devolucion_respaldo WHERE devolucion_id=? AND estado='PENDIENTE' LIMIT 1", [$id])) {
+            throw new RuntimeException('El cierre está en espera de un respaldo de Ventas.', 409);
+        }
+        $recibido = $this->cantidadesPorItem($id, 'recepcion');
+        $movido = $this->cantidadesPorItem($id, 'movimiento');
+        $items = $this->items($id);
+        $resoluciones = $this->filas("SELECT r.alcance, r.estado_guia_final, r.documento_folio, t.codigo, t.requiere_documento
+            FROM devolucion_resolucion r JOIN devolucion_resolucion_tipo t ON t.id=r.resolucion_tipo_id
+            WHERE r.devolucion_id=? AND r.estado='ACTIVA'", [$id]);
+        $guiaCompleta = count($resoluciones) === 1 && $resoluciones[0]['alcance'] === 'DOCUMENTO_COMPLETO'
+            && $resoluciones[0]['codigo'] === 'ANULAR_GUIA' && $resoluciones[0]['estado_guia_final']
+            && $antes['tipo_documento_origen'] === 'GUIA';
+        foreach ($resoluciones as $resolucion) {
+            if ($resolucion['requiere_documento'] && !$resolucion['documento_folio']) {
+                throw new RuntimeException('Falta el documento de una resolución comercial.', 409);
+            }
+        }
+        if (!$guiaCompleta && !$this->coberturaCompleta($items, $this->cantidadesPorItem($id, 'resolucion'))) {
+            throw new RuntimeException('Hay cantidades sin resolución comercial vigente.', 409);
+        }
+        foreach ($items as $item) {
+            $solicitada = $this->unidades($item['cantidad_solicitada']);
+            if ($this->unidades($recibido[$item['id']] ?? 0, true) !== $solicitada || $this->unidades($movido[$item['id']] ?? 0, true) !== $solicitada) {
+                throw new RuntimeException('Hay cantidades sin recepción o derivación confirmada.', 409);
+            }
+        }
+        if (!$items || $this->fila("SELECT m.id FROM devolucion_movimiento m JOIN devolucion_destino_fisico c ON c.id=m.destino_fisico_id
+            WHERE m.devolucion_id=? AND m.estado='REGISTRADO' AND c.codigo IN ('BOD102','PNC')
+            AND (COALESCE(m.documento_tipo,'')<>'GUIA_ENTRADA' OR COALESCE(m.documento_folio,'')='') LIMIT 1", [$id])) {
+            throw new RuntimeException('Faltan Guías de Entrada o líneas en el expediente.', 409);
+        }
+        $eventosResolucion = ['RESOLUCION_REGISTRADA','NOTA_CREDITO_REGISTRADA','GUIA_ANULADA','REENVIO_REGISTRADO','SIN_MODIFICACION_REGISTRADA'];
+        $eventos = array_column($this->filas('SELECT DISTINCT accion FROM devolucion_historial WHERE devolucion_id=?', [$id]), 'accion');
+        if (array_diff(['DEV_CREADO', 'AUTORIZADO'], $eventos) || !array_intersect($eventosResolucion, $eventos)) {
+            throw new RuntimeException('Falta historial de creación, autorización o resolución.', 409);
+        }
     }
 
     public function validarScope(array $actor, mixed $scope): ?string
@@ -897,7 +914,7 @@ final class DevolucionesService
                 AND EXISTS (SELECT 1 FROM devolucion_recepcion r WHERE r.devolucion_id=d.id AND r.estado IN ('PARCIAL','COMPLETA'))))";
         }
         if ($scope === 'laboratorio' || ($scope === null && $this->area($actor, 'laboratorio'))) {
-            $visibles[] = 'EXISTS (SELECT 1 ' . self::DESDE_PNC . ')';
+            $visibles[] = 'EXISTS (SELECT 1 ' . self::DESDE_PNC . ' AND m.devolucion_id=d.id)';
         }
         return ['(' . implode(' OR ', $visibles) . ')', $params];
     }
@@ -917,21 +934,24 @@ final class DevolucionesService
                 WHERE ri.devolucion_item_id=i.id AND r.estado='ACTIVA'),0))
             OR (d.tipo_documento_origen='GUIA' AND NOT EXISTS (
                 SELECT 1 FROM devolucion_resolucion r WHERE r.devolucion_id=d.id AND r.estado='ACTIVA')))";
+        $calidad = 'EXISTS (SELECT 1 ' . self::DESDE_PNC . ' AND m.devolucion_id=d.id)';
+        $cierre = "(d.estado_comercial='RESUELTA' AND d.estado_fisico='DERIVADO' AND NOT ($calidad)
+            AND NOT EXISTS (SELECT 1 FROM devolucion_respaldo r WHERE r.devolucion_id=d.id AND r.estado='PENDIENTE'))";
         return [
             'facturacion' => "(d.estado_comercial IN ('BORRADOR','EN_REVISION') OR ($resolucion)
-                OR (d.estado_comercial='RESUELTA' AND d.estado_fisico='DERIVADO'))",
+                OR $cierre)",
             'respaldo' => "(d.estado_comercial='PENDIENTE_RESPALDO' AND EXISTS (
                 SELECT 1 FROM devolucion_respaldo r WHERE r.devolucion_id=d.id AND r.estado='PENDIENTE'))",
             'recepcion' => "($recepcion)", 'movimiento' => "($movimiento)", 'resolucion' => "($resolucion)",
             'bodega' => "(($recepcion) OR ($movimiento))",
-            'calidad' => 'EXISTS (SELECT 1 ' . self::DESDE_PNC . ')',
+            'calidad' => $calidad, 'cierre' => $cierre,
         ];
     }
 
     private function camposGestiones(array $gestiones): string
     {
         return implode(', ', array_map(static fn(string $clave): string => $gestiones[$clave] . " AS g_$clave",
-            ['facturacion','respaldo','bodega','calidad']));
+            ['facturacion','respaldo','bodega','calidad','recepcion','movimiento','resolucion','cierre']));
     }
 
     private function areasPendientes(array $fila): array
@@ -939,9 +959,108 @@ final class DevolucionesService
         $areas = [];
         foreach (['facturacion'=>'FACTURACION','respaldo'=>'VENTAS','bodega'=>'BODEGA','calidad'=>'LABORATORIO'] as $clave => $area) {
             if ($fila["g_$clave"]) $areas[] = $area;
-            unset($fila["g_$clave"]);
         }
+        foreach (['facturacion','respaldo','bodega','calidad','recepcion','movimiento','resolucion','cierre'] as $clave) unset($fila["g_$clave"]);
         return $fila + ['areas_pendientes' => $areas];
+    }
+
+    private function etapaActual(array $dev): ?string
+    {
+        // La resolución comercial puede avanzar con el saldo recibido, sin depender de PNC.
+        return match (true) {
+            in_array($dev['estado_comercial'], ['RECHAZADA','ANULADA','CERRADA'], true) => null,
+            (bool)$dev['g_respaldo'] => 'RESPALDO_VENTAS',
+            in_array($dev['estado_comercial'], ['BORRADOR','EN_REVISION'], true) => 'AUTORIZACION',
+            (bool)$dev['g_recepcion'] => 'RECEPCION',
+            (bool)$dev['g_resolucion'] => 'RESOLUCION_COMERCIAL',
+            (bool)$dev['g_calidad'] => 'CONTROL_CALIDAD',
+            (bool)$dev['g_movimiento'] => 'MOVIMIENTO_FISICO',
+            (bool)$dev['g_cierre'] => 'CIERRE',
+            default => null,
+        };
+    }
+
+    private function accionProceso(?string $codigo, string $comercial, ?string $cantidadPnc = null, bool $siguiente = false): ?array
+    {
+        if ($codigo === null) return null;
+        $unidadesPnc = match ($cantidadPnc) {
+            null => 'las unidades',
+            '1.0000' => 'la unidad',
+            default => 'las ' . str_replace('.', ',', rtrim(rtrim($cantidadPnc, '0'), '.')) . ' unidades',
+        };
+        $descripcion = match ($codigo) {
+            'RESPALDO_VENTAS' => 'Ventas debe responder la solicitud de respaldo.',
+            'AUTORIZACION' => !$siguiente && $comercial === 'BORRADOR'
+                ? 'Facturación debe enviar el borrador a revisión.' : 'Facturación debe revisar y autorizar el expediente.',
+            'RECEPCION' => 'Bodega debe registrar las cantidades que faltan por recibir.',
+            'MOVIMIENTO_FISICO' => 'Bodega debe registrar el destino de las cantidades pendientes de movimiento.',
+            'RESOLUCION_COMERCIAL' => 'Facturación debe registrar la resolución comercial.',
+            'CONTROL_CALIDAD' => 'Control de Calidad debe evaluar ' . $unidadesPnc
+                . ($cantidadPnc === '1.0000' ? ' enviada' : ' enviadas') . ' a PNC.',
+            'CIERRE' => $siguiente ? 'Facturación realizará el cierre final de la devolución.'
+                : 'Facturación debe cerrar la devolución.',
+        };
+        return ['codigo'=>$codigo, 'area'=>self::AREAS_PROCESO[$codigo], 'descripcion'=>$descripcion];
+    }
+
+    private function proceso(array $dev, array $respaldos, array $resoluciones, string $cantidadPnc, ?string $impedimentoCierre): array
+    {
+        $comercial = $dev['estado_comercial'];
+        $fisico = $dev['estado_fisico'];
+        $cerrada = $comercial === 'CERRADA';
+        $terminal = in_array($comercial, ['RECHAZADA','ANULADA'], true);
+        $autorizada = in_array($comercial, ['AUTORIZADA','RESUELTA','CERRADA'], true);
+        $resuelta = in_array($comercial, ['RESUELTA','CERRADA'], true);
+        $derivada = in_array($fisico, ['DERIVADO','CERRADO'], true);
+        $recibida = $derivada || $fisico === 'RECIBIDO';
+        $vigentes = array_filter($resoluciones, static fn(array $r): bool => $r['estado'] === 'ACTIVA');
+        $estados = [
+            'RESPALDO_VENTAS' => $dev['g_respaldo'] ? 'PENDIENTE'
+                : (array_filter($respaldos, static fn(array $r): bool => $r['respondido_en'] !== null) ? 'COMPLETADA' : 'NO_REQUERIDA'),
+            'AUTORIZACION' => $terminal ? $comercial : ($autorizada ? 'COMPLETADA' : ($dev['g_respaldo'] ? 'EN_ESPERA' : 'PENDIENTE')),
+            'RECEPCION' => match (true) {
+                $terminal => 'NO_REQUERIDA', $recibida => 'COMPLETADA', $fisico === 'RECEPCION_PARCIAL' => 'PARCIAL',
+                (bool)$dev['g_recepcion'] => 'PENDIENTE', default => 'EN_ESPERA',
+            },
+            'MOVIMIENTO_FISICO' => match (true) {
+                $terminal => 'NO_REQUERIDA', $derivada => 'COMPLETADA',
+                (bool)$dev['g_movimiento'] => 'PENDIENTE', default => 'EN_ESPERA',
+            },
+            'RESOLUCION_COMERCIAL' => match (true) {
+                $terminal => 'NO_REQUERIDA', $resuelta => 'COMPLETADA', (bool)$vigentes => 'PARCIAL',
+                (bool)$dev['g_resolucion'] => 'PENDIENTE', default => 'EN_ESPERA',
+            },
+            'CONTROL_CALIDAD' => (bool)$dev['g_calidad'] ? 'PENDIENTE' : 'NO_REQUERIDA',
+            'CIERRE' => match (true) {
+                $terminal => 'NO_REQUERIDA', $cerrada => 'COMPLETADA',
+                $dev['g_cierre'] && $impedimentoCierre === null => 'PENDIENTE', default => 'EN_ESPERA',
+            },
+        ];
+        $actual = $this->etapaActual($dev);
+        if ($actual === 'CIERRE' && $impedimentoCierre !== null) $actual = null;
+        $proximas = match ($actual) {
+            'RESPALDO_VENTAS' => ['AUTORIZACION'],
+            'AUTORIZACION' => ['RECEPCION'],
+            'RECEPCION' => ['MOVIMIENTO_FISICO','RESOLUCION_COMERCIAL','CONTROL_CALIDAD','CIERRE'],
+            'MOVIMIENTO_FISICO' => ['RESOLUCION_COMERCIAL','CONTROL_CALIDAD','CIERRE'],
+            'RESOLUCION_COMERCIAL' => ['CONTROL_CALIDAD','MOVIMIENTO_FISICO','CIERRE'],
+            'CONTROL_CALIDAD' => ['MOVIMIENTO_FISICO','CIERRE'],
+            default => [],
+        };
+        $siguiente = null;
+        foreach ($proximas as $codigo) {
+            if (in_array($estados[$codigo], ['PENDIENTE','PARCIAL','EN_ESPERA'], true)) {
+                $siguiente = $codigo;
+                break;
+            }
+        }
+        $etapas = [];
+        foreach ($estados as $codigo => $estado) {
+            $etapas[] = ['codigo'=>$codigo, 'estado'=>$estado, 'area'=>self::AREAS_PROCESO[$codigo]];
+        }
+        return ['etapas'=>$etapas, 'cantidad_pnc'=>$cantidadPnc, 'impedimento_cierre'=>$impedimentoCierre,
+            'accion_actual'=>$this->accionProceso($actual, $comercial, $cantidadPnc),
+            'siguiente_accion'=>$this->accionProceso($siguiente, $comercial, $cantidadPnc, true)];
     }
 
     public function listar(array $actor, array $query): array
@@ -954,7 +1073,8 @@ final class DevolucionesService
         $campos = $this->camposGestiones($gestiones);
         $filas = $this->filas("SELECT d.*, u.nombre AS responsable_nombre, $campos FROM devolucion d
             LEFT JOIN usuario u ON u.id=d.responsable_usuario_id $where ORDER BY $orden LIMIT $limite", $parametros);
-        return array_map($this->areasPendientes(...), $filas);
+        return array_map(fn(array $fila): array => $this->areasPendientes($fila)
+            + ['accion_actual' => $this->accionProceso($this->etapaActual($fila), $fila['estado_comercial'])], $filas);
     }
 
     public function resumen(array $actor, array $query): array
@@ -965,7 +1085,7 @@ final class DevolucionesService
         [$where, $parametros] = $this->filtrosListado($actor, $query, $scope, $gestiones);
         $respondidos = $scope === 'ventas' ? 'EXISTS (SELECT 1 FROM devolucion_respaldo r WHERE r.devolucion_id=d.id AND r.respondido_por_usuario_id=?)' : '0';
         if ($scope === 'ventas') array_unshift($parametros, $this->usuario($actor));
-        $productosPnc = self::DESDE_PNC;
+        $productosPnc = self::DESDE_PNC . ' AND m.devolucion_id=d.id';
         $fila = $this->fila("SELECT COUNT(*) AS total,
             SUM({$gestiones['facturacion']}) AS facturacion, SUM({$gestiones['respaldo']}) AS respaldo,
             SUM({$gestiones['recepcion']}) AS recepcion, SUM({$gestiones['movimiento']}) AS movimiento,
@@ -1038,17 +1158,16 @@ final class DevolucionesService
     {
         $id = (int)$dev['id'];
         $camposGestiones = $this->camposGestiones($this->gestionesSql());
-        $nombres = $this->areasPendientes($this->fila("SELECT c.nombre AS creado_por_nombre, e.nombre AS ejecutivo_nombre,
+        $nombres = $this->fila("SELECT c.nombre AS creado_por_nombre, e.nombre AS ejecutivo_nombre,
             $camposGestiones,
             u.nombre AS responsable_nombre, a.nombre AS autorizado_por_nombre, r.nombre AS rechazado_por_nombre, f.nombre AS cerrado_por_nombre
             FROM devolucion d LEFT JOIN usuario c ON c.id=d.creado_por_usuario_id LEFT JOIN usuario e ON e.id=d.ejecutivo_usuario_id
             LEFT JOIN usuario u ON u.id=d.responsable_usuario_id LEFT JOIN usuario a ON a.id=d.autorizado_por_usuario_id
-            LEFT JOIN usuario r ON r.id=d.rechazado_por_usuario_id LEFT JOIN usuario f ON f.id=d.cerrado_por_usuario_id WHERE d.id=?", [$id]));
+            LEFT JOIN usuario r ON r.id=d.rechazado_por_usuario_id LEFT JOIN usuario f ON f.id=d.cerrado_por_usuario_id WHERE d.id=?", [$id]);
+        $desdePnc = self::DESDE_PNC;
         $pnc = array_column($this->filas("SELECT mi.devolucion_item_id, SUM(mi.cantidad) AS cantidad
-            FROM devolucion d JOIN devolucion_movimiento m ON m.devolucion_id=d.id
-            JOIN devolucion_movimiento_item mi ON mi.movimiento_id=m.id
-            JOIN devolucion_destino_fisico destino ON destino.id=m.destino_fisico_id
-            WHERE d.id=? AND m.estado='REGISTRADO' AND destino.codigo='PNC' GROUP BY mi.devolucion_item_id", [$id]), 'cantidad', 'devolucion_item_id');
+            $desdePnc AND m.devolucion_id=? GROUP BY mi.devolucion_item_id", [$id]), 'cantidad', 'devolucion_item_id');
+        $cantidadPnc = $this->decimal(array_sum(array_map(fn($cantidad): int => $this->unidades($cantidad, true), $pnc)));
         $movidos = $this->cantidadesPorItem($id, 'movimiento');
         $resueltos = $this->cantidadesPorItem($id, 'resolucion');
         $resoluciones = $this->detalleConItems($id, 'resolucion');
@@ -1087,6 +1206,16 @@ final class DevolucionesService
             ]));
         }
         unset($respaldo);
+        $impedimentoCierre = null;
+        if ($estado === 'RESUELTA' && $dev['estado_fisico'] === 'DERIVADO') {
+            try {
+                $this->validarCierre($dev);
+            } catch (RuntimeException $error) {
+                if ($error->getCode() !== 409) throw $error;
+                $impedimentoCierre = $error->getMessage();
+            }
+        }
+        $proceso = $this->proceso($dev + $nombres, $respaldos, $resoluciones, $cantidadPnc, $impedimentoCierre);
         $accionFisica = $esBodega && in_array($estado, self::FISICOS_HABILITADOS, true);
         $haySaldo = static fn(string $campo): bool => (bool)array_filter($items, static fn(array $i): bool => (float)$i[$campo] > 0);
         $acciones = array_keys(array_filter([
@@ -1102,11 +1231,22 @@ final class DevolucionesService
             'registrar_resolucion' => $gestiona && $estado === 'AUTORIZADA'
                 && ($haySaldo('disponible_resolucion') || ($dev['tipo_documento_origen'] === 'GUIA'
                     && !in_array('ACTIVA', array_column($resoluciones, 'estado'), true))),
-            'cerrar' => $gestiona && $estado === 'RESUELTA' && $dev['estado_fisico'] === 'DERIVADO',
+            'cerrar' => $gestiona && ($proceso['accion_actual']['codigo'] ?? null) === 'CIERRE',
             'adjuntar_dev' => $abierto && $gestiona, 'adjuntar_recepcion' => $abierto && $esBodega,
         ]));
-        return $dev + $nombres + ['items' => $items, 'respaldos' => $respaldos, 'resoluciones' => $resoluciones,
-            'acciones_permitidas' => $acciones];
+        $accionActual = $proceso['accion_actual']['codigo'] ?? null;
+        $proceso['corresponde_al_usuario'] = match ($accionActual) {
+            'RESPALDO_VENTAS' => (bool)array_filter($respaldos, static fn(array $r): bool => in_array('responder', $r['acciones_permitidas'], true)),
+            'AUTORIZACION' => $gestiona,
+            'RECEPCION' => in_array('registrar_recepcion', $acciones, true),
+            'MOVIMIENTO_FISICO' => in_array('registrar_movimiento', $acciones, true),
+            'RESOLUCION_COMERCIAL' => in_array('registrar_resolucion', $acciones, true),
+            'CONTROL_CALIDAD' => ($scope === null || $scope === 'laboratorio') && $this->area($actor, 'laboratorio'),
+            'CIERRE' => in_array('cerrar', $acciones, true),
+            default => false,
+        };
+        return $dev + $this->areasPendientes($nombres) + ['items' => $items, 'respaldos' => $respaldos, 'resoluciones' => $resoluciones,
+            'acciones_permitidas' => $acciones, 'proceso' => $proceso];
     }
 
     private function detalleConItems(int $id, string $tipo): array
