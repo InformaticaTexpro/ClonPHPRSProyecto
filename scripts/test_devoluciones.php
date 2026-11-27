@@ -181,6 +181,11 @@ function probarHttp(string $schema, PDO $pdo, int $id, int $itemId, int $otroDev
         $ajeno = Security::jwt_encode_session(['sub'=>5], $secret);
         comprobar(peticion($base, '/catalogos', $token)[0] === 200, 'ruta API registrada y autentica Facturación');
         comprobar((int)$pdo->query('SELECT COUNT(*) FROM menu')->fetchColumn() === 0, 'autenticación de Devoluciones lee los menús');
+        [$status, $body] = peticion($base, '/contexto', $token);
+        comprobar($status === 200 && json_decode($body, true, 512, JSON_THROW_ON_ERROR)['datos']['puede_crear'], 'contexto de interfaz autenticado');
+        [$status, $body] = peticion($base, '/?folio_origen=101', $token);
+        $pagina = json_decode($body, true, 512, JSON_THROW_ON_ERROR);
+        comprobar($status === 200 && $pagina['resumen']['total'] === 1 && count($pagina['datos']) === 1, 'página filtrada con indicadores');
         [$status, $body] = peticion($base, "/$id/resoluciones", $token);
         $resolucion = json_decode($body, true, 512, JSON_THROW_ON_ERROR)['datos'][0] ?? [];
         comprobar($status === 200 && $resolucion['items'][0]['cantidad'] === '2.0000', 'ruta API consulta resoluciones y cantidades');
@@ -286,6 +291,11 @@ try {
     comprobar((int)$a['nroint_origen'] === 101 && $a['cliente_nombre'] === 'Cliente de prueba', 'snapshot persistido');
     comprobar(count($a['items']) === 2 && $a['items'][1]['cantidad_solicitada'] === '2.5000'
         && (int)$a['items'][1]['requiere_calidad'] === 1, 'múltiples líneas, motivos distintos y devolución parcial');
+    comprobar($service->buscar($fact, $factura)['lineas'][0]['cantidad_disponible'] === '0.0000', 'búsqueda muestra saldo consumido');
+    comprobar($service->buscar($fact, ['devolucion_id'=>$id])['lineas'][0]['cantidad_disponible'] === '10.0000', 'edición no resta su propia reserva');
+    comprobar($service->contexto($fact)['puede_crear'] && !$service->contexto($ventas)['puede_crear']
+        && count($service->contexto($administracion)['ejecutivos']) === 2, 'contexto expone creación y ejecutivos autorizados');
+    comprobar(in_array('editar_borrador', $service->consultar($fact, $id)['acciones_permitidas'], true), 'borrador editable en Facturación');
     rechaza(409, fn() => $service->guardar($fact, ['documento'=>$factura,'items'=>[items(1, 1, $m1)]]), 'sobredevolución histórica');
     rechaza(409, fn() => $service->guardar($fact, ['documento'=>$factura,'items'=>[items(2, 23, $m1)]]), 'saldo de una línea parcial');
     $otro = $service->guardar($fact, ['documento'=>$factura+['bodega'=>'02'],'items'=>[items(1, 1, $m1)]]);
@@ -311,6 +321,11 @@ try {
     comprobar($service->consultar($fact, $id)['estado_comercial'] === 'PENDIENTE_RESPALDO', 'falla conserva negocio');
     rechaza(403, fn() => $service->gestionarRespaldo($ajeno, $id, $rid, 'responder', ['respuesta'=>'No']), 'otro vendedor no responde');
     comprobar(count($service->listar($ventas, [])) === 1 && !$service->listar($ajeno, []), 'listado limitado al vendedor');
+    comprobar($service->resumen($ventas, ['cliente_nombre'=>'prueba','vendedor_nombre'=>'Ventas'])['respaldo'] === 1
+        && $service->resumen($ajeno, [])['total'] === 0, 'resumen aplica filtros y acceso de vendedores');
+    $vistaVendedor = $service->consultar($ventas, $id);
+    comprobar($vistaVendedor['respaldos'][0]['acciones_permitidas'] === ['responder','adjuntar']
+        && !in_array('autorizar', $vistaVendedor['acciones_permitidas'], true), 'vendedor puede responder y adjuntar sin autorización comercial');
     $respuesta = $service->gestionarRespaldo($ventas, $id, $rid, 'responder', ['respuesta'=>'Confirmado']);
     comprobar($respuesta['estado_comercial'] === 'EN_REVISION' && (int)$respuesta['responsable_usuario_id'] === 6, 'respaldo vuelve al ejecutivo');
     $service->gestionarRespaldo($fact, $id, $rid, 'validar', []);
@@ -326,10 +341,14 @@ try {
     rechaza(422, fn() => $service->recibir($bodega, $id, fisico($otroItem, 1)), 'ítem ajeno');
     $parcial = $service->recibir($bodega, $id, fisico($i1, 4));
     comprobar($parcial['estado_fisico'] === 'RECEPCION_PARCIAL', 'recepción 4 de 10');
+    $vistaParcial = $service->consultar($bodega, $id);
+    comprobar($vistaParcial['items'][0]['pendiente_recepcion'] === '6.0000' && $vistaParcial['items'][0]['disponible_movimiento'] === '4.0000'
+        && in_array('registrar_movimiento', $vistaParcial['acciones_permitidas'], true), 'saldos de Bodega derivados desde el expediente');
     rechaza(409, fn() => $service->resolver($fact, $id, $nc + fisico($i1, 5)), 'NC por más de las 4 unidades recibidas');
     $ncParcial = $service->resolver($fact, $id, $nc + fisico($i1, 4));
     comprobar($ncParcial['resolucion']['documento_nroint'] == 501 && $ncParcial['estado_comercial'] === 'AUTORIZADA'
         && $ncParcial['resolucion']['items'][0]['cantidad'] === '4.0000', 'NC parcial por 4 con resto pendiente');
+    comprobar($service->consultar($fact, $id)['items'][0]['disponible_resolucion'] === '0.0000', 'detalle descuenta cantidades resueltas');
     $ncManual = array_replace($nc, ['resolucion_documento_folio'=>'501','resolucion_fuente'=>'MANUAL']);
     rechaza(409, fn() => $service->resolver($fact, $id, $ncManual + fisico($i1, 1)), 'no se puede resolver una unidad adicional sin recepción');
     $completo = $service->recibir($bodega, $id, ['items'=>[

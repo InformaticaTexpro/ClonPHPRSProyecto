@@ -173,6 +173,23 @@ final class DevolucionesService
         return $datos;
     }
 
+    public function contexto(array $actor): array
+    {
+        $catalogos = $this->catalogos($actor);
+        return ['catalogos' => $catalogos, 'puede_crear' => $this->gestiona($actor),
+            'ejecutivos' => $this->puedeAsignar($actor) ? $this->usuariosArea('facturacion', todos: true) : []];
+    }
+
+    private function gestiona(array $actor): bool
+    {
+        return $this->area($actor, 'facturacion') || $this->area($actor, 'administracion');
+    }
+
+    private function puedeAsignar(array $actor): bool
+    {
+        return $this->area($actor, 'administracion') || $this->area($actor, 'gerencia');
+    }
+
     private function documento(array $datos): array
     {
         $tipo = $this->texto($datos, 'tipo', 10, true);
@@ -186,7 +203,27 @@ final class DevolucionesService
     public function buscar(array $actor, array $datos): array
     {
         $this->exigir($actor, 'facturacion', 'administracion', 'gerencia');
-        return $this->documento($datos);
+        $id = isset($datos['devolucion_id']) ? $this->id($datos['devolucion_id'], 'devolucion_id') : null;
+        if ($id !== null) $this->exigir($actor, 'facturacion', 'administracion');
+        $doc = $id === null ? $this->documento($datos) : $this->documentoBorrador($this->expediente($id));
+        $consumo = $this->consumoDocumento($doc, $id ?? 0);
+        foreach ($doc['lineas'] as &$linea) {
+            $total = $linea['cantidad_documento'];
+            $linea['cantidad_disponible'] = $total === null ? null : $this->decimal(max(0,
+                $this->unidades($total, true) - ($consumo[$linea['linea_origen']] ?? 0)));
+        }
+        return $doc;
+    }
+
+    private function documentoBorrador(array $origen): array
+    {
+        $this->estadoPermitido($origen, ['BORRADOR']);
+        $doc = ($this->leerDocumento)($origen['tipo_documento_origen'], $origen['folio_origen'],
+            $origen['bodega_origen'], (int)$origen['nroint_origen']);
+        if ((int)$doc['nroint_origen'] !== (int)$origen['nroint_origen'] || $doc['tipo_softland'] !== $origen['tipo_softland']) {
+            throw new RuntimeException('El documento de origen cambió de identidad.', 409);
+        }
+        return $doc;
     }
 
     private function historia(int $id, ?array $actor, string $area, string $accion, ?array $antes, array $despues, ?string $comentario = null, array $detalle = []): void
@@ -239,6 +276,20 @@ final class DevolucionesService
         return $items;
     }
 
+    private function consumoDocumento(array $doc, int $id, bool $bloquear = false): array
+    {
+        $consumo = [];
+        foreach ($this->filas("SELECT i.linea_origen, i.cantidad_solicitada FROM devolucion d
+            JOIN devolucion_item i ON i.devolucion_id=d.id
+            WHERE d.tipo_softland=? AND d.nroint_origen=? AND d.id<>?
+            AND d.estado_comercial NOT IN ('RECHAZADA','ANULADA')" . ($bloquear ? ' FOR UPDATE' : ''),
+            [$doc['tipo_softland'], $doc['nroint_origen'], $id]) as $fila) {
+            $linea = $fila['linea_origen'];
+            $consumo[$linea] = ($consumo[$linea] ?? 0) + $this->unidades($fila['cantidad_solicitada']);
+        }
+        return $consumo;
+    }
+
     private function guardarItems(int $id, array $doc, array $entrada): void
     {
         $lineas = [];
@@ -248,14 +299,7 @@ final class DevolucionesService
             $lineas[$clave] = $linea;
         }
         $previos = array_column($this->items($id), null, 'linea_origen');
-        $consumo = [];
-        foreach ($this->filas("SELECT i.linea_origen, i.cantidad_solicitada FROM devolucion d
-            JOIN devolucion_item i ON i.devolucion_id=d.id
-            WHERE d.tipo_softland=? AND d.nroint_origen=? AND d.id<>?
-            AND d.estado_comercial NOT IN ('RECHAZADA','ANULADA') FOR UPDATE", [$doc['tipo_softland'], $doc['nroint_origen'], $id]) as $fila) {
-            $linea = $fila['linea_origen'];
-            $consumo[$linea] = ($consumo[$linea] ?? 0) + $this->unidades($fila['cantidad_solicitada']);
-        }
+        $consumo = $this->consumoDocumento($doc, $id, true);
         $secuencia = $previos ? max(array_column($previos, 'secuencia')) : 0;
         $vistas = [];
         foreach ($entrada as $item) {
@@ -300,14 +344,8 @@ final class DevolucionesService
         $usuario = $this->usuario($actor);
         $items = $this->itemsEntrada($datos);
         $observaciones = $this->texto($datos, 'observaciones', 4000);
-        $origen = $id ? $this->expediente($id) : null;
-        if ($origen) $this->estadoPermitido($origen, ['BORRADOR']);
-        if ($origen) {
-            $doc = ($this->leerDocumento)($origen['tipo_documento_origen'], $origen['folio_origen'],
-                $origen['bodega_origen'], (int)$origen['nroint_origen']);
-            if ((int)$doc['nroint_origen'] !== (int)$origen['nroint_origen'] || $doc['tipo_softland'] !== $origen['tipo_softland']) {
-                throw new RuntimeException('El documento de origen cambió de identidad.', 409);
-            }
+        if ($id !== null) {
+            $doc = $this->documentoBorrador($this->expediente($id));
         } else {
             if (!is_array($datos['documento'] ?? null)) throw new RuntimeException('Indique el documento de origen.', 422);
             $doc = $this->documento($datos['documento']);
@@ -365,10 +403,10 @@ final class DevolucionesService
         }
     }
 
-    private function usuariosArea(string $area, ?string $vendedor = null, ?int $id = null): array
+    private function usuariosArea(string $area, ?string $vendedor = null, ?int $id = null, bool $todos = false): array
     {
         $params = [$area, $area];
-        $sql = 'SELECT u.id FROM usuario u WHERE u.is_active=1 AND (LOWER(u.area)=? OR EXISTS (
+        $sql = 'SELECT u.id, u.nombre FROM usuario u WHERE u.is_active=1 AND (LOWER(u.area)=? OR EXISTS (
             SELECT 1 FROM usuario_perfil up JOIN perfil p ON p.id=up.perfil_id
             WHERE up.usuario_id=u.id AND up.activo=1 AND p.activo=1 AND p.codigo=?))';
         if ($vendedor !== null) {
@@ -379,7 +417,7 @@ final class DevolucionesService
             $sql .= ' AND u.id=?';
             $params[] = $id;
         }
-        return $this->filas($sql . ' ORDER BY u.id LIMIT 2', $params);
+        return $this->filas($sql . ($todos ? ' ORDER BY u.nombre, u.id' : ' ORDER BY u.id LIMIT 2'), $params);
     }
 
     private function destinatario(string $area, ?string $codigo = null): ?int
@@ -822,8 +860,33 @@ final class DevolucionesService
 
     public function listar(array $actor, array $query): array
     {
-        $this->exigir($actor, 'facturacion', 'administracion', 'gerencia', 'ventas', 'bodega', 'laboratorio');
         $limite = min(100, $this->id($query['limite'] ?? 30, 'limite'));
+        [$where, $parametros] = $this->filtrosListado($actor, $query);
+        return $this->filas("SELECT d.*, u.nombre AS responsable_nombre FROM devolucion d
+            LEFT JOIN usuario u ON u.id=d.responsable_usuario_id $where ORDER BY d.id DESC LIMIT $limite", $parametros);
+    }
+
+    public function resumen(array $actor, array $query): array
+    {
+        unset($query['antes_de']);
+        [$where, $parametros] = $this->filtrosListado($actor, $query);
+        $fila = $this->fila("SELECT COUNT(*) AS total,
+            SUM(d.estado_comercial IN ('BORRADOR','EN_REVISION')) AS facturacion,
+            SUM(d.estado_comercial='PENDIENTE_RESPALDO') AS respaldo,
+            SUM(d.estado_comercial IN ('AUTORIZADA','RESUELTA') AND d.estado_fisico IN ('NO_RECIBIDO','RECEPCION_PARCIAL')) AS recepcion,
+            SUM(d.estado_comercial IN ('AUTORIZADA','RESUELTA') AND EXISTS (
+                SELECT 1 FROM devolucion_item i WHERE i.devolucion_id=d.id AND i.cantidad_recibida>COALESCE((
+                    SELECT SUM(mi.cantidad) FROM devolucion_movimiento_item mi
+                    JOIN devolucion_movimiento m ON m.id=mi.movimiento_id
+                    WHERE mi.devolucion_item_id=i.id AND m.estado='REGISTRADO'),0)
+            )) AS movimiento,
+            SUM(d.estado_comercial='AUTORIZADA') AS resolucion FROM devolucion d $where", $parametros);
+        return array_map('intval', $fila);
+    }
+
+    private function filtrosListado(array $actor, array $query): array
+    {
+        $this->exigir($actor, 'facturacion', 'administracion', 'gerencia', 'ventas', 'bodega', 'laboratorio');
         $parametros = [];
         $condiciones = [];
         if (!$this->area($actor, 'facturacion') && !$this->area($actor, 'administracion') && !$this->area($actor, 'gerencia')) {
@@ -841,15 +904,29 @@ final class DevolucionesService
             $condiciones[] = 'd.id<?';
             $parametros[] = $this->id($query['antes_de'], 'antes_de');
         }
-        foreach (['numero' => 15, 'folio_origen' => 50, 'estado_comercial' => 30, 'estado_fisico' => 30] as $campo => $max) {
+        foreach (['numero' => 15, 'folio_origen' => 50, 'estado_comercial' => 30, 'estado_fisico' => 30, 'tipo_documento_origen' => 10] as $campo => $max) {
             $valor = $this->texto($query, $campo, $max);
             if ($valor !== null) {
                 $condiciones[] = "d.$campo=?";
                 $parametros[] = $valor;
             }
         }
-        $where = $condiciones ? ' WHERE ' . implode(' AND ', $condiciones) : '';
-        return $this->filas("SELECT d.* FROM devolucion d$where ORDER BY d.id DESC LIMIT $limite", $parametros);
+        foreach (['cliente_nombre','vendedor_nombre'] as $campo) {
+            $valor = $this->texto($query, $campo, 255);
+            if ($valor !== null) {
+                $condiciones[] = "LOCATE(?, d.$campo)>0";
+                $parametros[] = $valor;
+            }
+        }
+        $desde = $this->fecha($query, 'desde');
+        $hasta = $this->fecha($query, 'hasta');
+        if ($desde && $hasta && $desde > $hasta) throw new RuntimeException('Desde debe ser anterior o igual a Hasta.', 422);
+        foreach (['>=' => $desde, '<=' => $hasta] as $operador => $fecha) {
+            if ($fecha === null) continue;
+            $condiciones[] = "d.fecha $operador ?";
+            $parametros[] = $fecha;
+        }
+        return [$condiciones ? 'WHERE ' . implode(' AND ', $condiciones) : '', $parametros];
     }
 
     public function consultar(array $actor, int $id, string $tipo = 'detalle'): array
@@ -858,21 +935,88 @@ final class DevolucionesService
         $dev = $this->expediente($id);
         $this->ver($actor, $dev);
         return match ($tipo) {
-            'detalle' => $dev + ['items' => $this->items($id),
-                'respaldos' => $this->filas('SELECT * FROM devolucion_respaldo WHERE devolucion_id=? ORDER BY id', [$id]),
-                'resoluciones' => $this->detalleConItems($id, 'resolucion')],
+            'detalle' => $this->detalle($actor, $dev),
             'historial' => $this->filas('SELECT * FROM devolucion_historial WHERE devolucion_id=? ORDER BY id', [$id]),
             'recepciones' => $this->detalleConItems($id, 'recepcion'),
             'movimientos' => $this->detalleConItems($id, 'movimiento'),
             'resoluciones' => $this->detalleConItems($id, 'resolucion'),
-            'adjuntos' => $this->filas('SELECT id, contexto, nombre_original, mime_type, tamano_bytes, sha256, usuario_id, creado_en,
-                devolucion_item_id, respaldo_id, recepcion_id FROM devolucion_adjunto WHERE devolucion_id=? ORDER BY id', [$id]),
+            'adjuntos' => $this->filas('SELECT a.id, a.contexto, a.nombre_original, a.mime_type, a.tamano_bytes, a.sha256,
+                a.usuario_id, u.nombre AS usuario_nombre, a.creado_en, a.devolucion_item_id, a.respaldo_id, a.recepcion_id
+                FROM devolucion_adjunto a LEFT JOIN usuario u ON u.id=a.usuario_id WHERE a.devolucion_id=? ORDER BY a.id', [$id]),
         };
+    }
+
+    private function detalle(array $actor, array $dev): array
+    {
+        $id = (int)$dev['id'];
+        $nombres = $this->fila('SELECT c.nombre AS creado_por_nombre, e.nombre AS ejecutivo_nombre,
+            u.nombre AS responsable_nombre, a.nombre AS autorizado_por_nombre, r.nombre AS rechazado_por_nombre, f.nombre AS cerrado_por_nombre
+            FROM devolucion d LEFT JOIN usuario c ON c.id=d.creado_por_usuario_id LEFT JOIN usuario e ON e.id=d.ejecutivo_usuario_id
+            LEFT JOIN usuario u ON u.id=d.responsable_usuario_id LEFT JOIN usuario a ON a.id=d.autorizado_por_usuario_id
+            LEFT JOIN usuario r ON r.id=d.rechazado_por_usuario_id LEFT JOIN usuario f ON f.id=d.cerrado_por_usuario_id WHERE d.id=?', [$id]);
+        $movidos = $this->cantidadesPorItem($id, 'movimiento');
+        $resueltos = $this->cantidadesPorItem($id, 'resolucion');
+        $resoluciones = $this->detalleConItems($id, 'resolucion');
+        $documentoCompleto = in_array('DOCUMENTO_COMPLETO', array_column(array_filter($resoluciones,
+            static fn(array $r): bool => $r['estado'] === 'ACTIVA'), 'alcance'), true);
+        $items = $this->items($id);
+        foreach ($items as &$item) {
+            $itemId = $item['id'];
+            $recibido = $this->unidades($item['cantidad_recibida'], true);
+            $solicitado = $this->unidades($item['cantidad_solicitada']);
+            $movido = $this->unidades($movidos[$itemId] ?? 0, true);
+            $resuelto = $documentoCompleto ? $solicitado : $this->unidades($resueltos[$itemId] ?? 0, true);
+            $item += ['cantidad_movida' => $this->decimal($movido), 'cantidad_resuelta' => $this->decimal($resuelto),
+                'pendiente_recepcion' => $this->decimal(max(0, $solicitado - $recibido)),
+                'disponible_movimiento' => $this->decimal(max(0, $recibido - $movido)),
+                'disponible_resolucion' => $this->decimal(max(0, $recibido - $resuelto))];
+        }
+        unset($item);
+        $respaldos = $this->filas('SELECT r.*, u.nombre AS solicitante_nombre, v.nombre AS respondedor_nombre
+            FROM devolucion_respaldo r LEFT JOIN usuario u ON u.id=r.solicitado_por_usuario_id
+            LEFT JOIN usuario v ON v.id=r.respondido_por_usuario_id WHERE r.devolucion_id=? ORDER BY r.id', [$id]);
+        $gestiona = $this->gestiona($actor);
+        $estado = $dev['estado_comercial'];
+        $abierto = !in_array($estado, ['CERRADA','RECHAZADA','ANULADA'], true);
+        foreach ($respaldos as &$respaldo) {
+            $vendedor = $this->vendedor($actor, $respaldo['codigo_vendedor'],
+                isset($respaldo['vendedor_usuario_id']) ? (int)$respaldo['vendedor_usuario_id'] : null);
+            $pendiente = $estado === 'PENDIENTE_RESPALDO' && $respaldo['estado'] === 'PENDIENTE';
+            $revision = $estado === 'EN_REVISION' && $respaldo['estado'] === 'RECIBIDO';
+            $respaldo['acciones_permitidas'] = array_keys(array_filter([
+                'responder' => $vendedor && $pendiente, 'cancelar' => $gestiona && $pendiente,
+                'validar' => $gestiona && $revision, 'rechazar' => $gestiona && $revision,
+                'adjuntar' => $abierto && ($gestiona || ($vendedor && in_array($respaldo['estado'], ['PENDIENTE','RECIBIDO'], true))),
+            ]));
+        }
+        unset($respaldo);
+        $accionFisica = $this->area($actor, 'bodega') && in_array($estado, self::FISICOS_HABILITADOS, true);
+        $haySaldo = static fn(string $campo): bool => (bool)array_filter($items, static fn(array $i): bool => (float)$i[$campo] > 0);
+        $acciones = array_keys(array_filter([
+            'editar_borrador' => $gestiona && $estado === 'BORRADOR',
+            'solicitar_respaldo' => $gestiona && in_array($estado, ['BORRADOR','EN_REVISION'], true),
+            'revisar' => $gestiona && $estado === 'BORRADOR',
+            'autorizar' => $gestiona && $estado === 'EN_REVISION',
+            'rechazar' => $gestiona && in_array($estado, ['BORRADOR','EN_REVISION','PENDIENTE_RESPALDO'], true),
+            'anular' => $gestiona && $abierto && $estado !== 'RESUELTA' && $dev['estado_fisico'] === 'NO_RECIBIDO',
+            'asignar_ejecutivo' => $abierto && $this->puedeAsignar($actor),
+            'registrar_recepcion' => $accionFisica && $haySaldo('pendiente_recepcion'),
+            'registrar_movimiento' => $accionFisica && $haySaldo('disponible_movimiento'),
+            'registrar_resolucion' => $gestiona && $estado === 'AUTORIZADA'
+                && ($haySaldo('disponible_resolucion') || ($dev['tipo_documento_origen'] === 'GUIA'
+                    && !in_array('ACTIVA', array_column($resoluciones, 'estado'), true))),
+            'cerrar' => $gestiona && $estado === 'RESUELTA' && $dev['estado_fisico'] === 'DERIVADO',
+            'adjuntar_dev' => $abierto && $gestiona, 'adjuntar_recepcion' => $abierto && $this->area($actor, 'bodega'),
+        ]));
+        return $dev + $nombres + ['items' => $items, 'respaldos' => $respaldos, 'resoluciones' => $resoluciones,
+            'acciones_permitidas' => $acciones];
     }
 
     private function detalleConItems(int $id, string $tipo): array
     {
-        $cabeceras = $this->filas("SELECT * FROM devolucion_$tipo WHERE devolucion_id=? ORDER BY secuencia", [$id]);
+        $usuario = $tipo === 'recepcion' ? 'recibido_por_usuario_id' : 'registrado_por_usuario_id';
+        $cabeceras = $this->filas("SELECT h.*, u.nombre AS usuario_nombre FROM devolucion_$tipo h
+            LEFT JOIN usuario u ON u.id=h.$usuario WHERE h.devolucion_id=? ORDER BY h.secuencia", [$id]);
         $items = $this->filas("SELECT i.* FROM devolucion_{$tipo}_item i JOIN devolucion_$tipo c ON c.id=i.{$tipo}_id
             WHERE c.devolucion_id=? ORDER BY i.{$tipo}_id, i.secuencia", [$id]);
         $agrupado = [];

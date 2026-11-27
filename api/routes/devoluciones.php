@@ -5,10 +5,14 @@ return static function (string $method, string $path, array $query, array $body,
     $service = $services['devoluciones'];
     try {
         $actor = require_current_user(false);
+        if ($method === 'GET' && $path === '/contexto') json_response(['ok' => true, 'datos' => $service->contexto($actor)]);
         if ($method === 'GET' && $path === '/catalogos') json_response(['ok' => true, 'datos' => $service->catalogos($actor)]);
         if ($method === 'GET' && $path === '/documentos') json_response(['ok' => true, 'datos' => $service->buscar($actor, $query)]);
         if ($path === '/') {
-            if ($method === 'GET') json_response(['ok' => true, 'datos' => $service->listar($actor, $query)]);
+            if ($method === 'GET') {
+                $datos = $service->listar($actor, $query);
+                json_response(['ok' => true, 'datos' => $datos, 'resumen' => $service->resumen($actor, $query)]);
+            }
             if ($method === 'POST') json_response(['ok' => true, 'datos' => $service->guardar($actor, $body)], 201);
             return false;
         }

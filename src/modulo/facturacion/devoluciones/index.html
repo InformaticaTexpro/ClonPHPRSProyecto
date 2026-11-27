@@ -1,0 +1,198 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Texpro — Devoluciones</title>
+  <link rel="icon" type="image/png" href="../../../assets/images/Isotipo-TEXPRO_fondo_blanco.png">
+  <link rel="stylesheet" href="../../../assets/styles/tokens.css">
+  <link rel="stylesheet" href="../../ventas/dashboard/dashboard.css">
+  <link rel="stylesheet" href="../facturacion/facturacion.css">
+  <link rel="stylesheet" href="devoluciones.css">
+</head>
+<body class="dev-page">
+  <aside class="sidebar" id="sidebar" aria-label="Menú de GICOTEX">
+    <div class="sidebar-header">
+      <img class="sidebar-logo" src="../../../assets/images/Isotipo-TEXPRO_fondo_blanco.png" alt="Texpro">
+      <span class="sidebar-brand">TEXPRO</span>
+      <button class="sidebar-toggle" id="sidebarToggle" type="button" aria-label="Colapsar menú" aria-controls="sidebarNav" aria-expanded="true">
+        <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m15 18-6-6 6-6"/></svg>
+      </button>
+    </div>
+    <nav class="sidebar-nav" id="sidebarNav" aria-label="Navegación principal"></nav>
+    <div class="sidebar-footer">
+      <div class="sidebar-user">
+        <span class="user-avatar" id="userAvatar" aria-hidden="true">?</span>
+        <div class="user-info">
+          <span class="user-name" id="userName">Cargando...</span>
+          <span class="user-area" id="userArea"></span>
+        </div>
+      </div>
+      <button class="btn-logout" id="btnLogout" type="button" aria-label="Cerrar sesión" title="Cerrar sesión">
+        <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4M16 17l5-5-5-5M21 12H9"/>
+        </svg>
+        <span class="btn-logout-text">Cerrar sesión</span>
+      </button>
+    </div>
+  </aside>
+
+  <div class="main-wrapper">
+    <header class="main-header">
+      <div class="header-left">
+        <span class="header-title">Facturación</span>
+      </div>
+      <div class="header-right"></div>
+    </header>
+
+    <main class="main-content">
+      <div class="welcome-bar dev-welcome">
+        <div>
+          <p class="dev-breadcrumb">FACTURACIÓN · DEVOLUCIONES</p>
+          <h1 id="titulo-bandeja" tabindex="-1">Devoluciones de productos</h1>
+          <p>Gestión y seguimiento de devoluciones de clientes</p>
+        </div>
+      </div>
+      <p id="aviso" class="dev-notice dev-message" role="status" hidden></p>
+      <section id="puerta" class="tabla-card dev-body" aria-label="Acceso">
+        <p id="estado-acceso" role="status">Validando sesión…</p>
+        <a id="enlace-acceso" class="dev-link" hidden></a>
+        <button id="reintentar-acceso" class="btn-buscar btn-buscar--ghost" type="button" hidden>Reintentar</button>
+      </section>
+
+      <section id="bandeja" aria-labelledby="titulo-bandeja" hidden>
+        <div class="kpis-grid dev-kpis" id="indicadores" aria-label="Indicadores de devoluciones"></div>
+        <section class="tabla-card" aria-labelledby="titulo-listado">
+          <div class="tabla-header">
+            <h2 class="tabla-titulo" id="titulo-listado">Bandeja de devoluciones</h2>
+            <button class="btn-buscar" id="nueva" type="button" hidden>+ Nueva devolución</button>
+          </div>
+          <form id="filtros" class="dev-filters" autocomplete="off">
+            <div class="dev-filter-grid">
+              <label>Desde<input type="date" name="desde"></label>
+              <label>Hasta<input type="date" name="hasta"></label>
+              <label>DEV<input type="search" name="numero" maxlength="15"></label>
+              <label>Tipo documento<select name="tipo_documento_origen"><option value="">Todos</option><option value="FACTURA">Factura</option><option value="GUIA">Guía</option></select></label>
+              <label>N° documento<input type="search" name="folio_origen" inputmode="numeric" maxlength="50"></label>
+              <label>Cliente<input type="search" name="cliente_nombre" maxlength="255"></label>
+              <label>Vendedor<input type="search" name="vendedor_nombre" maxlength="255"></label>
+              <label>Estado comercial<select name="estado_comercial"></select></label>
+              <label>Estado físico<select name="estado_fisico"></select></label>
+            </div>
+            <div class="dev-actions">
+              <button class="btn-buscar" type="submit">Filtrar</button>
+              <button class="btn-buscar btn-buscar--ghost" id="limpiar" type="button">Limpiar</button>
+            </div>
+          </form>
+          <p class="dev-body dev-muted" id="estado-listado" role="status" hidden></p>
+          <div class="tabla-wrapper" role="region" aria-label="Listado de devoluciones" tabindex="0">
+            <table class="dash-tabla dev-list">
+              <thead><tr>
+                <th scope="col">DEV</th><th scope="col">Fecha</th><th scope="col">Documento</th>
+                <th scope="col">Cliente</th><th scope="col">Vendedor</th><th scope="col">Estado comercial</th>
+                <th scope="col">Estado físico</th><th scope="col">Responsable actual</th><th scope="col">Acción</th>
+              </tr></thead>
+              <tbody id="devoluciones"></tbody>
+            </table>
+          </div>
+          <div class="tabla-footer dev-pagina">
+            <p class="tabla-total" id="resultados" role="status"></p>
+            <div class="dev-actions">
+              <button class="btn-buscar btn-buscar--ghost" id="anterior" type="button" disabled>Anterior</button>
+              <button class="btn-buscar btn-buscar--ghost" id="siguiente" type="button" disabled>Siguiente</button>
+            </div>
+          </div>
+        </section>
+      </section>
+
+      <section id="nueva-devolucion" aria-labelledby="titulo-nueva" class="dev-stack" hidden>
+        <div class="dev-view-heading">
+          <h2 id="titulo-nueva" tabindex="-1">Nueva devolución</h2>
+          <button class="btn-buscar btn-buscar--ghost" data-bandeja type="button">Volver a bandeja</button>
+        </div>
+        <form id="buscar-documento" class="tabla-card" autocomplete="off">
+          <div class="tabla-header"><h3 class="tabla-titulo">Documento de origen</h3></div>
+          <div class="dev-body dev-form-grid">
+            <label>Tipo documento<select name="tipo"><option value="FACTURA">Factura</option><option value="GUIA">Guía</option></select></label>
+            <label>Folio<input name="folio" inputmode="numeric" pattern="[0-9]+" maxlength="50" required></label>
+            <label>Bodega (opcional)<input name="bodega" maxlength="30"></label>
+            <button class="btn-buscar" type="submit">Buscar en Softland</button>
+            <p class="dev-muted dev-wide" id="estado-busqueda" role="status"></p>
+            <div id="documento-encontrado" class="dev-wide" hidden></div>
+          </div>
+        </form>
+        <form id="formulario" class="dev-stack" autocomplete="off" novalidate hidden>
+          <section class="tabla-card" aria-labelledby="productos-titulo">
+            <div class="tabla-header"><h3 class="tabla-titulo" id="productos-titulo">Productos del documento</h3></div>
+            <div class="tabla-wrapper" role="region" aria-label="Selección de productos a devolver" tabindex="0">
+              <table class="dash-tabla dev-products">
+                <thead><tr>
+                  <th scope="col">Código</th><th scope="col">Descripción</th><th scope="col">Unidad</th>
+                  <th scope="col">Cantidad documento</th><th scope="col">Disponible para devolver</th>
+                  <th scope="col">Cantidad a devolver</th><th scope="col">Motivo</th><th scope="col">Responsabilidad</th><th scope="col">Observación</th>
+                </tr></thead>
+                <tbody id="productos"></tbody>
+              </table>
+            </div>
+          </section>
+          <section class="tabla-card dev-support" aria-labelledby="respaldo-titulo">
+            <div class="tabla-header"><h3 class="tabla-titulo" id="respaldo-titulo">Respaldo de Ventas</h3></div>
+            <div class="dev-body dev-stack">
+              <label>Observaciones de la devolución<textarea name="observaciones" rows="3" maxlength="4000"></textarea></label>
+              <fieldset>
+                <legend class="dev-question">¿Solicitar respaldo al vendedor?</legend>
+                <div class="dev-options">
+                  <label class="dev-choice"><input type="radio" name="respaldo" value="no" checked> No</label>
+                  <label class="dev-choice"><input type="radio" name="respaldo" value="si" aria-controls="solicitud-respaldo"> Sí</label>
+                </div>
+              </fieldset>
+              <div class="dev-form-grid dev-two" id="solicitud-respaldo" hidden>
+                <label>Motivo<textarea name="motivo_solicitud" rows="3" maxlength="4000"></textarea></label>
+                <label>Fecha límite (opcional)<input type="date" name="fecha_limite"></label>
+              </div>
+            </div>
+          </section>
+          <div class="dev-form-footer">
+            <p class="dev-muted" id="estado-guardado" role="status"></p>
+            <div class="dev-actions">
+              <button class="btn-buscar btn-buscar--ghost" data-cancelar-formulario type="button">Cancelar</button>
+              <button class="btn-buscar btn-buscar--ghost" name="guardar" value="borrador" type="submit" formnovalidate>Guardar borrador</button>
+              <button class="btn-buscar" name="guardar" value="continuar" type="submit">Guardar y continuar</button>
+            </div>
+          </div>
+        </form>
+      </section>
+
+      <section id="detalle" aria-labelledby="titulo-detalle" class="dev-stack" hidden>
+        <div class="dev-view-heading">
+          <h2 id="titulo-detalle" tabindex="-1">Detalle de devolución</h2>
+          <button class="btn-buscar btn-buscar--ghost" data-bandeja type="button">Volver a bandeja</button>
+        </div>
+        <p class="dev-notice" id="estado-detalle" role="status" hidden></p>
+        <div id="detalle-contenido" class="dev-stack" hidden>
+          <div class="tabla-card dev-body dev-stack" id="flujos"></div>
+          <div class="dev-actions" id="acciones-detalle" aria-label="Acciones del expediente"></div>
+          <div class="fac-submenu dev-tabs" id="tabs-detalle" role="tablist" aria-label="Secciones del expediente"></div>
+          <div id="panel-detalle" class="dev-stack" role="tabpanel" tabindex="0"></div>
+        </div>
+      </section>
+    </main>
+    <footer class="main-footer"><span>Texpro Productos Químicos y Tratamiento de Aguas</span><span class="footer-version">GICOTEX</span></footer>
+  </div>
+
+  <dialog class="tabla-card dev-dialog" id="modal-accion" aria-labelledby="titulo-modal">
+    <div class="tabla-header"><h2 class="tabla-titulo" id="titulo-modal"></h2></div>
+    <form id="form-accion" class="dev-body dev-stack" autocomplete="off">
+      <div id="campos-modal" class="dev-stack"></div>
+      <p class="dev-muted" id="estado-accion" role="status"></p>
+      <div class="dev-actions dev-dialog-actions">
+        <button class="btn-buscar btn-buscar--ghost" type="button" id="cancelar-accion">Cancelar</button>
+        <button class="btn-buscar" type="submit" id="confirmar-accion">Confirmar</button>
+      </div>
+    </form>
+  </dialog>
+  <script src="../../../assets/js/app-sidebar.js"></script>
+  <script src="../../../assets/js/inactividad.js?v=3.0.0"></script>
+  <script type="module" src="devoluciones.js"></script>
+</body>
+</html>
