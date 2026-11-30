@@ -8,26 +8,57 @@ $temp = sys_get_temp_dir() . '/gicotex-prospectos-ui-' . bin2hex(random_bytes(6)
 mkdir($temp);
 $schema = json_encode(['campos_ficha'=>ClienteSolicitudesService::FICHA,'campos_internos'=>ClienteSolicitudesService::INTERNOS],JSON_UNESCAPED_UNICODE | JSON_THROW_ON_ERROR);
 $shared = file_get_contents($root . '/src/assets/js/clientes-prospectos.js');
+$sidebar = file_get_contents($root . '/src/assets/js/app-sidebar.js');
 $mock = <<<'JS'
 const $=id=>document.getElementById(id);
 const gestion=!!$('filterType');
 let closeEvents=0;document.addEventListener('close',()=>closeEvents++,true);window.addEventListener('unhandledrejection',event=>{document.body.dataset.testError=String(event.reason);});window.addEventListener('error',event=>{document.body.dataset.testError=event.message;});
 const initial={id:1,tipo:'PROSPECTO',estado:'BORRADOR',creado_en:'2026-11-12',vendedor_nombre:'Vendedor TEST',codigo_vendedor:'246',rut_original:'12345678-5',razon_social:'<Cliente TEST>',contacto_nombre:'Contacto',contacto_email:'test@example.test',telefono:'123',productos_interes:'Productos',codigo_auxiliar_softland:'AUX-TEST'};
+const releaseScenario=SCENARIO.endsWith('-liberacion');
+const managementMenu={id:2,codigo:'cobranza_clientes_prospectos',nombre:'Solicitudes C&P',grupo:'Cobranza',url:'/src/modulo/cobranza/clientes-prospectos/index.html'};
+if(releaseScenario)localStorage.setItem('token','cp-prueba');
+const releaseCases=[
+ ['RESERVADO_BORRADOR','BORRADOR',true],
+ ['EN_TRAMITE','PENDIENTE',true],
+ ['EN_GESTION','COMPLETADA',true],
+ ['EXTENDIDO','COMPLETADA',true],
+ ['CONVERTIDO','COMPLETADA',false],
+ ['LIBERADO','ANULADA',false],
+ ['REASIGNADO','COMPLETADA',false],
+];
+const releaseRows=releaseCases.map(([estado,solicitud],index)=>{
+ const id=101+index;
+ return {...initial,id,estado:solicitud,ciclo:{id:201+index,estado,solicitud_origen_id:id,rut_original:initial.rut_original}};
+});
+const releases=[];
 let row={...initial,estado:gestion?'PENDIENTE':'BORRADOR'}, savedInternal=null, savedResponsible=null, listReads=0, summaries=0, writes=0, nextError=false, lookupActive=null, lookupOrigin=null, sourceSnapshot=null, nextFichaId=2, cliSequence=0;
 const responsible={id:1,nombre:'Responsable TEST',email:'test@example.test',recibe_prospecto:1,recibe_ficha:1,recibe_correo:1,activo:1};
 const catalogs={ORIGEN:[{id:10,tipo:'ORIGEN',codigo:'WEB_TEST',nombre:'Web de prueba API',orden:1,activo:1,puede_eliminar:1},{id:11,tipo:'ORIGEN',codigo:'USADO',nombre:'Origen utilizado',orden:2,activo:1,puede_eliminar:0}],RUBRO:[{id:20,tipo:'RUBRO',codigo:'METALURGICA',nombre:'Metalúrgica',orden:1,activo:1,puede_eliminar:1},{id:21,tipo:'RUBRO',codigo:'OTROS',nombre:'Otros',orden:2,activo:1,puede_eliminar:1}],FORMA_PAGO:[{id:30,tipo:'FORMA_PAGO',codigo:'CONTADO',nombre:'Contado',orden:1,activo:1,puede_eliminar:1}]};
 window.fetch=async(url,options={})=>{
  const u=new URL(url,'http://localhost');const p=u.pathname.replace('/api/clientes-prospectos','');
  const body=options.body?JSON.parse(options.body):{};let data={ok:true};
- if(p==='/contexto'&&(SCENARIO.includes('nosession')||SCENARIO.includes('forbidden'))){const status=SCENARIO.includes('forbidden')?403:401;return {ok:false,status,json:async()=>({ok:false,error:'TEST acceso'})};}
+ if(p==='/api/auth/me')return new Response(JSON.stringify({ok:true,user:TEST_ACCESS.usuario,allMenus:[managementMenu]}),{headers:{'Content-Type':'application/json'}});
+ if(p==='/contexto'){
+   const forbidden=TEST_ACCESS?u.searchParams.get('ambito')==='gestion'&&!TEST_ACCESS.gestion:SCENARIO.includes('forbidden');
+   if(forbidden||SCENARIO.includes('nosession'))return {ok:false,status:forbidden?403:401,json:async()=>({ok:false,error:'TEST acceso'})};
+ }
  if(nextError&&options.method==='POST'){nextError=false;return {ok:false,status:422,json:async()=>({ok:false,error:'Error de prueba API'})};}
  if(options.method&&options.method!=='GET')writes++;
- if(p==='/contexto') Object.assign(data,SCHEMA,{usuario:{nombre:'Vendedor TEST'},fecha:'12/11/2026',admin_responsables:true,vendedores:[{cod_vendedor:'246',tipo:'P'},{cod_vendedor:'120',tipo:'C'},{cod_vendedor:'311',tipo:'S'}],filtro_vendedores:[]});
+ if(p==='/contexto') Object.assign(data,SCHEMA,{usuario:TEST_ACCESS?.usuario??{nombre:'Vendedor TEST'},fecha:'12/11/2026',admin_responsables:TEST_ACCESS?.admin??true,vendedores:[{cod_vendedor:'246',tipo:'P'},{cod_vendedor:'120',tipo:'C'},{cod_vendedor:'311',tipo:'S'}],filtro_vendedores:[]});
  else if(p==='/catalogos'&&options.method==='GET')data.catalogos=catalogs[u.searchParams.get('tipo')].filter(row=>u.searchParams.get('todos')||row.activo);
  else if(p==='/catalogos'&&options.method==='POST'){const cat={id:40,tipo:body.tipo,codigo:'NUEVO_UI',puede_eliminar:1,...body};catalogs[body.tipo].push(cat);data.catalogo=cat;}
  else if(p.startsWith('/catalogos/')){const id=Number(p.split('/').pop());const list=Object.values(catalogs).find(rows=>rows.some(row=>row.id===id));const cat=list.find(row=>row.id===id);if(options.method==='DELETE')list.splice(list.indexOf(cat),1);else Object.assign(cat,body);data.catalogo=cat;}
+ else if(p==='/validar-rut')data.bloqueado=false;
  else if(p==='/fichas/buscar-rut')Object.assign(data,{existe_activa:!!lookupActive,solicitud:lookupActive,prospecto_completado:lookupOrigin});
  else if(p==='/resumen'){summaries++;data.resumen=[{estado:row.estado,total:1}];}
+ else if(releaseScenario&&(p==='/mis-solicitudes'||p==='/gestion')){listReads++;Object.assign(data,{solicitudes:releaseRows,total:releaseRows.length});}
+ else if(releaseScenario&&/^\/prospectos\/\d+$/.test(p))data.solicitud=releaseRows.find(candidate=>p==='/prospectos/'+candidate.id);
+ else if(releaseScenario&&/^\/ciclos\/\d+$/.test(p))data.ciclo=releaseRows.find(candidate=>p==='/ciclos/'+candidate.ciclo.id).ciclo;
+ else if(releaseScenario&&options.method==='POST'&&/^\/ciclos\/\d+\/liberar$/.test(p)){
+   const request=releaseRows.find(candidate=>p==='/ciclos/'+candidate.ciclo.id+'/liberar');
+   releases.push({id:request.ciclo.id,comentario:body.comentario});
+   request.estado='ANULADA';request.ciclo.estado='LIBERADO';data.ciclo=request.ciclo;
+ }
  else if(p==='/mis-solicitudes'||p==='/gestion'){listReads++;Object.assign(data,{solicitudes:gestion?[{...initial,id:99,estado:'COMPLETADA'},{...row}]:[{...row}],total:gestion?2:1});}
  else if(p.endsWith('/historial')){data.historial=[{accion:'CREADA',estado_nuevo:'BORRADOR',usuario_nombre:'TEST',creado_en:'2026-11-12',comentario:'<img src=x>',datos_evento:'{}'}];if(row.estado==='OBSERVADA')data.historial.push({accion:'OBSERVADA',estado_nuevo:'OBSERVADA',usuario_nombre:'Cobranza TEST',creado_en:'2026-11-12',comentario:'Corregir ficha TEST'});}
  else if(p==='/responsables'&&options.method==='GET')data.responsables=[responsible];
@@ -47,7 +78,7 @@ $checks = <<<'JS'
  let count=0;const assert=(ok,m)=>{if(!ok)throw Error(m);count++;};
  const wait=async f=>{for(let i=0;i<400;i++){if(f())return;await new Promise(r=>setTimeout(r,20));}throw Error('Tiempo agotado: '+row.tipo+' '+row.estado+'; modal '+$('feedbackTitle')?.textContent+' abierto='+$('feedbackDialog')?.open+'; inactivo='+idle()+'; cierres='+closeEvents+'; error='+document.body.dataset.testError+'; pruebas '+count);};
  const idle=()=>!$('pageNext').disabled;
- const modal=async(title)=>{await wait(()=>$('feedbackDialog')?.open);if(title)assert($('feedbackTitle').textContent===title,'Título: '+title);};
+ const modal=async(title)=>{await wait(()=>$('feedbackDialog')?.open);if(title)assert($('feedbackTitle').textContent===title,'Título esperado: '+title+'; obtenido: '+$('feedbackTitle').textContent);};
  const accept=async()=>{document.querySelector('#feedbackButtons .btn-primary-design').click();await wait(idle);};
  const submit=()=> $('prospectForm').dispatchEvent(new Event('submit',{cancelable:true,bubbles:true}));
  const openRow=async()=>{document.querySelector('[data-open="'+row.id+'"]').click();await wait(()=>idle()&&(gestion?$('detailDialog').open:$('businessName').value===row.razon_social));};
@@ -65,6 +96,47 @@ $checks = <<<'JS'
      assert($('gateLogin').getAttribute('href').startsWith('/src/modulo/varios/login/index.php?'),'Login existente');
      assert(login.searchParams.get('returnUrl')===location.pathname+location.search+location.hash,'Conserva URL original');
    }
+ }else if(releaseScenario){
+   await wait(()=>document.querySelector('[data-open="101"]')&&idle());
+   const authorized=SCENARIO!=='ventas-liberacion';
+   const sidebarLink=()=>document.querySelector('#sidebarNav a[title="Solicitudes C&P"]');
+   await wait(sidebarLink);
+   assert(authorized?sidebarLink().getAttribute('href')===managementMenu.url:sidebarLink().classList.contains('is-locked'),
+     'Acceso a la vista de gestión desde el menú');
+   const listButton=id=>document.querySelector('[data-row-action="liberar"][data-row="'+id+'"]');
+   for(const [index,[estado,solicitud,releasable]] of releaseCases.entries()){
+     const request=releaseRows[index];
+     const expected=authorized&&releasable;
+     const listAction=listButton(request.id);
+     assert(expected?!!listAction&&!listAction.disabled:!listAction,'Liberar cliente en listado: '+estado);
+     document.querySelector('[data-open="'+request.id+'"]').click();
+     if(!authorized&&solicitud==='BORRADOR'){
+       await wait(()=>$('selectedCycle')&&idle());
+       $('selectedCycle').click();
+     }
+     const dialogId=authorized?'detailDialog':'cycleDialog';
+     await wait(()=>$(dialogId)?.open&&idle());
+     const detailAction=$(dialogId).querySelector('#releaseCycle');
+     assert(expected?!!detailAction&&!detailAction.disabled:!detailAction,'Liberar cliente en detalle: '+estado);
+     if(authorized)$('closeDetail').click();
+     else $(dialogId).querySelector('[data-close-cycle]').click();
+   }
+   if(authorized){
+     const fromDetail=SCENARIO!=='cobranza-liberacion';
+     const request=releaseRows[fromDetail?1:0];
+     if(fromDetail){
+       document.querySelector('[data-open="'+request.id+'"]').click();
+       await wait(()=>$('detailDialog').open&&idle());
+       $('releaseCycle').click();
+     }else listButton(request.id).click();
+     await wait(()=>$('cycleActionDialog')?.open&&idle());
+     const comment='Liberacion manual de prueba';
+     $('cycleComment').value=comment;
+     $('cycleActionForm').requestSubmit();
+     await wait(()=>!$('cycleActionDialog').open&&$('detailDialog').open&&idle());
+     assert(releases.length===1&&releases[0].id===request.ciclo.id&&releases[0].comentario===comment,'Confirma liberacion del ciclo con comentario');
+     assert(!listButton(request.id)&&!$('releaseCycle'),'Oculta la accion despues de liberar');
+   }else assert(releases.length===0,'Ventas no envia liberaciones');
  }else{
  await wait(()=>document.querySelector('[data-open]')&&idle());
  assert($('moduleGate').hidden&&!document.body.classList.contains('module-locked'),'Acceso validado');
@@ -75,6 +147,7 @@ $checks = <<<'JS'
  for(const [rut,expected] of [['141560646','14.156.064-6'],['14.156.064-6','14.156.064-6'],['1000005k','1.000.005-K']]){
    $('rut').value=rut;$('rut').dispatchEvent(new Event('blur'));
    assert($('rut').value===expected&&$('rutHelp').textContent==='RUT válido','Formato RUT '+rut);
+   await wait(idle);
  }
  for(const rut of ['141560645','141','14156x0646']){
    $('rut').value=rut;$('rut').dispatchEvent(new Event('blur'));
@@ -82,6 +155,7 @@ $checks = <<<'JS'
  }
  const beforeInvalid=writes;submit();await modal('RUT inválido');await accept();assert(writes===beforeInvalid,'Submit inválido no llama API');
  $('rut').value='141560646';$('rut').dispatchEvent(new Event('blur'));$('sellerCode').value='311';
+ await wait(idle);
  const beforeLists=listReads,beforeKpis=summaries;$('btnDraft').click();await modal('Borrador guardado correctamente');
  for(const id of ['rut','businessName','contactName','contactEmail','phone','products','observations'])assert($(id).value==='','Limpia '+id+' tras guardar');
  assert($('sellerName').value==='Vendedor TEST'&&$('sellerCode').value==='246','Mantiene vendedor y vuelve a Principal');
@@ -184,24 +258,44 @@ $checks = <<<'JS'
 JS;
 $chrome = 'C:/Program Files/Google/Chrome/Application/chrome.exe';
 if (!is_file($chrome)) { fwrite(STDERR,"Chrome local no disponible.\n"); exit(1); }
-foreach (['ventas','cobranza','ventas-tablet','cobranza-tablet','ventas-mobile','cobranza-mobile','ventas-nosession','cobranza-nosession','cobranza-forbidden'] as $scenario) {
-    $section = str_starts_with($scenario,'ventas') ? 'ventas' : 'cobranza';
+$failed = false;
+foreach (['ventas','cobranza','ventas-tablet','cobranza-tablet','ventas-mobile','cobranza-mobile','ventas-nosession','cobranza-nosession','cobranza-forbidden',
+          'cobranza-liberacion','administracion-liberacion','admin-liberacion','ventas-liberacion','ventas-gestion-forbidden'] as $scenario) {
+    $section = str_starts_with($scenario,'ventas') && $scenario !== 'ventas-gestion-forbidden' ? 'ventas' : 'cobranza';
     $mode = $section === 'ventas' ? 'ventas' : 'gestion';
+    $releaseScenario = str_ends_with($scenario,'-liberacion');
+    $access = null;
+    if ($releaseScenario || $scenario === 'ventas-gestion-forbidden') {
+        $profile = explode('-', $scenario, 2)[0];
+        $menus = match ($profile) {
+            'cobranza' => [['codigo'=>'cobranza_clientes_prospectos','id'=>2,'nombre'=>'Solicitudes C&P','url'=>'/src/modulo/cobranza/clientes-prospectos/index.html']],
+            'ventas' => [['codigo'=>'ventas_clientes_prospectos','id'=>1,'nombre'=>'Solicitudes C&P','url'=>'/src/modulo/ventas/clientes-prospectos/index.html']],
+            default => [],
+        };
+        $user = ['id'=>1,'nombre'=>'Usuario TEST','perfiles'=>[['codigo'=>$profile]],'menus'=>$menus,'is_admin'=>false];
+        $canManage = true;
+        try { ClienteProspectosAccess::authorize($user, 'gestion'); }
+        catch (RuntimeException $e) { if ($e->getCode() !== 403) throw $e; $canManage = false; }
+        $access = ['usuario'=>$user,'gestion'=>$canManage,'admin'=>in_array($profile,['administracion','admin'],true)];
+    }
     $html = file_get_contents($root . '/src/modulo/' . $section . '/clientes-prospectos/index.html');
     $html = preg_replace('#<script\b[^>]*>.*?</script>#s','',$html);
     $html = preg_replace('#<link\b[^>]*>#','',$html);
     $styles = file_get_contents($root . '/src/modulo/ventas/dashboard/dashboard.css') . file_get_contents($root . '/src/modulo/ventas/clientes-prospectos/clientes-prospectos.css');
     if ($section === 'cobranza') $styles .= preg_replace('/@import[^;]+;/','',file_get_contents($root . '/src/modulo/cobranza/clientes-prospectos/clientes-prospectos.css'));
-    $injection = '<style>' . $styles . '</style><script>const SCENARIO=' . json_encode($scenario) . ';const SCHEMA=' . $schema . ';' . $mock . '</script><script>' . $shared . '</script><script>window.ClientesProspectos.init("' . $mode . '");' . $checks . '</script>';
+    $injection = '<style>' . $styles . '</style><script>const SCENARIO=' . json_encode($scenario) . ';const SCHEMA=' . $schema . ';const TEST_ACCESS=' . json_encode($access) . ';' . $mock . '</script>'
+        . ($releaseScenario ? '<script>' . $sidebar . '</script>' : '') . '<script>' . $shared . '</script><script>window.ClientesProspectos.init("' . $mode . '");' . $checks . '</script>';
     $path = $temp . '/' . $scenario . '.html';
     file_put_contents($path,str_replace('</body>',$injection . '</body>',$html));
     $pipes = [];
+    $query = $releaseScenario ? '' : '?solicitud=1';
     $process = proc_open([$chrome,'--headless','--window-size=' . (str_contains($scenario,'mobile') ? '500,900' : (str_contains($scenario,'tablet') ? '900,900' : '1280,900')),'--disable-gpu','--disable-background-networking','--disable-extensions','--no-first-run',
-        '--dump-dom','--virtual-time-budget=10000','--user-data-dir=' . $temp . '/profile-' . $scenario,'file:///' . str_replace('\\','/',$path) . '?solicitud=1'],
+        '--dump-dom','--virtual-time-budget=10000','--user-data-dir=' . $temp . '/profile-' . $scenario,'file:///' . str_replace('\\','/',$path) . $query],
         [0=>['pipe','r'],1=>['pipe','w'],2=>['file',$temp . '/' . $scenario . '.log','w']],$pipes);
     if (!is_resource($process)) throw new RuntimeException('No se pudo iniciar Chrome.');
     fclose($pipes[0]);$output = stream_get_contents($pipes[1]);fclose($pipes[1]);proc_close($process);
     if (!preg_match('#<output id="ui-result">([^<]+)#',$output,$match)) throw new RuntimeException('Chrome no devolvió resultado. Log: ' . $temp);
     echo $match[1] . "\n";
-    if (!str_starts_with($match[1],'OK ')) exit(1);
+    if (!str_starts_with($match[1],'OK ')) $failed = true;
 }
+exit($failed ? 1 : 0);

@@ -12,6 +12,12 @@ final class Database
 {
     public function __construct(private PDO $pdo) {}
     public function mysql(): PDO { return $this->pdo; }
+    public function fetchAll(string $sql, array $params = []): array
+    {
+        $stmt = $this->pdo->prepare($sql);
+        $stmt->execute($params);
+        return $stmt->fetchAll(PDO::FETCH_ASSOC);
+    }
 }
 require_once dirname(__DIR__) . '/api/src/ClienteSolicitudesService.php';
 
@@ -67,13 +73,20 @@ $error = static function (callable $operation, int $status) use ($expect): void 
 };
 
 try {
+    $pdo->exec('CREATE TABLE usuario (id BIGINT PRIMARY KEY,nombre VARCHAR(255),email VARCHAR(254),area VARCHAR(100),is_active INT)');
+    $pdo->exec("INSERT INTO usuario VALUES (11,'Vendedor prueba','vendedor@example.test','PRODUCTOS_QUIMICOS',1),
+        (12,'Otro vendedor','otro@example.test','TRATAMIENTO_AGUA',1),(13,'Vendedor adicional','adicional@example.test','QUIMICOS',1),
+        (14,'Vendedor ventas','ventas@example.test','VENTAS',1)");
     $pdo->exec('CREATE TABLE usuario_vendedor (usuario_id BIGINT,cod_vendedor VARCHAR(30),tipo CHAR(1))');
     $pdo->exec("INSERT INTO usuario_vendedor VALUES (11,'246','P'),(11,'120','C'),(11,'311','S'),(12,'999','P'),(13,'100','C')");
     $pdo->exec('CREATE TABLE menu (id INTEGER NOT NULL PRIMARY KEY ' . ($mysql ? 'AUTO_INCREMENT' : 'AUTOINCREMENT') . ', codigo VARCHAR(80) UNIQUE,nombre VARCHAR(120),grupo VARCHAR(100),url VARCHAR(255),icono VARCHAR(50),orden INT,activo INT)');
     $pdo->exec('CREATE TABLE perfil (id INTEGER PRIMARY KEY,codigo VARCHAR(80) UNIQUE)');
     $pdo->exec("INSERT INTO perfil VALUES (1,'ventas'),(2,'cobranza'),(3,'administracion'),(4,'admin'),(5,'otro')");
     $pdo->exec('CREATE TABLE perfil_menu (perfil_id INTEGER,menu_id INTEGER,activo INTEGER,PRIMARY KEY (perfil_id,menu_id))');
-    $sql = file_get_contents(dirname(__DIR__) . '/database/migrations/crear_solicitudes_clientes_prospectos.sql');
+    $migrations = dirname(__DIR__) . '/database/migrations/';
+    $sql = file_get_contents($migrations . 'crear_solicitudes_clientes_prospectos.sql');
+    $rechazoSql = file_get_contents($migrations . 'agregar_rechazo_apelacion_clientes.sql');
+    $ciclosSql = file_get_contents($migrations . 'crear_ciclos_comerciales_clientes.sql');
     if ($mysql) {
         // Simula la primera migración ya instalada y verifica su actualización sin perder folios.
         $oldMain = explode(';',$sql)[0];
@@ -88,6 +101,13 @@ try {
     if (!$mysql) {
         $sql = preg_replace('/-- Actualización compatible.*?(?=CREATE TABLE IF NOT EXISTS cliente_solicitud_ficha)/s','',$sql);
         $sql = preg_replace('/-- Upgrade catálogo:.*?-- Fin upgrade catálogo\./s','',$sql);
+        // SQLite define las columnas generadas al crear la tabla.
+        preg_match_all("/'ALTER TABLE cliente_solicitud ADD COLUMN ([^']+)'/", $rechazoSql, $columnas);
+        $sql = str_replace(' rut_activo VARCHAR', ' ' . implode(",\n ", $columnas[1]) . ",\n ciclo_comercial_id BIGINT NULL,\n rut_activo VARCHAR", $sql);
+        $vigentes = "estado IN ('BORRADOR','PENDIENTE','EN_REVISION','OBSERVADA')";
+        $sql = str_replace($vigentes, "($vigentes OR (estado='RECHAZADA' AND rechazo_definitivo=0))", $sql);
+        $sql .= "\n" . explode('-- Inicio upgrade ciclo', $ciclosSql, 2)[0];
+        $sql .= "\n" . substr($rechazoSql, strpos($rechazoSql, 'INSERT INTO cliente_solicitud_catalogo'));
         // Traduce únicamente dialecto DDL/UPSERT. Se prueban las columnas e índices del SQL versionado.
         $sql = str_replace('BIGINT UNSIGNED NOT NULL AUTO_INCREMENT PRIMARY KEY','INTEGER PRIMARY KEY AUTOINCREMENT',$sql);
         $sql = preg_replace('/\bUNSIGNED\b/','',$sql);
@@ -102,10 +122,15 @@ try {
         $sql = str_replace('ON DUPLICATE KEY UPDATE menu_id=menu_id','WHERE 1 ON CONFLICT(perfil_id,menu_id) DO NOTHING',$sql);
         $sql = str_replace('ON DUPLICATE KEY UPDATE activo=VALUES(activo)','WHERE 1 ON CONFLICT(perfil_id,menu_id) DO UPDATE SET activo=excluded.activo',$sql);
     }
-    $migrate = static function () use ($pdo,$sql): void {
-        foreach (explode(';',$sql) as $statement) if (trim($statement) !== '') $pdo->exec($statement);
+    $ejecutarSql = static function (string $script) use ($pdo): void {
+        foreach (explode(';',$script) as $statement) if (trim($statement) !== '') $pdo->exec($statement);
+    };
+    $migrate = static function () use ($ejecutarSql,$sql,$mysql,$rechazoSql): void {
+        $ejecutarSql($sql);
+        if ($mysql) $ejecutarSql($rechazoSql);
     };
     $migrate();
+    if ($mysql) $ejecutarSql($ciclosSql);
     if ($mysql) $expect((int)$pdo->query("SELECT ultimo FROM cliente_solicitud_secuencia WHERE tipo='PROSPECTO' AND anio=" . (int)date('Y'))->fetchColumn(),41,'Upgrade conserva secuencia PRO anterior');
     $pdo->exec("UPDATE cliente_solicitud_responsable SET recibe_correo=0 WHERE email='ptapia@texpro.cl'");
     $migrate();
@@ -114,7 +139,12 @@ try {
     $expect((int)$pdo->query('SELECT COUNT(*) FROM cliente_solicitud_responsable')->fetchColumn(),2,'Responsables iniciales');
     $expect((int)$pdo->query("SELECT recibe_correo FROM cliente_solicitud_responsable WHERE email='ptapia@texpro.cl'")->fetchColumn(),0,'Reejecución conserva configuración');
     $pdo->exec("UPDATE cliente_solicitud_responsable SET recibe_correo=1 WHERE email='ptapia@texpro.cl'");
-    $service = new ClienteSolicitudesService(new Database($pdo));
+    $db = new Database($pdo);
+    $reloj = null;
+    $ciclos = new ClienteCiclosService($db, clock: static function () use (&$reloj): DateTimeImmutable {
+        return $reloj ?? new DateTimeImmutable();
+    });
+    $service = new ClienteSolicitudesService($db, $ciclos);
     $seller = ['id'=>11,'nombre'=>'Vendedor prueba','email'=>'vendedor@example.test','perfiles'=>[['codigo'=>'ventas']],'menus'=>[['codigo'=>'ventas_clientes_prospectos']]];
     $other = array_replace($seller,['id'=>12,'nombre'=>'Otro vendedor']);
     $collector = ['id'=>20,'nombre'=>'Cobranza prueba','perfiles'=>[['codigo'=>'cobranza']],'menus'=>[['codigo'=>'cobranza_clientes_prospectos']]];
@@ -138,8 +168,9 @@ try {
     foreach ([30=>'administracion',31=>'admin'] as $userId=>$profile) {
         $authorized=['id'=>$userId,'perfiles'=>[$profile],'menus'=>$effective($userId)];
         $expect($call($authorized,'GET','/contexto')['ok'],true,$profile.' accede Ventas por perfil_menu');
-        $expect($call($authorized,'GET','/contexto',[],['ambito'=>'gestion'])['ok'],true,$profile.' accede Cobranza por perfil_menu');
-        $error(fn()=>$call(array_replace($authorized,['menus'=>[]]),'GET','/contexto'),403);
+        $withoutMenus = array_replace($authorized,['menus'=>[]]);
+        $expect($call($withoutMenus,'GET','/contexto',[],['ambito'=>'gestion'])['ok'],true,$profile.' accede a gestión sin menús');
+        $error(fn()=>$call($withoutMenus,'GET','/contexto'),403);
     }
     $expect(count($effective(11)),0,'Ventas sin herencia inicial');
     $expect(count($effective(20)),0,'Cobranza sin herencia inicial');
@@ -160,7 +191,8 @@ try {
     $expect($call(array_replace($seller,['menus'=>$effective(11)]),'GET','/contexto')['ok'],true,'usuario_menu concede Ventas y sobrevive migración');
     $expect($call(array_replace($collector,['menus'=>$effective(20)]),'GET','/contexto',[],['ambito'=>'gestion'])['ok'],true,'usuario_menu concede Cobranza y sobrevive migración');
     $expect((int)$pdo->query('SELECT SUM(activo) FROM perfil_menu')->fetchColumn(),4,'Acceso individual no activa herencia');
-    $expect((int)$pdo->query('SELECT COUNT(*) FROM cliente_solicitud_catalogo')->fetchColumn(),13,'Tabla y seeds idempotentes');
+    $expect((int)$pdo->query('SELECT COUNT(*) FROM cliente_solicitud_catalogo')->fetchColumn(),21,'Tabla y seeds idempotentes');
+    $expect((int)$pdo->query("SELECT COUNT(*) FROM cliente_solicitud_catalogo WHERE tipo='MOTIVO_RECHAZO'")->fetchColumn(),8,'Catálogo de rechazo presente');
     foreach (['ORIGEN'=>7,'RUBRO'=>5,'FORMA_PAGO'=>1] as $tipo=>$count) {
         $expect(count($call($seller,'GET','/catalogos',[],['tipo'=>$tipo])['catalogos']),$count,'Seeds ' . $tipo);
     }
@@ -218,14 +250,21 @@ try {
     $error(fn()=>$call($seller,'POST',"/prospectos/$id/enviar"),422);
     $body = ['codigo_vendedor'=>'311','rut_original'=>'12.345.678-5','razon_social'=>'Cliente de prueba','contacto_nombre'=>'Contacto',
         'contacto_email'=>'contacto@example.test','telefono'=>'+56 9 1111 1111','productos_interes'=>'Productos prueba','observacion_vendedor'=>'Inicial'];
+    $rutCiclo = ['rut'=>$body['rut_original']];
+    $expect($call($seller,'GET','/validar-rut',[],$rutCiclo)['bloqueado'],false,'RUT disponible antes de la toma');
     $saved = $call($seller,'PATCH',"/prospectos/$id",$body);
     $expect($saved['solicitud']['codigo_vendedor'],'311','Código supervisor permitido');
+    $cicloA = (int)$saved['solicitud']['ciclo_comercial_id'];
+    $rutaLiberarA = "/ciclos/$cicloA/liberar";
+    $expect($call($seller,'GET',"/ciclos/$cicloA")['ciclo']['estado'],'RESERVADO_BORRADOR','Vendedor A reserva el RUT como borrador');
+    $expect($call($other,'GET','/validar-rut',[],$rutCiclo)['bloqueado'],true,'La reserva bloquea al otro vendedor');
     $sent = $call($seller,'POST',"/prospectos/$id/enviar");
     $correlativo = $sent['solicitud']['correlativo'];
     $expect((bool)preg_match('/^PRO-' . date('Y') . '-\d{5,}$/',$correlativo),true,'Correlativo anual');
     $expect($sent['solicitud']['estado'],'PENDIENTE','BORRADOR a PENDIENTE');
     $expect($sent['correo']['estado'],'omitido','Correo deshabilitado no rompe envío');
     $expect(!empty($sent['solicitud']['enviado_en']),true,'Fecha envío');
+    $expect($call($seller,'GET',"/ciclos/$cicloA")['ciclo']['estado'],'EN_TRAMITE','Enviar conserva la reserva en trámite');
     $error(fn()=>$call($seller,'PATCH',"/prospectos/$id",$body),409);
     $error(fn()=>$call($seller,'POST',"/prospectos/$id/enviar"),409);
     foreach (["/prospectos/$id","/$id/historial"] as $path) $error(fn()=>$call($other,'GET',$path),404);
@@ -253,6 +292,15 @@ try {
     $expect($completed['solicitud']['procesado_por_nombre'],'Cobranza prueba','Nombre procesador');
     $expect(!empty($completed['solicitud']['completado_en']),true,'Fecha completado');
     $expect($completed['correo']['estado'],'omitido','Completado sin correo real');
+    $gestionA = $call($seller,'GET',"/ciclos/$cicloA")['ciclo'];
+    $expect($gestionA['estado'],'EN_GESTION','Completar activa el ciclo comercial');
+    $expect([$gestionA['tipo_area'],(int)$gestionA['dias_plazo_inicial'],(int)$gestionA['dias_extension']],['QUIMICOS',60,30],'Productos Químicos tiene plazos 60/30');
+    $expect($gestionA['vence_inicial'],(new DateTimeImmutable($gestionA['inicio_gestion']))->modify('+60 days')->format('Y-m-d'),'Vencimiento inicial a 60 días');
+    foreach ([13,14] as $userId) {
+        $plazos = $ciclos->plazos($userId);
+        $expect([$plazos['tipo_area'],(int)$plazos['dias_plazo_inicial'],(int)$plazos['dias_extension']],['QUIMICOS',60,30],
+            'Alias de área química ' . $plazos['area']);
+    }
     $error(fn()=>$call($collector,'POST',"/$id/observar",['comentario'=>'Otra']),409);
     $error(fn()=>$call($seller,'PATCH',"/prospectos/$id",$body),409);
     $history = $call($seller,'GET',"/$id/historial")['historial'];
@@ -260,14 +308,22 @@ try {
     $expect($history[5]['comentario'],'Corregir contacto','Comentario histórico');
     $expect(json_decode($history[6]['datos_evento'],true)['campos']['contacto_nombre'],'Contacto corregido','Datos de reenvío históricos');
     $expect(count($call($collector,'GET',"/$id/historial",[],['ambito'=>'gestion'])['historial']),8,'Cobranza consulta historial completo');
-    $new = $call($seller,'POST','/prospectos',$body + ['enviar'=>true]);
+    $error(fn()=>$call($seller,'POST','/prospectos',$body + ['enviar'=>true]),409);
+    $bodyB = array_replace($body,['codigo_vendedor'=>'999']);
+    $error(fn()=>$call($other,'POST','/prospectos',$bodyB + ['enviar'=>true]),409);
+    $validacionPropia = $call($seller,'GET','/validar-rut',[],$rutCiclo);
+    $expect([$validacionPropia['bloqueado'],$validacionPropia['propio'],(int)$validacionPropia['solicitud']['id']],[true,true,$id],
+        'Vendedor A recibe su solicitud existente en vez de otro alta');
+    $error(fn()=>$call($seller,'POST',$rutaLiberarA,['comentario'=>'Intento de Ventas']),403);
+    $otroRut = array_replace($body,['rut_original'=>'44444444-4']);
+    $new = $call($seller,'POST','/prospectos',$otroRut + ['enviar'=>true]);
     $expect($new['solicitud']['correlativo'] !== $correlativo,true,'Correlativo no se reutiliza');
     $newId = (int)$new['solicitud']['id'];
-    $error(fn()=>$call($seller,'POST','/prospectos',$body),409);
+    $error(fn()=>$call($seller,'POST','/prospectos',$otroRut),409);
     $call($collector,'POST',"/$newId/observar",['comentario'=>'Revisar']);
     $expect($call($seller,'PATCH',"/prospectos/$newId",['observacion_vendedor'=>'Guardado parcial'])['solicitud']['estado'],'BORRADOR','Observada permite guardar borrador');
     $expect($call($seller,'POST',"/prospectos/$newId/enviar")['solicitud']['correlativo'],$new['solicitud']['correlativo'],'Conserva correlativo tras guardar borrador');
-    $expect($call($seller,'GET','/mis-solicitudes',[],['buscar'=>'123456785'])['total'],2,'Búsqueda RUT normalizado');
+    $expect($call($seller,'GET','/mis-solicitudes',[],['buscar'=>'123456785'])['total'],1,'Búsqueda RUT normalizado');
     $expect($call($collector,'GET','/gestion',[],['vendedor'=>12])['total'],0,'Filtro vendedor');
     $expect((int)$call($seller,'GET','/resumen')['resumen'][0]['total']>0,true,'Resumen vendedor');
     $error(fn()=>$call($collector,'GET','/responsables'),403);
@@ -445,7 +501,7 @@ PHP;
     $expect($fsent['solicitud']['ficha']['giro'],'Prueba','Guarda campos de cliente');
     $expect($fsent['solicitud']['codigo_vendedor'],'120','Ficha permite cambiar a otro código propio');
     $expect($fsent['solicitud']['ficha']['telefono_compras'],'','Teléfono compras opcional');
-    $expect((int)$pdo->query("SELECT COUNT(*) FROM cliente_solicitud WHERE rut_normalizado='123456785' AND estado='PENDIENTE'")->fetchColumn(),2,'Prospecto y Ficha coexisten');
+    $expect((int)$fsent['solicitud']['ciclo_comercial_id'],(int)$completed['solicitud']['ciclo_comercial_id'],'Ficha y Prospecto comparten el ciclo vigente');
     $error(fn()=>$call($seller,'POST','/fichas',$body+['ficha'=>$fichaInput]),409);
     $error(fn()=>$call($other,'GET',"/fichas/$fid"),404);
     $error(fn()=>$call($other,'PATCH',"/fichas/$fid",['ficha'=>$fichaInput]),404);
@@ -456,7 +512,8 @@ PHP;
     $fresent = $call($seller,'POST',"/fichas/$fid/enviar");
     $expect($fresent['solicitud']['correlativo'],$fsent['solicitud']['correlativo'],'Reenvía Ficha con mismo correlativo');
     $error(fn()=>$call($collector,'POST',"/$fid/completar"),422);
-    $fcompleted = $call($collector,'POST',"/$fid/completar",['codigo_auxiliar_softland'=>'AUX-FICHA','ficha_interna'=>[
+    $error(fn()=>$call($collector,'POST',"/$fid/completar",['codigo_auxiliar_softland'=>'AUX-FICHA']),422);
+    $fcompleted = $call($collector,'POST',"/$fid/completar",['codigo_auxiliar_softland'=>'AUX-TEST','ficha_interna'=>[
         'cliente_clasificacion_interna'=>'Cliente Nuevo','ultima_compra'=>'2026-10-20','mes_creacion'=>'2026-11',
         'correlativo_interno'=>'LOCAL-1','observacion_cobranza'=>'Validación local']]);
     $expect($fcompleted['solicitud']['estado'],'COMPLETADA','Completa Ficha');
@@ -548,6 +605,147 @@ PHP;
     $migrate();
     $expect($pdo->query("SELECT id,correlativo,estado,rut_normalizado FROM cliente_solicitud WHERE tipo='PROSPECTO' ORDER BY id")->fetchAll(PDO::FETCH_ASSOC),$preservedPros,'Reaplicar migración conserva Prospectos y correlativos');
     $expect($pdo->query("SELECT h.* FROM cliente_solicitud_historial h JOIN cliente_solicitud s ON s.id=h.solicitud_id WHERE s.tipo='PROSPECTO' ORDER BY h.id")->fetchAll(PDO::FETCH_ASSOC),$preservedHistory,'Reaplicar migración conserva historial de Prospectos');
+    $leerHistorial = static function (int $ciclo) use ($pdo): array {
+        $stmt = $pdo->prepare('SELECT * FROM cliente_ciclo_historial WHERE ciclo_id=? ORDER BY id');
+        $stmt->execute([$ciclo]);
+        return $stmt->fetchAll(PDO::FETCH_ASSOC);
+    };
+    $historialA = $leerHistorial($cicloA);
+    $expect($gestionA['dias_restantes']>0,true,'Cobranzas libera antes del vencimiento inicial');
+    $error(fn()=>$call($collector,'POST',$rutaLiberarA,['comentario'=>'  ']),422);
+    $comentarioA = 'Liberación temprana solicitada a Cobranzas';
+    $liberadoA = $call($collector,'POST',$rutaLiberarA,['comentario'=>$comentarioA])['ciclo'];
+    $expect([$liberadoA['estado'],$liberadoA['liberado_motivo'],$liberadoA['liberado_comentario']],
+        ['LIBERADO','LIBERACION_MANUAL',$comentarioA],'Cobranzas libera y conserva motivo y comentario');
+    $expect(!empty($liberadoA['liberado_en']),true,'Fecha de liberación registrada');
+    $historialLiberado = $leerHistorial($cicloA);
+    $eventoA = array_pop($historialLiberado);
+    $expect($historialLiberado,$historialA,'Liberar conserva los eventos previos');
+    $expect([$eventoA['accion'],$eventoA['estado_anterior'],$eventoA['estado_nuevo'],(int)$eventoA['usuario_id'],$eventoA['comentario']],
+        ['LIBERACION_MANUAL','EN_GESTION','LIBERADO',20,$comentarioA],'Libera con transición, operador y comentario auditados');
+    $expect($call($seller,'GET',"/prospectos/$id")['solicitud']['estado'],'COMPLETADA','Liberar conserva el Prospecto original completado');
+    $expect($call($seller,'GET',"/$id/historial")['historial'],$history,'Liberar conserva el historial del Prospecto completado');
+    $expect($call($other,'GET','/validar-rut',[],$rutCiclo)['bloqueado'],false,'La liberación vuelve a dejar disponible el RUT');
+    $tomaB = $call($other,'POST','/prospectos',$bodyB + ['enviar'=>true])['solicitud'];
+    $cicloB = (int)$tomaB['ciclo_comercial_id'];
+    $expect($cicloB!==$cicloA,true,'Vendedor B toma el mismo RUT con un ciclo nuevo');
+    $expect((int)$tomaB['usuario_vendedor_id'],12,'La solicitud pertenece al vendedor B');
+    $expect((int)$call($other,'GET',"/ciclos/$cicloB")['ciclo']['ciclo_anterior_id'],$cicloA,'El nuevo ciclo referencia al anterior');
+    $error(fn()=>$call($seller,'POST','/prospectos',$body),409);
+    $call($collector,'POST','/' . $tomaB['id'] . '/completar',['codigo_auxiliar_softland'=>'AUX-TEST']);
+    $gestionB = $call($other,'GET',"/ciclos/$cicloB")['ciclo'];
+    $expect([$gestionB['tipo_area'],(int)$gestionB['dias_plazo_inicial'],(int)$gestionB['dias_extension']],['TRAT_AGUA',120,60],
+        'Tratamiento Agua tiene plazos 120/60');
+    $expect($gestionB['vence_inicial'],(new DateTimeImmutable($gestionB['inicio_gestion']))->modify('+120 days')->format('Y-m-d'),
+        'Vencimiento inicial a 120 días');
+    $pdo->prepare('UPDATE cliente_ciclo_comercial SET cotizaciones_count=1 WHERE id=?')->execute([$cicloB]);
+    $vence = new DateTimeImmutable($gestionB['vence_inicial']);
+    $reloj = $vence->modify('-5 days');
+    $extension = $call($other,'POST',"/ciclos/$cicloB/extender")['ciclo'];
+    $expect([$extension['estado'],$extension['vence_extension']],['EXTENDIDO',$vence->modify('+60 days')->format('Y-m-d')],
+        'Extensión de 60 días desde el vencimiento inicial');
+    $error(fn()=>$call($other,'POST',"/ciclos/$cicloB/extender"),409);
+    $adminPuro = array_replace($admin,['menus'=>[]]);
+    $ambitoGestion = ['ambito'=>'gestion'];
+    $solicitudCicloB = (int)$call($other,'GET',"/ciclos/$cicloB")['ciclo']['solicitud_origen_id'];
+    $rutasGestion = ['/contexto','/gestion','/resumen',"/prospectos/$solicitudCicloB","/$solicitudCicloB/historial",'/ciclos','/ciclos/resumen',"/ciclos/$cicloB","/ciclos/$cicloB/historial"];
+    foreach ($rutasGestion as $path) {
+        foreach ([$adminPuro,$collector] as $operator) {
+            $expect($call($operator,'GET',$path,[],$ambitoGestion)['ok'],true,$operator['nombre'].' accede a '.$path);
+        }
+        $error(fn()=>$call($seller,'GET',$path,[],$ambitoGestion),403);
+    }
+    $comentarioB = 'Liberación temprana por Administración';
+    $liberadoB = $call($adminPuro,'POST',"/ciclos/$cicloB/liberar",['comentario'=>$comentarioB])['ciclo'];
+    $expect([$liberadoB['estado'],$liberadoB['liberado_motivo'],$liberadoB['liberado_comentario'],$liberadoB['liberado_en']],
+        ['LIBERADO','LIBERACION_MANUAL',$comentarioB,$reloj->format('Y-m-d H:i:s')],'Administración sin menú de Cobranzas libera antes del vencimiento');
+    $expect($call($adminPuro,'GET',"/prospectos/$solicitudCicloB",[],$ambitoGestion)['solicitud']['ciclo']['estado'],
+        'LIBERADO','Administración sin menú consulta la solicitud después de liberar');
+    $historialB = $leerHistorial($cicloB);
+    $eventoB = end($historialB);
+    $expect([$eventoB['accion'],$eventoB['estado_anterior'],$eventoB['estado_nuevo'],(int)$eventoB['usuario_id'],$eventoB['comentario']],
+        ['LIBERACION_MANUAL','EXTENDIDO','LIBERADO',30,$comentarioB],'Liberación por Administración queda auditada');
+    $expect($call($seller,'GET','/validar-rut',[],$rutCiclo)['bloqueado'],false,'Administración deja nuevamente el RUT disponible');
+    $reloj = null;
+    $retoma = $call($seller,'POST','/prospectos',$body)['solicitud'];
+    $cicloRetoma = (int)$retoma['ciclo_comercial_id'];
+    $expect((int)$call($seller,'GET',"/ciclos/$cicloRetoma")['ciclo']['ciclo_anterior_id'],$cicloB,'Retomar tras Administración enlaza al ciclo recién liberado');
+    $expect($leerHistorial($cicloB),$historialB,'La nueva toma conserva el historial del ciclo liberado por Administración');
+
+    $gestionQuimicos = $call($collector,'POST',"/$newId/completar",['codigo_auxiliar_softland'=>'AUX-QUIMICOS'])['solicitud']['ciclo'];
+    $cicloQuimicos = (int)$gestionQuimicos['id'];
+    $venceQuimicos = new DateTimeImmutable($gestionQuimicos['vence_inicial']);
+    $pdo->prepare('UPDATE cliente_ciclo_comercial SET notas_venta_count=1 WHERE id=?')->execute([$cicloQuimicos]);
+    $reloj = $venceQuimicos->modify('-5 days');
+    $extensionQuimicos = $call($seller,'POST',"/ciclos/$cicloQuimicos/extender")['ciclo'];
+    $expect([$extensionQuimicos['estado'],$extensionQuimicos['vence_extension']],
+        ['EXTENDIDO',$venceQuimicos->modify('+30 days')->format('Y-m-d')],'Extensión Químicos de 30 días desde el vencimiento inicial');
+    $adminSistema = ['id'=>31,'nombre'=>'Admin de prueba','is_admin'=>true,'menus'=>[]];
+    $expect($call($adminSistema,'POST',"/ciclos/$cicloQuimicos/liberar",['comentario'=>'Liberación por administrador'])['ciclo']['estado'],
+        'LIBERADO','Admin sin menú ni perfil explícito puede liberar');
+    $reloj = null;
+
+    $leerSolicitud = $pdo->prepare('SELECT estado,rut_activo FROM cliente_solicitud WHERE id=?');
+    foreach ([
+        ['88888888-8','RESERVADO_BORRADOR','BORRADOR',$collector],
+        ['99999999-9','EN_TRAMITE','PENDIENTE',$adminPuro],
+        ['14156064-6','EN_TRAMITE','RECHAZADA',['id'=>31,'nombre'=>'Perfil admin','perfiles'=>[['codigo'=>'admin']],'menus'=>[]]],
+    ] as [$rut,$estadoCiclo,$estadoSolicitud,$operador]) {
+        $datos = array_replace($body, ['rut_original'=>$rut,'enviar'=>$estadoSolicitud!=='BORRADOR']);
+        $solicitud = $call($seller,'POST','/prospectos',$datos)['solicitud'];
+        $solicitudId = (int)$solicitud['id'];
+        $ciclo = (int)$solicitud['ciclo_comercial_id'];
+        $ruta = "/ciclos/$ciclo/liberar";
+        if ($estadoSolicitud === 'RECHAZADA') {
+            $call($collector,'POST',"/$solicitudId/rechazar",['motivo_codigo'=>'OTRO','comentario'=>'Rechazo apelable de prueba']);
+        }
+        $expect($call($seller,'GET',"/ciclos/$ciclo")['ciclo']['estado'],$estadoCiclo,'Estado protegido antes de liberar');
+        $leerSolicitud->execute([$solicitudId]);
+        $expect(array_values($leerSolicitud->fetch(PDO::FETCH_ASSOC)),[$estadoSolicitud,ClienteSolicitudesService::normalizarRut($rut)],
+            'La solicitud activa bloquea el RUT antes de liberar');
+        $error(fn()=>$call($seller,'POST',$ruta,['comentario'=>'Intento de Ventas']),403);
+        $historialCiclo = $leerHistorial($ciclo);
+        $historialSolicitud = $call($seller,'GET',"/$solicitudId/historial")['historial'];
+        $comentario = "Liberación anticipada desde $estadoCiclo con solicitud $estadoSolicitud";
+        $liberacion = $call($operador,'POST',$ruta,['comentario'=>$comentario])['ciclo'];
+        $expect([$liberacion['estado'],$liberacion['liberado_motivo'],$liberacion['liberado_comentario']],
+            ['LIBERADO','LIBERACION_MANUAL',$comentario],'Liberación autorizada en etapa temprana');
+        $cambiosCiclo = $leerHistorial($ciclo);
+        $evento = array_pop($cambiosCiclo);
+        $expect($cambiosCiclo,$historialCiclo,'Se conservan eventos previos del ciclo temprano');
+        $expect([$evento['accion'],$evento['estado_anterior'],$evento['estado_nuevo'],(int)$evento['usuario_id']],
+            ['LIBERACION_MANUAL',$estadoCiclo,'LIBERADO',$operador['id']],'El historial del ciclo registra la liberación temprana');
+        $leerSolicitud->execute([$solicitudId]);
+        $expect(array_values($leerSolicitud->fetch(PDO::FETCH_ASSOC)),['ANULADA',null],'Solicitud anterior anulada y sin bloqueo');
+        $cambiosSolicitud = $call($seller,'GET',"/$solicitudId/historial")['historial'];
+        $evento = array_pop($cambiosSolicitud);
+        $expect($cambiosSolicitud,$historialSolicitud,'Se conservan eventos previos de la solicitud anulada');
+        $expect([$evento['accion'],$evento['estado_anterior'],$evento['estado_nuevo']],
+            ['LIBERACION_MANUAL',$estadoSolicitud,'ANULADA'],'La anulación queda auditada');
+        $expect($call($other,'GET','/validar-rut',[],['rut'=>$rut])['bloqueado'],false,'RUT liberado disponible para otro vendedor');
+        $nueva = $call($other,'POST','/prospectos',array_replace($datos,['codigo_vendedor'=>'999','enviar'=>true]))['solicitud'];
+        $expect((int)$call($other,'GET','/ciclos/' . $nueva['ciclo_comercial_id'])['ciclo']['ciclo_anterior_id'],$ciclo,
+            'El otro vendedor toma el RUT y enlaza el ciclo anterior');
+    }
+
+    $gestionaRetoma = $call($seller,'POST','/prospectos/' . $retoma['id'] . '/enviar')['solicitud'];
+    $convertido = $call($collector,'POST','/' . $gestionaRetoma['id'] . '/completar',['codigo_auxiliar_softland'=>'AUX-TEST'])['solicitud']['ciclo'];
+    $ciclos->sincronizar([$convertido], ['facturas'=>[[
+        'codaux'=>'AUX-TEST','fecha'=>$convertido['inicio_gestion'],'estado'=>'V','neto'=>100,'numero'=>'54321','vendedor'=>'311',
+    ]]],false);
+    $reasignable = $call($seller,'POST','/prospectos',array_replace($body,['rut_original'=>'1000006-8','enviar'=>true]))['solicitud'];
+    $gestionReasignable = $call($collector,'POST','/' . $reasignable['id'] . '/completar',['codigo_auxiliar_softland'=>'AUX-REASIGNAR'])['solicitud']['ciclo'];
+    $cicloReasignado = (int)$gestionReasignable['id'];
+    $call($collector,'POST',"/ciclos/$cicloReasignado/reasignar",['usuario_vendedor_id'=>12,'comentario'=>'Reasignación de prueba']);
+    foreach (['CONVERTIDO'=>$cicloRetoma,'LIBERADO'=>$cicloA,'REASIGNADO'=>$cicloReasignado] as $estado=>$ciclo) {
+        $historialAntes = $leerHistorial($ciclo);
+        $expect($call($seller,'GET',"/ciclos/$ciclo")['ciclo']['estado'],$estado,'Estado excluido de liberación manual');
+        foreach ([$collector,$adminPuro] as $operador) {
+            $error(fn()=>$call($operador,'POST',"/ciclos/$ciclo/liberar",['comentario'=>'Intento en estado excluido']),409);
+        }
+        $expect($leerHistorial($ciclo),$historialAntes,'El intento rechazado conserva el historial del ciclo');
+        $expect($call($seller,'GET',"/ciclos/$ciclo")['ciclo']['estado'],$estado,'El intento rechazado conserva el estado');
+    }
     if ($mysql) {
         $parallel = static function (array $ruts, string $tipo = 'PROSPECTO') use ($databaseName): array {
             $processes = []; $start = microtime(true) + 0.5;
@@ -568,7 +766,7 @@ PHP;
             }
             return $results;
         };
-        $results = $parallel(['11111111-1','22222222-2']);
+        $results = $parallel(['55555555-5','66666666-6']);
         $expect(array_column($results,'status'),[200,200],'Envíos simultáneos');
         $expect(count(array_unique(array_column($results,'correlativo'))),2,'Correlativos concurrentes únicos');
         $results = $parallel(['1000005-K','1000005-K']);
@@ -577,7 +775,7 @@ PHP;
         $results = $parallel(['22222222-2','33333333-3'],'FICHA');
         $expect(array_column($results,'status'),[200,200],'Fichas simultáneas');
         $expect(count(array_unique(array_column($results,'correlativo'))),2,'Correlativos CLI concurrentes únicos');
-        $results = $parallel(['1000005-K','1000005-K'],'FICHA');
+        $results = $parallel(['77777777-7','77777777-7'],'FICHA');
         $statuses = array_column($results,'status'); sort($statuses);
         $expect($statuses,[200,409],'RUT Ficha concurrente protegido');
     }

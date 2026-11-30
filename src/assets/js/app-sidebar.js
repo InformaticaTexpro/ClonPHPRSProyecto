@@ -590,8 +590,8 @@
     return gruposOrdenados;
   }
 
-  function crearIndicePermisos(permisos) {
-    const permitidos = normalizarMenus(permisos);
+  function crearIndicePermisos(usuario) {
+    const permitidos = normalizarMenus(usuario?.menus);
     const ids = new Set();
     const codigos = new Set();
     const urls = new Set();
@@ -601,6 +601,12 @@
       if (menu.codigo) codigos.add(menu.codigo);
       if (menu.url) urls.add(menu.url);
     });
+
+    const perfiles = Array.isArray(usuario?.perfiles) ? usuario.perfiles : [];
+    const esAdministracion = Number(usuario?.is_admin) === 1 || perfiles.some(perfil => (
+      ['administracion', 'admin'].includes(normalizarTexto(perfil?.codigo ?? perfil).toLowerCase())
+    ));
+    if (esAdministracion) codigos.add('cobranza_clientes_prospectos');
 
     return { ids, codigos, urls };
   }
@@ -2064,7 +2070,7 @@
 
     const usuario = extraerUsuario(data);
     const catalogo = construirCatalogo(extraerCatalogo(data));
-    const indicePermisos = crearIndicePermisos(usuario?.menus);
+    const indicePermisos = crearIndicePermisos(usuario);
     const grupos = agruparMenus(catalogo);
 
     if (!grupos.length) {
@@ -3081,7 +3087,7 @@
     }
 
     const catalogo = construirCatalogo(extraerCatalogo(data));
-    const indicePermisos = crearIndicePermisos(usuario?.menus);
+    const indicePermisos = crearIndicePermisos(usuario);
     validarAccesoPaginaActual(catalogo, usuario, indicePermisos);
     renderUsuarioSidebarConEstado(usuario);
     renderSidebar(data);
