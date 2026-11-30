@@ -15,6 +15,7 @@ final class DevolucionesService
     ];
     private const FISICOS_HABILITADOS = ['AUTORIZADA', 'RESUELTA'];
     private const RELACIONES_ENTREGA = ['CLIENTE', 'VENDEDOR_TEXPRO', 'TRANSPORTE', 'OTRO'];
+    private const RESULTADOS_CALIDAD = ['CONFORME'=>'Conforme', 'NO_CONFORME'=>'No conforme', 'OBSERVADO'=>'Observado'];
     private const CAPTURA_GUIA_SQL = "h.accion IN ('DEV_CREADO','DEV_ACTUALIZADO')";
     private const AREAS_PROCESO = [
         'RESPALDO_VENTAS'=>'VENTAS', 'AUTORIZACION'=>'FACTURACION', 'RECEPCION'=>'BODEGA',
@@ -185,6 +186,7 @@ final class DevolucionesService
         $catalogos = $this->catalogos($actor);
         $comercial = $scope === null || $scope === 'facturacion';
         return ['catalogos' => $catalogos, 'puede_crear' => $comercial && $this->gestiona($actor),
+            'resultados_calidad' => self::RESULTADOS_CALIDAD,
             'ejecutivos' => $comercial && $this->puedeAsignar($actor) ? $this->usuariosArea('facturacion', todos: true) : []];
     }
 
@@ -234,10 +236,10 @@ final class DevolucionesService
         return $doc;
     }
 
-    private function historia(int $id, ?array $actor, string $area, string $accion, ?array $antes, array $despues, ?string $comentario = null, array $detalle = []): void
+    private function historia(int $id, ?array $actor, string $area, string $accion, ?array $antes, array $despues, ?string $comentario = null, array $detalle = [], ?int $itemId = null): void
     {
         $this->insertar('devolucion_historial', [
-            'devolucion_id' => $id, 'usuario_id' => $actor ? $this->usuario($actor) : null,
+            'devolucion_id' => $id, 'devolucion_item_id' => $itemId, 'usuario_id' => $actor ? $this->usuario($actor) : null,
             'usuario_nombre' => mb_substr((string)($actor['nombre'] ?? 'SISTEMA'), 0, 150), 'area' => $area, 'accion' => $accion,
             'estado_comercial_anterior' => $antes['estado_comercial'] ?? null, 'estado_comercial_nuevo' => $despues['estado_comercial'],
             'estado_fisico_anterior' => $antes['estado_fisico'] ?? null, 'estado_fisico_nuevo' => $despues['estado_fisico'],
@@ -596,7 +598,6 @@ final class DevolucionesService
     {
         $condicion = match ($tipo) {
             'recepcion' => "c.estado IN ('PARCIAL','COMPLETA')",
-            'movimiento' => "c.estado='REGISTRADO'",
             'resolucion' => "c.estado='ACTIVA' AND c.alcance='ITEMS'",
         };
         return array_column($this->filas("SELECT i.devolucion_item_id, SUM(i.cantidad) AS total
@@ -612,12 +613,22 @@ final class DevolucionesService
             if (!isset($items[$itemId]) || isset($resultado[$itemId])) throw new RuntimeException('Ítem ajeno al expediente o repetido.', 422);
             $cantidad = $this->unidades($linea['cantidad'] ?? null);
             if ($cantidad + $this->unidades($previos[$itemId] ?? 0, true) > $this->unidades($items[$itemId][$limite], true)) {
-                throw new RuntimeException($limite === 'cantidad_recibida' ? 'La cantidad movida supera la recepción confirmada.' : 'La cantidad recibida supera la solicitada.', 409);
+                $mensaje = match (true) {
+                    $limite === 'cantidad_solicitada' => 'La cantidad recibida supera la solicitada.',
+                    !empty($items[$itemId]['medicion_pendiente']) => 'La cantidad física debe ser determinada por Control de Calidad antes de registrar el movimiento.',
+                    default => 'La cantidad movida supera la cantidad física disponible.',
+                };
+                throw new RuntimeException($mensaje, 409);
             }
             $resultado[$itemId] = [
                 'devolucion_item_id' => $itemId, 'cantidad' => $this->decimal($cantidad),
                 'lote' => $this->texto($linea, 'lote', 80), 'observaciones' => $this->texto($linea, 'observaciones', 4000),
             ];
+            if ($limite === 'cantidad_solicitada') {
+                $marca = $linea['requiere_control_calidad'] ?? false;
+                if (!in_array($marca, [true,false,0,1], true)) throw new RuntimeException('Marca de Control de Calidad inválida.', 422);
+                $resultado[$itemId]['requiere_control_calidad'] = (int)$marca;
+            }
         }
         return $resultado;
     }
@@ -654,7 +665,11 @@ final class DevolucionesService
                 'estado' => $completa ? 'COMPLETA' : 'PARCIAL',
             ]);
             $i = 0;
-            foreach ($lineas as $linea) $this->insertar('devolucion_recepcion_item', $linea + ['recepcion_id' => $recepcion, 'secuencia' => ++$i]);
+            $mediciones = [];
+            foreach ($lineas as $linea) {
+                $partida = $this->insertar('devolucion_recepcion_item', $linea + ['recepcion_id' => $recepcion, 'secuencia' => ++$i]);
+                if ($linea['requiere_control_calidad']) $mediciones[$partida] = $linea;
+            }
             foreach ($lineas as $itemId => $linea) {
                 $total = $totales[$itemId];
                 $this->actualizar('devolucion_item', $itemId, ['cantidad_recibida' => $this->decimal($total),
@@ -664,6 +679,10 @@ final class DevolucionesService
             $dev = $this->expediente($id);
             $this->historia($id, $actor, 'BODEGA', $completa ? 'RECEPCION_COMPLETA' : 'RECEPCION_PARCIAL', $antes, $dev,
                 null, ['recepcion_id' => $recepcion]);
+            foreach ($mediciones as $partida => $linea) {
+                $this->historia($id, $actor, 'BODEGA', 'MEDICION_REQUERIDA', $dev, $dev,
+                    detalle: ['recepcion_item_id'=>$partida, 'cantidad_documental'=>$linea['cantidad']], itemId: (int)$linea['devolucion_item_id']);
+            }
             return $dev + ['recepcion_id' => $recepcion];
         });
         if ($dev['estado_fisico'] === 'RECEPCION_PARCIAL') {
@@ -704,12 +723,17 @@ final class DevolucionesService
             'documento_tipo' => $guia ? 'GUIA_ENTRADA' : $tipo, 'documento_folio' => $folio,
             'documento_nroint' => $nroInt, 'fecha_documento' => $fecha, 'fuente_documento' => $fuente,
             'observaciones' => $this->texto($datos, 'observaciones', 4000)];
-        $dev = $this->transaccion(function () use ($actor, $id, $datos, $destino, $documento, $pnc): array {
+        $dev = $this->transaccion(function () use ($actor, $id, $datos, $destino, $documento): array {
             $antes = $this->expediente($id, true);
             $this->estadoPermitido($antes, self::FISICOS_HABILITADOS);
             $items = array_column($this->items($id), null, 'id');
-            $previos = $this->cantidadesPorItem($id, 'movimiento');
-            $lineas = $this->filasFisicas($datos, $items, $previos, 'cantidad_recibida');
+            $saldos = $this->cantidadesCalidad($id);
+            foreach ($saldos as $saldo) {
+                $itemId = $saldo['id'];
+                $items[$itemId]['cantidad_fisica_permitida'] = $saldo['fisica'];
+                $items[$itemId]['medicion_pendiente'] = $this->unidades($saldo['controlada'], true) < $this->unidades($saldo['documental'], true);
+            }
+            $lineas = $this->filasFisicas($datos, $items, array_column($saldos, 'movida', 'id'), 'cantidad_fisica_permitida');
             $movimiento = $this->insertar('devolucion_movimiento', $documento + [
                 'devolucion_id' => $id, 'secuencia' => $this->secuencia('devolucion_movimiento', $id),
                 'registrado_por_usuario_id' => $this->usuario($actor),
@@ -721,26 +745,16 @@ final class DevolucionesService
                     JOIN devolucion_movimiento m ON m.id=mi.movimiento_id WHERE mi.devolucion_item_id=? AND m.estado='REGISTRADO'", [$itemId]);
                 $this->actualizar('devolucion_item', $itemId, [
                     'destino_fisico_id' => count($destinos) === 1 ? $destinos[0]['destino_fisico_id'] : null,
-                    'requiere_calidad' => $pnc ? 1 : $items[$itemId]['requiere_calidad'],
                 ]);
             }
-            $totales = $this->cantidadesPorItem($id, 'movimiento');
-            $completo = true;
-            foreach ($items as $itemId => $item) {
-                if ($this->unidades($totales[$itemId] ?? 0, true) !== $this->unidades($item['cantidad_solicitada'])) $completo = false;
-            }
-            if ($completo) $this->actualizar('devolucion', $id, ['estado_fisico' => 'DERIVADO', 'responsable_usuario_id' => $this->gestor($antes)]);
-            $dev = $this->expediente($id);
+            $dev = $this->recalcularEstadoFisico($antes);
             $evento = match ($destino['codigo']) { 'BOD102' => 'DERIVADO_102', 'PNC' => 'DERIVADO_PNC', default => 'MOVIMIENTO_BODEGA' };
-            $detalle = ['movimiento_id' => $movimiento, 'destino' => $destino['codigo'], 'documento_folio' => $documento['documento_folio']];
+            $detalle = ['movimiento_id' => $movimiento, 'destino' => $destino['codigo'], 'documento_folio' => $documento['documento_folio'],
+                'items'=>array_values(array_map(static fn(array $linea): array => array_intersect_key($linea,
+                    ['devolucion_item_id'=>true,'cantidad'=>true]), $lineas))];
             $this->historia($id, $actor, 'BODEGA', $evento, $antes, $dev, null, $detalle);
-            if ($pnc) $this->historia($id, null, 'CALIDAD', 'CALIDAD_REQUERIDA', $dev, $dev, null, $detalle);
             return $dev + ['movimiento_id' => $movimiento];
         });
-        if ($pnc) {
-            // La resolución comercial y el movimiento ya quedaron confirmados.
-            $this->notificarArea($id, 'CALIDAD_REQUERIDA', 'laboratorio', 'Derivación de productos a PNC para Control de Calidad.');
-        }
         return $dev;
     }
 
@@ -768,6 +782,130 @@ final class DevolucionesService
             if ($this->unidades($resueltos[$item['id']] ?? 0, true) !== $this->unidades($item['cantidad_solicitada'])) return false;
         }
         return $items !== [];
+    }
+
+    private function cantidadesCalidadSql(): array
+    {
+        $desdeEvaluaciones = "FROM devolucion_calidad_evaluacion e
+            JOIN devolucion_recepcion_item ri ON ri.id=e.recepcion_item_id
+            JOIN devolucion_recepcion r ON r.id=ri.recepcion_id
+            WHERE e.devolucion_item_id=di.id AND ri.devolucion_item_id=di.id AND r.devolucion_id=di.devolucion_id
+                AND r.estado IN ('PARCIAL','COMPLETA') AND ri.requiere_control_calidad=1";
+        return [
+            "COALESCE((SELECT SUM(ri.cantidad) FROM devolucion_recepcion_item ri JOIN devolucion_recepcion r ON r.id=ri.recepcion_id
+                WHERE ri.devolucion_item_id=di.id AND r.devolucion_id=di.devolucion_id
+                AND r.estado IN ('PARCIAL','COMPLETA') AND ri.requiere_control_calidad=1),0)",
+            "COALESCE((SELECT SUM(e.cantidad_documental_controlada) $desdeEvaluaciones),0)",
+            "COALESCE((SELECT SUM(e.cantidad_efectiva) $desdeEvaluaciones),0)",
+            "COALESCE((SELECT SUM(mi.cantidad) FROM devolucion_movimiento_item mi JOIN devolucion_movimiento m ON m.id=mi.movimiento_id
+                WHERE mi.devolucion_item_id=di.id AND m.devolucion_id=di.devolucion_id AND m.estado='REGISTRADO'),0)",
+        ];
+    }
+
+    private function cantidadesCalidad(int $id): array
+    {
+        [$documental, $controlada, $efectiva, $movida] = $this->cantidadesCalidadSql();
+        return $this->filas("SELECT di.id, di.cantidad_solicitada, $documental AS documental,
+            $controlada AS controlada, $efectiva AS efectiva, $movida AS movida,
+            (di.cantidad_recibida - $documental + $efectiva) AS fisica
+            FROM devolucion_item di WHERE di.devolucion_id=?", [$id]);
+    }
+
+    private function partidasCalidad(int $id): array
+    {
+        return $this->filas("SELECT ri.id, ri.devolucion_item_id, ri.cantidad, ri.lote, r.secuencia AS recepcion,
+            COALESCE((SELECT SUM(e.cantidad_documental_controlada) FROM devolucion_calidad_evaluacion e
+                WHERE e.recepcion_item_id=ri.id),0) AS controlada,
+            COALESCE((SELECT SUM(e.cantidad_efectiva) FROM devolucion_calidad_evaluacion e
+                WHERE e.recepcion_item_id=ri.id),0) AS efectiva
+            FROM devolucion_recepcion r JOIN devolucion_recepcion_item ri ON ri.recepcion_id=r.id
+            WHERE r.devolucion_id=? AND r.estado IN ('PARCIAL','COMPLETA') AND ri.requiere_control_calidad=1
+            ORDER BY r.secuencia, ri.secuencia", [$id]);
+    }
+
+    private function saldoCalidad(int $documental, int $controlada, int $efectiva): array
+    {
+        $pendiente = max(0, $documental - $controlada);
+        $estado = match (true) {
+            $documental === 0 => 'NO_REQUERIDO',
+            $pendiente === 0 => 'COMPLETADO',
+            $controlada === 0 => 'PENDIENTE',
+            default => 'PARCIAL',
+        };
+        return ['estado'=>$estado, 'cantidad_documental_para_calidad'=>$this->decimal($documental),
+            'cantidad_documental_controlada'=>$this->decimal($controlada), 'cantidad_documental_pendiente'=>$this->decimal($pendiente),
+            'cantidad_efectiva'=>$this->decimal($efectiva)];
+    }
+
+    public function evaluarCalidad(array $actor, int $id, array $datos, ?string $scope = null): array
+    {
+        $this->exigir($actor, 'laboratorio');
+        if ($scope !== null && $scope !== 'laboratorio') throw new RuntimeException('Registre la evaluación desde Laboratorio.', 403);
+        $partidaId = $this->id($datos['recepcion_item_id'] ?? null, 'recepcion_item_id');
+        $documental = $this->unidades($datos['cantidad_documental_controlada'] ?? null);
+        $efectiva = $this->unidades($datos['cantidad_efectiva'] ?? null, true);
+        $resultado = $this->texto($datos, 'resultado', 20, true);
+        if (!isset(self::RESULTADOS_CALIDAD[$resultado])) throw new RuntimeException('Resultado de Calidad inválido.', 422);
+        $fecha = $this->fecha($datos, 'fecha_evaluacion');
+        if ($fecha === null) throw new RuntimeException('Indique la fecha de evaluación.', 422);
+        $dictamen = $this->texto($datos, 'dictamen', 4000, true);
+        return $this->transaccion(function () use ($actor, $id, $partidaId, $documental, $efectiva, $resultado, $fecha, $dictamen): array {
+            // Bodega y el cierre toman el mismo bloqueo antes de cambiar los saldos.
+            $dev = $this->expediente($id, true);
+            $this->estadoPermitido($dev, self::FISICOS_HABILITADOS);
+            $partida = array_column($this->partidasCalidad($id), null, 'id')[$partidaId] ?? null;
+            if (!$partida) throw new RuntimeException('La partida no pertenece a la devolución o no requiere medición.', 422);
+            if ($documental > $this->unidades($partida['cantidad']) - $this->unidades($partida['controlada'], true)) {
+                throw new RuntimeException('La cantidad documental supera el saldo pendiente de Control de Calidad de la partida.', 409);
+            }
+            $itemId = (int)$partida['devolucion_item_id'];
+            $datos = ['devolucion_item_id'=>$itemId, 'recepcion_item_id'=>$partidaId,
+                'cantidad_documental_controlada'=>$this->decimal($documental), 'cantidad_efectiva'=>$this->decimal($efectiva), 'resultado'=>$resultado,
+                'fecha_evaluacion'=>$fecha, 'registrado_por_usuario_id'=>$this->usuario($actor), 'dictamen'=>$dictamen];
+            $evaluacionId = $this->insertar('devolucion_calidad_evaluacion', $datos);
+            $despues = $this->recalcularEstadoFisico($dev);
+            $this->historia($id, $actor, 'LABORATORIO', 'CALIDAD_EVALUADA', $dev, $despues, $dictamen,
+                ['evaluacion_id'=>$evaluacionId, 'recepcion_item_id'=>$partidaId, 'cantidad_documental_controlada'=>$datos['cantidad_documental_controlada'],
+                    'cantidad_efectiva'=>$datos['cantidad_efectiva'], 'resultado'=>$resultado, 'fecha_evaluacion'=>$fecha], $itemId);
+            if (!$this->tieneCalidadPendiente($id)) {
+                $this->historia($id, $actor, 'LABORATORIO', 'CALIDAD_COMPLETADA', $despues, $despues, detalle: ['evaluacion_id'=>$evaluacionId]);
+            }
+            return ['id'=>$evaluacionId] + $datos;
+        });
+    }
+
+    private function fisicoCompleto(int $id): bool
+    {
+        $saldos = $this->cantidadesCalidad($id);
+        $recibido = $this->cantidadesPorItem($id, 'recepcion');
+        foreach ($saldos as $saldo) {
+            if ($this->unidades($recibido[$saldo['id']] ?? 0, true) !== $this->unidades($saldo['cantidad_solicitada'])
+                || $this->unidades($saldo['controlada'], true) < $this->unidades($saldo['documental'], true)
+                || $this->unidades($saldo['movida'], true) !== $this->unidades($saldo['fisica'], true)) return false;
+        }
+        return $saldos !== [];
+    }
+
+    private function recalcularEstadoFisico(array $dev): array
+    {
+        $id = (int)$dev['id'];
+        if ($dev['estado_fisico'] === 'RECIBIDO' && $this->fisicoCompleto($id)) {
+            $this->actualizar('devolucion', $id, ['estado_fisico'=>'DERIVADO', 'responsable_usuario_id'=>$this->gestor($dev)]);
+            return $this->expediente($id);
+        }
+        return $dev;
+    }
+
+    private function desdeCalidadPendiente(string $devolucion): string
+    {
+        // El identificador SQL proviene de los llamadores internos (d.id o un parámetro).
+        [$documental, $controlada] = $this->cantidadesCalidadSql();
+        return "FROM devolucion_item di WHERE di.devolucion_id=$devolucion AND $documental>$controlada";
+    }
+
+    private function tieneCalidadPendiente(int $id): bool
+    {
+        return (bool)$this->fila('SELECT 1 ' . $this->desdeCalidadPendiente('?') . ' LIMIT 1', [$id]);
     }
 
     public function resolver(array $actor, int $id, array $datos): array
@@ -873,15 +1011,13 @@ final class DevolucionesService
     {
         $id = (int)$antes['id'];
         $this->estadoPermitido($antes, ['RESUELTA']);
-        if ($antes['estado_fisico'] !== 'DERIVADO') throw new RuntimeException('Faltan recepciones o movimientos físicos.', 409);
-        if ($this->fila("SELECT 1 " . self::DESDE_PNC . " AND m.devolucion_id=? LIMIT 1", [$id])) {
-            throw new RuntimeException('El cierre está en espera del Control de Calidad de las unidades PNC.', 409);
+        if ($this->tieneCalidadPendiente($id)) {
+            throw new RuntimeException('El cierre está en espera de las partidas pendientes de Control de Calidad.', 409);
         }
+        if ($antes['estado_fisico'] !== 'DERIVADO' || !$this->fisicoCompleto($id)) throw new RuntimeException('Faltan recepciones o movimientos físicos.', 409);
         if ($this->fila("SELECT id FROM devolucion_respaldo WHERE devolucion_id=? AND estado='PENDIENTE' LIMIT 1", [$id])) {
             throw new RuntimeException('El cierre está en espera de un respaldo de Ventas.', 409);
         }
-        $recibido = $this->cantidadesPorItem($id, 'recepcion');
-        $movido = $this->cantidadesPorItem($id, 'movimiento');
         $items = $this->items($id);
         $resoluciones = $this->filas("SELECT r.alcance, r.estado_guia_final, r.documento_folio, t.codigo, t.requiere_documento
             FROM devolucion_resolucion r JOIN devolucion_resolucion_tipo t ON t.id=r.resolucion_tipo_id
@@ -896,12 +1032,6 @@ final class DevolucionesService
         }
         if (!$guiaCompleta && !$this->coberturaCompleta($items, $this->cantidadesPorItem($id, 'resolucion'))) {
             throw new RuntimeException('Hay cantidades sin resolución comercial vigente.', 409);
-        }
-        foreach ($items as $item) {
-            $solicitada = $this->unidades($item['cantidad_solicitada']);
-            if ($this->unidades($recibido[$item['id']] ?? 0, true) !== $solicitada || $this->unidades($movido[$item['id']] ?? 0, true) !== $solicitada) {
-                throw new RuntimeException('Hay cantidades sin recepción o derivación confirmada.', 409);
-            }
         }
         if (!$items || $this->fila("SELECT m.id FROM devolucion_movimiento m JOIN devolucion_destino_fisico c ON c.id=m.destino_fisico_id
             WHERE m.devolucion_id=? AND m.estado='REGISTRADO' AND c.codigo IN ('BOD102','PNC')
@@ -948,19 +1078,26 @@ final class DevolucionesService
                 AND EXISTS (SELECT 1 FROM devolucion_recepcion r WHERE r.devolucion_id=d.id AND r.estado IN ('PARCIAL','COMPLETA'))))";
         }
         if ($scope === 'laboratorio' || ($scope === null && $this->area($actor, 'laboratorio'))) {
-            $visibles[] = 'EXISTS (SELECT 1 ' . self::DESDE_PNC . ' AND m.devolucion_id=d.id)';
+            [$documental] = $this->cantidadesCalidadSql();
+            $visibles[] = "(EXISTS (SELECT 1 FROM devolucion_item di WHERE di.devolucion_id=d.id AND $documental>0)
+                OR " . $this->calidadHistoricaSql() . ')';
         }
         return ['(' . implode(' OR ', $visibles) . ')', $params];
+    }
+
+    private function calidadHistoricaSql(): string
+    {
+        return "(EXISTS (SELECT 1 FROM devolucion_historial h WHERE h.devolucion_id=d.id AND h.accion='CALIDAD_REQUERIDA')
+            OR EXISTS (SELECT 1 FROM devolucion_item i JOIN devolucion_calidad_evaluacion e ON e.devolucion_item_id=i.id
+                WHERE i.devolucion_id=d.id AND e.recepcion_item_id IS NULL))";
     }
 
     private function gestionesSql(): array
     {
         $recepcion = "d.estado_comercial IN ('AUTORIZADA','RESUELTA') AND d.estado_fisico IN ('NO_RECIBIDO','RECEPCION_PARCIAL')";
+        [$documental, , $efectiva, $movida] = $this->cantidadesCalidadSql();
         $movimiento = "d.estado_comercial IN ('AUTORIZADA','RESUELTA') AND EXISTS (
-            SELECT 1 FROM devolucion_item i WHERE i.devolucion_id=d.id AND i.cantidad_recibida>COALESCE((
-                SELECT SUM(mi.cantidad) FROM devolucion_movimiento_item mi
-                JOIN devolucion_movimiento m ON m.id=mi.movimiento_id
-                WHERE mi.devolucion_item_id=i.id AND m.estado='REGISTRADO'),0))";
+            SELECT 1 FROM devolucion_item di WHERE di.devolucion_id=d.id AND di.cantidad_recibida-$documental+$efectiva>$movida)";
         $captura = self::CAPTURA_GUIA_SQL;
         $anularGuia = "(d.tipo_documento_origen='GUIA' AND d.estado_comercial='AUTORIZADA'
             AND COALESCE((SELECT JSON_UNQUOTE(JSON_EXTRACT(h.detalle_json,'$.cubre_documento_completo'))
@@ -971,9 +1108,9 @@ final class DevolucionesService
                 SELECT SUM(ri.cantidad) FROM devolucion_resolucion_item ri
                 JOIN devolucion_resolucion r ON r.id=ri.resolucion_id
                 WHERE ri.devolucion_item_id=i.id AND r.estado='ACTIVA'),0)))";
-        $pnc = 'EXISTS (SELECT 1 ' . self::DESDE_PNC . ' AND m.devolucion_id=d.id)';
-        $calidad = "(d.estado_comercial IN ('AUTORIZADA','RESUELTA') AND $pnc)";
-        $cierre = "(d.estado_comercial='RESUELTA' AND d.estado_fisico='DERIVADO' AND NOT ($pnc)
+        $pendiente = 'EXISTS (SELECT 1 ' . $this->desdeCalidadPendiente('d.id') . ')';
+        $calidad = "(d.estado_comercial IN ('AUTORIZADA','RESUELTA') AND $pendiente)";
+        $cierre = "(d.estado_comercial='RESUELTA' AND d.estado_fisico='DERIVADO' AND NOT ($pendiente)
             AND NOT EXISTS (SELECT 1 FROM devolucion_respaldo r WHERE r.devolucion_id=d.id AND r.estado='PENDIENTE'))";
         return [
             'facturacion' => "(d.estado_comercial IN ('BORRADOR','EN_REVISION') OR ($resolucion)
@@ -1016,30 +1153,25 @@ final class DevolucionesService
         ]));
     }
 
-    private function accionProceso(?string $codigo, string $comercial, ?string $cantidadPnc = null, bool $siguiente = false): ?array
+    private function accionProceso(?string $codigo, string $comercial, ?string $cantidadPendiente = null, bool $siguiente = false): ?array
     {
         if ($codigo === null) return null;
-        $unidadesPnc = match ($cantidadPnc) {
-            null => 'las unidades',
-            '1.0000' => 'la unidad',
-            default => 'las ' . str_replace('.', ',', rtrim(rtrim($cantidadPnc, '0'), '.')) . ' unidades',
-        };
         $descripcion = match ($codigo) {
             'RESPALDO_VENTAS' => 'Ventas debe responder la solicitud de respaldo.',
             'AUTORIZACION' => !$siguiente && $comercial === 'BORRADOR'
                 ? 'Facturación debe enviar el borrador a revisión.' : 'Facturación debe revisar y autorizar el expediente.',
             'RECEPCION' => 'Bodega debe registrar las cantidades que faltan por recibir.',
-            'MOVIMIENTO_FISICO' => 'Bodega puede registrar el destino físico de las cantidades recibidas pendientes de movimiento.',
+            'MOVIMIENTO_FISICO' => 'Bodega puede registrar el destino de las cantidades físicas disponibles.',
             'RESOLUCION_COMERCIAL' => 'Facturación puede registrar la resolución comercial.',
-            'CONTROL_CALIDAD' => 'Control de Calidad debe evaluar ' . $unidadesPnc
-                . ($cantidadPnc === '1.0000' ? ' enviada' : ' enviadas') . ' a PNC.',
+            'CONTROL_CALIDAD' => $cantidadPendiente === null ? 'Laboratorio debe medir las partidas pendientes.'
+                : 'Laboratorio debe medir las partidas pendientes (' . str_replace('.', ',', rtrim(rtrim($cantidadPendiente, '0'), '.')) . ' documentales).',
             'CIERRE' => $siguiente ? 'Facturación realizará el cierre final cuando las gestiones pendientes estén completas.'
                 : 'Facturación debe cerrar la devolución.',
         };
         return ['codigo'=>$codigo, 'area'=>self::AREAS_PROCESO[$codigo], 'descripcion'=>$descripcion];
     }
 
-    private function proceso(array $dev, array $respaldos, array $resoluciones, string $cantidadPnc, ?string $impedimentoCierre): array
+    private function proceso(array $dev, array $respaldos, array $resoluciones, array $calidad, ?string $impedimentoCierre): array
     {
         $comercial = $dev['estado_comercial'];
         $fisico = $dev['estado_fisico'];
@@ -1066,7 +1198,10 @@ final class DevolucionesService
                 $terminal => 'NO_REQUERIDA', $resuelta => 'COMPLETADA', (bool)$vigentes => 'PARCIAL',
                 (bool)$dev['g_resolucion'] => 'PENDIENTE', default => 'EN_ESPERA',
             },
-            'CONTROL_CALIDAD' => $cantidadPnc !== '0.0000' ? 'PENDIENTE' : 'NO_REQUERIDA',
+            'CONTROL_CALIDAD' => match ($calidad['estado']) {
+                'NO_REQUERIDO' => 'NO_REQUERIDA', 'COMPLETADO' => 'COMPLETADA',
+                default => $calidad['estado'],
+            },
             'CIERRE' => match (true) {
                 $terminal => 'NO_REQUERIDA', $cerrada => 'COMPLETADA',
                 $dev['g_cierre'] && $impedimentoCierre === null => 'PENDIENTE', default => 'EN_ESPERA',
@@ -1084,9 +1219,9 @@ final class DevolucionesService
         foreach ($estados as $codigo => $estado) {
             $etapas[] = ['codigo'=>$codigo, 'estado'=>$estado, 'area'=>self::AREAS_PROCESO[$codigo]];
         }
-        return ['etapas'=>$etapas, 'cantidad_pnc'=>$cantidadPnc, 'impedimento_cierre'=>$impedimentoCierre,
-            'acciones_actuales'=>array_map(fn(string $codigo): array => $this->accionProceso($codigo, $comercial, $cantidadPnc), $actuales),
-            'siguiente_accion'=>$this->accionProceso($siguiente, $comercial, $cantidadPnc, true)];
+        return ['etapas'=>$etapas, 'impedimento_cierre'=>$impedimentoCierre,
+            'acciones_actuales'=>array_map(fn(string $codigo): array => $this->accionProceso($codigo, $comercial, $calidad['cantidad_documental_pendiente']), $actuales),
+            'siguiente_accion'=>$this->accionProceso($siguiente, $comercial, siguiente: true)];
     }
 
     public function listar(array $actor, array $query): array
@@ -1114,11 +1249,14 @@ final class DevolucionesService
         $respondidos = $scope === 'ventas' ? 'EXISTS (SELECT 1 FROM devolucion_respaldo r WHERE r.devolucion_id=d.id AND r.respondido_por_usuario_id=?)' : '0';
         if ($scope === 'ventas') array_unshift($parametros, $this->usuario($actor));
         $productosPnc = self::DESDE_PNC . ' AND m.devolucion_id=d.id';
+        $productosPendientes = $this->desdeCalidadPendiente('d.id');
         $fila = $this->fila("SELECT COUNT(*) AS total,
             SUM({$gestiones['facturacion']}) AS facturacion, SUM({$gestiones['respaldo']}) AS respaldo,
             SUM({$gestiones['recepcion']}) AS recepcion, SUM({$gestiones['movimiento']}) AS movimiento,
             SUM({$gestiones['resolucion']}) AS resolucion, SUM({$gestiones['calidad']}) AS calidad,
             SUM(d.estado_fisico='RECEPCION_PARCIAL') AS recepcion_parcial, SUM($respondidos) AS respondidos,
+            SUM(CASE WHEN d.estado_comercial IN ('AUTORIZADA','RESUELTA') THEN (SELECT COUNT(*) $productosPendientes) ELSE 0 END)
+                AS productos_calidad_pendientes,
             SUM((SELECT COUNT(DISTINCT mi.devolucion_item_id) $productosPnc)) AS productos_pnc FROM devolucion d $where", $parametros);
         return array_map('intval', $fila);
     }
@@ -1127,6 +1265,12 @@ final class DevolucionesService
     {
         [$visibilidad, $parametros] = $this->visibilidad($actor, $scope);
         $condiciones = [$visibilidad];
+        if ($scope === 'laboratorio' && isset($query['estado_calidad'])) {
+            if (!in_array($query['estado_calidad'], ['PENDIENTES','TODOS'], true)) {
+                throw new RuntimeException('Filtro de Calidad inválido.', 422);
+            }
+            if ($query['estado_calidad'] === 'PENDIENTES') $condiciones[] = $gestiones['calidad'];
+        }
         if (isset($query['antes_de'])) {
             $id = $this->id($query['antes_de'], 'antes_de');
             if ($scope === 'bodega' && isset($query['prioridad_anterior'])) {
@@ -1172,7 +1316,7 @@ final class DevolucionesService
         $this->ver($actor, $dev, $scope);
         return match ($tipo) {
             'detalle' => $this->detalle($actor, $dev, $scope),
-            'historial' => $this->filas('SELECT * FROM devolucion_historial WHERE devolucion_id=? ORDER BY id', [$id]),
+            'historial' => $this->historialVisible($actor, $id, $scope),
             'recepciones' => $this->detalleConItems($id, 'recepcion'),
             'movimientos' => $this->detalleConItems($id, 'movimiento'),
             'resoluciones' => $this->detalleConItems($id, 'resolucion'),
@@ -1182,35 +1326,66 @@ final class DevolucionesService
         };
     }
 
+    private function veDictamenes(array $actor, ?string $scope): bool
+    {
+        if ($scope === 'ventas') return false;
+        foreach (['facturacion','administracion','admin','gerencia','bodega','laboratorio'] as $area) {
+            if ($this->area($actor, $area)) return true;
+        }
+        return false;
+    }
+
+    private function historialVisible(array $actor, int $id, ?string $scope): array
+    {
+        $filas = $this->filas('SELECT * FROM devolucion_historial WHERE devolucion_id=? ORDER BY id', [$id]);
+        if ($this->veDictamenes($actor, $scope)) return $filas;
+        foreach ($filas as &$fila) {
+            if ($fila['accion'] === 'CALIDAD_EVALUADA') {
+                $fila['comentario'] = $fila['detalle_json'] = null;
+            }
+        }
+        unset($fila);
+        return $filas;
+    }
+
     private function detalle(array $actor, array $dev, ?string $scope): array
     {
         $id = (int)$dev['id'];
         $camposGestiones = $this->camposGestiones($this->gestionesSql());
+        $historico = $this->calidadHistoricaSql();
         $nombres = $this->fila("SELECT c.nombre AS creado_por_nombre, e.nombre AS ejecutivo_nombre,
-            $camposGestiones,
+            $camposGestiones, $historico AS g_historico_calidad,
             u.nombre AS responsable_nombre, a.nombre AS autorizado_por_nombre, r.nombre AS rechazado_por_nombre, f.nombre AS cerrado_por_nombre
             FROM devolucion d LEFT JOIN usuario c ON c.id=d.creado_por_usuario_id LEFT JOIN usuario e ON e.id=d.ejecutivo_usuario_id
             LEFT JOIN usuario u ON u.id=d.responsable_usuario_id LEFT JOIN usuario a ON a.id=d.autorizado_por_usuario_id
             LEFT JOIN usuario r ON r.id=d.rechazado_por_usuario_id LEFT JOIN usuario f ON f.id=d.cerrado_por_usuario_id WHERE d.id=?", [$id]);
-        $desdePnc = self::DESDE_PNC;
-        $pnc = array_column($this->filas("SELECT mi.devolucion_item_id, SUM(mi.cantidad) AS cantidad
-            $desdePnc AND m.devolucion_id=? GROUP BY mi.devolucion_item_id", [$id]), 'cantidad', 'devolucion_item_id');
-        $cantidadPnc = $this->decimal(array_sum(array_map(fn($cantidad): int => $this->unidades($cantidad, true), $pnc)));
-        $movidos = $this->cantidadesPorItem($id, 'movimiento');
+        $cantidadesCalidad = array_column($this->cantidadesCalidad($id), null, 'id');
+        $pnc = self::DESDE_PNC;
+        $porPnc = array_column($this->filas("SELECT mi.devolucion_item_id, SUM(mi.cantidad) AS cantidad
+            $pnc AND m.devolucion_id=? GROUP BY mi.devolucion_item_id", [$id]), 'cantidad', 'devolucion_item_id');
         $resueltos = $this->cantidadesPorItem($id, 'resolucion');
         $resoluciones = $this->detalleConItems($id, 'resolucion');
         $documentoCompleto = in_array('DOCUMENTO_COMPLETO', array_column(array_filter($resoluciones,
             static fn(array $r): bool => $r['estado'] === 'ACTIVA'), 'alcance'), true);
         $items = $this->items($id);
+        $documentalTotal = $controladaTotal = $efectivaTotal = 0;
         foreach ($items as &$item) {
             $itemId = $item['id'];
             $recibido = $this->unidades($item['cantidad_recibida'], true);
             $solicitado = $this->unidades($item['cantidad_solicitada']);
-            $movido = $this->unidades($movidos[$itemId] ?? 0, true);
+            $saldos = $cantidadesCalidad[$itemId] ?? [];
+            $movido = $this->unidades($saldos['movida'] ?? 0, true);
             $resuelto = $documentoCompleto ? $solicitado : $this->unidades($resueltos[$itemId] ?? 0, true);
-            $item += ['cantidad_pnc' => $pnc[$itemId] ?? '0.0000', 'cantidad_movida' => $this->decimal($movido), 'cantidad_resuelta' => $this->decimal($resuelto),
+            $documental = $this->unidades($saldos['documental'] ?? 0, true);
+            $controlada = $this->unidades($saldos['controlada'] ?? 0, true);
+            $efectiva = $this->unidades($saldos['efectiva'] ?? 0, true);
+            $documentalTotal += $documental;
+            $controladaTotal += $controlada;
+            $efectivaTotal += $efectiva;
+            $item['calidad'] = $this->saldoCalidad($documental, $controlada, $efectiva);
+            $item += ['cantidad_pnc' => $porPnc[$itemId] ?? '0.0000', 'cantidad_movida' => $this->decimal($movido), 'cantidad_resuelta' => $this->decimal($resuelto),
                 'pendiente_recepcion' => $this->decimal(max(0, $solicitado - $recibido)),
-                'disponible_movimiento' => $this->decimal(max(0, $recibido - $movido)),
+                'disponible_movimiento' => $this->decimal(max(0, $this->unidades($saldos['fisica'] ?? 0, true) - $movido)),
                 'disponible_resolucion' => $this->decimal(max(0, $recibido - $resuelto))];
         }
         unset($item);
@@ -1221,6 +1396,19 @@ final class DevolucionesService
         $esBodega = ($esFacturacion || $scope === 'bodega') && $this->area($actor, 'bodega');
         $gestiona = $esFacturacion && $this->gestiona($actor);
         $estado = $dev['estado_comercial'];
+        $calidad = $this->saldoCalidad($documentalTotal, $controladaTotal, $efectivaTotal);
+        $pendiente = $documentalTotal > $controladaTotal;
+        $nombres['g_calidad'] = $pendiente && in_array($estado, self::FISICOS_HABILITADOS, true);
+        $calidad['historico'] = (bool)$nombres['g_historico_calidad'];
+        $calidad['puede_ver_dictamenes'] = $this->veDictamenes($actor, $scope);
+        $calidad['evaluaciones'] = $calidad['puede_ver_dictamenes'] ? $this->filas('SELECT e.*, u.nombre AS usuario_nombre
+            FROM devolucion_item i JOIN devolucion_calidad_evaluacion e ON e.devolucion_item_id=i.id
+            JOIN usuario u ON u.id=e.registrado_por_usuario_id WHERE i.devolucion_id=? ORDER BY e.id', [$id]) : [];
+        $esLaboratorio = ($scope === null || $scope === 'laboratorio') && $this->area($actor, 'laboratorio');
+        $calidad['partidas'] = $esLaboratorio ? array_map(fn(array $p): array => [
+            'id'=>$p['id'], 'devolucion_item_id'=>$p['devolucion_item_id'], 'recepcion'=>$p['recepcion'], 'lote'=>$p['lote'],
+        ] + $this->saldoCalidad($this->unidades($p['cantidad']), $this->unidades($p['controlada'], true),
+            $this->unidades($p['efectiva'], true)), $this->partidasCalidad($id)) : [];
         $abierto = !in_array($estado, ['CERRADA','RECHAZADA','ANULADA'], true);
         foreach ($respaldos as &$respaldo) {
             $vendedor = ($esFacturacion || $scope === 'ventas') && $this->vendedor($actor, $respaldo['codigo_vendedor'],
@@ -1235,7 +1423,8 @@ final class DevolucionesService
         }
         unset($respaldo);
         $impedimentoCierre = null;
-        if ($estado === 'RESUELTA' && $dev['estado_fisico'] === 'DERIVADO') {
+        $puedeValidarCierre = $estado === 'RESUELTA' && $dev['estado_fisico'] === 'DERIVADO';
+        if ($puedeValidarCierre || ($estado === 'RESUELTA' && $pendiente)) {
             try {
                 $this->validarCierre($dev);
             } catch (RuntimeException $error) {
@@ -1243,7 +1432,9 @@ final class DevolucionesService
                 $impedimentoCierre = $error->getMessage();
             }
         }
-        $proceso = $this->proceso($dev + $nombres, $respaldos, $resoluciones, $cantidadPnc, $impedimentoCierre);
+        $nombres['g_cierre'] = $puedeValidarCierre && !$pendiente && $impedimentoCierre === null;
+        $nombres['g_facturacion'] = in_array($estado, ['BORRADOR','EN_REVISION'], true) || $nombres['g_resolucion'] || $nombres['g_cierre'];
+        $proceso = $this->proceso($dev + $nombres, $respaldos, $resoluciones, $calidad, $impedimentoCierre);
         $codigosActuales = array_column($proceso['acciones_actuales'], 'codigo');
         $acciones = array_keys(array_filter([
             'editar_borrador' => $gestiona && $estado === 'BORRADOR',
@@ -1255,6 +1446,7 @@ final class DevolucionesService
             'asignar_ejecutivo' => $esFacturacion && $abierto && $this->puedeAsignar($actor),
             'registrar_recepcion' => $esBodega && in_array('RECEPCION', $codigosActuales, true),
             'registrar_movimiento' => $esBodega && in_array('MOVIMIENTO_FISICO', $codigosActuales, true),
+            'registrar_calidad' => $esLaboratorio && in_array('CONTROL_CALIDAD', $codigosActuales, true),
             'registrar_resolucion' => $gestiona && in_array('RESOLUCION_COMERCIAL', $codigosActuales, true),
             'cerrar' => $gestiona && in_array('CIERRE', $codigosActuales, true),
             'adjuntar_dev' => $abierto && $gestiona, 'adjuntar_recepcion' => $abierto && $esBodega,
@@ -1264,12 +1456,12 @@ final class DevolucionesService
                 'RESPALDO_VENTAS' => (bool)array_filter($respaldos, static fn(array $r): bool => in_array('responder', $r['acciones_permitidas'], true)),
                 'AUTORIZACION', 'RESOLUCION_COMERCIAL', 'CIERRE' => $gestiona,
                 'RECEPCION', 'MOVIMIENTO_FISICO' => $esBodega,
-                'CONTROL_CALIDAD' => ($scope === null || $scope === 'laboratorio') && $this->area($actor, 'laboratorio'),
+                'CONTROL_CALIDAD' => $esLaboratorio,
             };
         }
         unset($accion);
         return $dev + $this->areasPendientes($nombres) + ['items' => $items, 'respaldos' => $respaldos, 'resoluciones' => $resoluciones,
-            'acciones_permitidas' => $acciones, 'puede_anular_guia' => $gestiona && (bool)$nombres['g_anular_guia'], 'proceso' => $proceso];
+            'acciones_permitidas' => $acciones, 'puede_anular_guia' => $gestiona && (bool)$nombres['g_anular_guia'], 'proceso' => $proceso, 'calidad'=>$calidad];
     }
 
     private function detalleConItems(int $id, string $tipo): array

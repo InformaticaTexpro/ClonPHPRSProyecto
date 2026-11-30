@@ -53,13 +53,14 @@ return static function (string $method, string $path, array $query, array $body,
             '/revisar', '/autorizar', '/rechazar', '/anular' => $service->comercial($actor, $id, substr($subpath, 1), $body),
             '/recepciones' => $service->recibir($actor, $id, $body),
             '/movimientos' => $service->mover($actor, $id, $body),
+            '/calidad' => $service->evaluarCalidad($actor, $id, $body, $scope),
             '/resolucion' => $service->resolver($actor, $id, $body),
             '/cerrar' => $service->cerrar($actor, $id),
             '/adjuntos' => $service->adjuntar($actor, $id, $_POST, $_FILES['archivo'] ?? []),
             default => null,
         };
         if ($datos === null) return false;
-        $status = in_array($subpath, ['/respaldos','/recepciones','/movimientos','/adjuntos'], true) ? 201 : 200;
+        $status = in_array($subpath, ['/respaldos','/recepciones','/movimientos','/adjuntos','/calidad'], true) ? 201 : 200;
         json_response(['ok' => true, 'datos' => $datos], $status);
     } catch (PDOException) {
         throw new RuntimeException('No se pudo completar la operación de Devoluciones.', 500);

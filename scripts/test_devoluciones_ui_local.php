@@ -30,7 +30,8 @@ $esperado = [
     'columna Gestión pendiente' => str_contains($html, '>Gestión pendiente</th>') && !str_contains($fuentes, 'Responsable actual'),
     'sin NroInt visible' => !preg_match('/nro_?int/i', $fuentes),
     'relación como selector' => str_contains($js, '<select name="relacion_entrega">'),
-    'Calidad muestra cantidad PNC' => str_contains($js, 'cantidad(i.cantidad_pnc)') && str_contains($js, 'Cantidad PNC'),
+    'Calidad separa cantidades' => str_contains($js, 'i.calidad.cantidad_documental_para_calidad') && str_contains($js, 'Cantidad física medida'),
+    'marca de medición por fila' => str_contains($js, 'type="checkbox" data-medicion') && str_contains($js, 'requiere_control_calidad: medicion.checked'),
     'sin dependencia de la maqueta' => !str_contains($js, './demo/'),
     'sin fixture Softland' => !str_contains($fuentes, 'facturas-softland.local.js'),
     'sin datos ficticios de DEV' => !preg_match('/DEV-DEMO|facturaEjemplo|const ejemplos/i', $js),
@@ -41,7 +42,7 @@ $esperado = [
     'folio' => str_contains($html, 'name="folio"'),
     'bodega opcional' => str_contains($html, 'Bodega (opcional)'),
     'estados separados' => str_contains($js, 'Estado comercial') && str_contains($js, 'Estado físico'),
-    'progreso y acciones desde API' => str_contains($js, 'estadoProceso(detalle.proceso)')
+    'progreso y acciones desde API' => str_contains($js, 'estadoProceso(detalle.proceso, detalle.calidad)')
         && str_contains($js, 'acciones_actuales: actuales') && str_contains($js, 'siguiente_accion: siguiente'),
     'tabla de productos' => str_contains($html, 'id="productos"'),
     'catálogo de motivos' => str_contains($js, 'catalogos.motivos'),
@@ -54,7 +55,10 @@ $esperado = [
     'resoluciones' => str_contains($js, "resoluciones: 'Resoluciones'"),
     'NC por ítem' => str_contains($js, 'disponible_resolucion') && str_contains($js, 'devolucion_item_id: input.dataset.item'),
     'anulación completa' => str_contains($js, 'ANULAR_GUIA') && str_contains($js, 'DOCUMENTO_COMPLETO'),
-    'Calidad informativa' => str_contains($js, 'La evaluación estructurada de Control de Calidad') && !preg_match('/Bajo parámetros|Fuera de parámetros|Cuarentena/', $fuentes),
+    'evaluación auditada de Calidad' => str_contains($js, 'Registrar Control de Calidad') && str_contains($js, 'CALIDAD_EVALUADA')
+        && str_contains($js, 'Evaluaciones de Calidad'),
+    'filtro operativo de Calidad' => str_contains($html, 'name="estado_calidad"') && str_contains($js, "estado_calidad: 'PENDIENTES'"),
+    'resultados de Calidad desde API' => str_contains($js, 'contexto.resultados_calidad'),
     'adjuntos reales' => str_contains($js, 'new FormData()') && str_contains($js, 'Descargar'),
     'historial real' => str_contains($js, "'/historial'"),
     'sin etiqueta de maqueta' => !str_contains($fuentes, 'MAQUETA LOCAL'),
@@ -87,19 +91,20 @@ const recibir = {codigo:'RECEPCION',area:'BODEGA',descripcion:'Bodega debe regis
 const mover = {codigo:'MOVIMIENTO_FISICO',area:'BODEGA',descripcion:'Bodega puede registrar el destino de las cantidades recibidas.'};
 const resolver = {codigo:'RESOLUCION_COMERCIAL',area:'FACTURACION',descripcion:'Facturación debe registrar la resolución comercial.'};
 const cerrar = {codigo:'CIERRE',area:'FACTURACION',descripcion:'Facturación realizará el cierre final de la devolución.'};
-const calidad = cantidad => ({codigo:'CONTROL_CALIDAD',area:'LABORATORIO',descripcion:'Control de Calidad debe evaluar las '+cantidad+' unidades enviadas a PNC.'});
-function procesoFixture(acciones, siguiente_accion, {cantidad_pnc=0, areaUsuario='FACTURACION', terminadas=[], impedimento_cierre=null}={}) {
+const calidad = cantidad => ({codigo:'CONTROL_CALIDAD',area:'LABORATORIO',descripcion:'Laboratorio debe medir las partidas pendientes ('+cantidad+' documentales).'});
+function procesoFixture(acciones, siguiente_accion, {documental=0, controlada=0, areaUsuario='FACTURACION', terminadas=[], impedimento_cierre=null}={}) {
   const acciones_actuales = [].concat(acciones).map(accion => ({...accion, corresponde_al_usuario:accion.area===areaUsuario}));
   const etapas = ['RESPALDO_VENTAS','AUTORIZACION','RECEPCION','MOVIMIENTO_FISICO','RESOLUCION_COMERCIAL','CONTROL_CALIDAD','CIERRE'].map(codigo => ({
-    codigo, estado: terminadas.includes(codigo) ? 'COMPLETADA' : acciones_actuales.some(accion=>accion.codigo===codigo) ? 'PENDIENTE'
-      : codigo==='RESPALDO_VENTAS' || (codigo==='CONTROL_CALIDAD' && cantidad_pnc===0) ? 'NO_REQUERIDA' : 'EN_ESPERA',
+    codigo, estado: codigo==='CONTROL_CALIDAD' && controlada>0 ? (controlada===documental?'COMPLETADA':'PARCIAL')
+      : terminadas.includes(codigo) ? 'COMPLETADA' : acciones_actuales.some(accion=>accion.codigo===codigo) ? 'PENDIENTE'
+      : codigo==='RESPALDO_VENTAS' || (codigo==='CONTROL_CALIDAD' && documental===0) ? 'NO_REQUERIDA' : 'EN_ESPERA',
   }));
-  return {etapas, acciones_actuales, siguiente_accion, cantidad_pnc, impedimento_cierre};
+  return {etapas, acciones_actuales, siguiente_accion, impedimento_cierre};
 }
 const previas = ['AUTORIZACION','RECEPCION','MOVIMIENTO_FISICO','RESOLUCION_COMERCIAL'];
-const procesoPnc = cantidad => procesoFixture(calidad(cantidad), cerrar, {
-  cantidad_pnc:cantidad, terminadas:previas,
-  impedimento_cierre:'El cierre está en espera del Control de Calidad de las unidades PNC.',
+const procesoMedicion = cantidad => procesoFixture(calidad(cantidad), mover, {
+  documental:cantidad, terminadas:['AUTORIZACION','RECEPCION','RESOLUCION_COMERCIAL'],
+  impedimento_cierre:'El cierre está en espera de las partidas pendientes de Control de Calidad.',
 });
 const solicitud = {id: 9, numero:'DEV-TEST-1', fecha:'2026-11-26', tipo_documento_origen:'FACTURA', folio_origen:'100',
   cliente_nombre:'Empresa <script>', vendedor_nombre:'Vendedora prueba', responsable_nombre:'Usuario prueba', estado_comercial:'BORRADOR',
@@ -112,65 +117,88 @@ const origen = {tipo_documento_origen:'FACTURA', folio_origen:'100', bodega_orig
 ]};
 const item = {id:13, ...linea, cantidad_solicitada:'10.0000', cantidad_recibida:'0.0000', pendiente_recepcion:'10.0000',
   cantidad_movida:'0.0000', disponible_movimiento:'0.0000', cantidad_resuelta:'0.0000', disponible_resolucion:'0.0000',
-  motivo_id:1, origen_responsabilidad_id:1, requiere_calidad:0, cantidad_pnc:'0.0000', estado:'PENDIENTE'};
+  motivo_id:1, origen_responsabilidad_id:1, documentalCalidad:0, estado:'PENDIENTE'};
 const cat = {motivos:[{id:1,nombre:'Motivo de prueba'}], responsabilidades:[{id:1,nombre:'No determinado',codigo:'NO_DETERMINADO'}],
   destinos:[{id:1,codigo:'BOD102',nombre:'Bodega 102'},{id:2,codigo:'PNC',nombre:'Producto No Conforme'}],
   resoluciones:[{id:1,codigo:'NOTA_CREDITO',nombre:'Nota de crédito',aplica_factura:1,requiere_documento:1},
     {id:2,codigo:'REENVIO',nombre:'Reenvío',aplica_factura:1,aplica_guia:1,requiere_documento:1},
     {id:3,codigo:'ANULAR_GUIA',nombre:'Anulación de guía',aplica_guia:1,requiere_documento:0}]};
 let respuestaAcceso = 200, cabecera = null, movimientos = [], recepciones = [], resoluciones = [], ultima = null, lecturasDetalle = 0;
+const evaluaciones = [];
+const saldoFixture = (documental, controlada=0, efectiva=0) => ({
+  estado:documental===0?'NO_REQUERIDO':controlada===0?'PENDIENTE':controlada===documental?'COMPLETADO':'PARCIAL',
+  cantidad_documental_para_calidad:documental, cantidad_documental_controlada:controlada,
+  cantidad_documental_pendiente:documental-controlada, cantidad_efectiva:efectiva,
+});
+let filtroSolicitado;
 window.fetch = async (url, options) => {
   const solicitudUrl = new URL(url, 'http://localhost');
   const ruta = solicitudUrl.pathname.replace('/api/devoluciones','');
   const scopeSolicitado = solicitudUrl.searchParams.get('scope');
   if (scopeSolicitado !== document.body.dataset.devolucionesContexto) throw new Error('Scope incorrecto');
-  const procesoArea = scopeSolicitado === 'laboratorio'
-    ? procesoFixture([resolver,calidad(20)], cerrar, {cantidad_pnc:20,areaUsuario:'LABORATORIO',terminadas:previas.slice(0,3)})
+  const esLab = scopeSolicitado === 'laboratorio';
+  const controlada = evaluaciones.reduce((acumulado, e) => acumulado + Number(e.cantidad_documental_controlada), 0);
+  const efectiva = evaluaciones.reduce((acumulado, e) => acumulado + Number(e.cantidad_efectiva), 0);
+  const saldoLab = saldoFixture(20, controlada, efectiva);
+  const pendienteLab = saldoLab.cantidad_documental_pendiente;
+  const procesoArea = esLab
+    ? procesoFixture(pendienteLab>0?[resolver,calidad(pendienteLab)]:[mover,resolver], pendienteLab>0?mover:cerrar,
+      {documental:20,controlada,areaUsuario:'LABORATORIO',terminadas:['AUTORIZACION','RECEPCION']})
     : procesoFixture([mover,resolver], cerrar, {areaUsuario:scopeSolicitado.toUpperCase(),terminadas:['AUTORIZACION','RECEPCION']});
   const payload = options.body ? JSON.parse(options.body) : null;
   let datos, resumen;
   if (ruta === '/contexto') {
     if (respuestaAcceso !== 200) return new Response(JSON.stringify({ok:false}),{status:respuestaAcceso});
-    datos = {catalogos:cat, puede_crear:scopeSolicitado==='facturacion', ejecutivos:[]};
+    datos = {catalogos:cat, puede_crear:scopeSolicitado==='facturacion', ejecutivos:[],
+      resultados_calidad:{CONFORME:'Conforme',NO_CONFORME:'No conforme',OBSERVADO:'Observado'}};
   } else if (ruta === '/documentos') datos = origen;
   else if (!ruta && options.method === 'GET') {
+    filtroSolicitado = solicitudUrl.searchParams.get('estado_calidad');
     datos = cabecera ? [{...cabecera,acciones_actuales:cabecera.proceso.acciones_actuales}]
       : scopeSolicitado === 'facturacion' ? [] : [{...solicitud,acciones_actuales:procesoArea.acciones_actuales}];
+    if (esLab && filtroSolicitado==='PENDIENTES' && !pendienteLab) datos = [];
     resumen = {total:datos.length,facturacion:datos.length,respaldo:0,recepcion:0,movimiento:0,resolucion:0,
-      respondidos:0,recepcion_parcial:0,calidad:1,productos_pnc:1};
+      respondidos:0,recepcion_parcial:0,calidad:Number(pendienteLab>0),productos_calidad_pendientes:Number(pendienteLab>0)};
   } else if (!ruta && options.method === 'POST') {
     ultima = payload;
     cabecera = solicitud;
     datos = solicitud;
   } else if (ruta === '/9') {
     lecturasDetalle++;
-    datos = scopeSolicitado === 'facturacion' ? {...cabecera, items:[item], respaldos:[], resoluciones}
-      : {...solicitud, estado_comercial:'AUTORIZADA', estado_fisico:scopeSolicitado==='laboratorio'?'DERIVADO':'RECIBIDO',
-        acciones_permitidas:scopeSolicitado==='bodega'?['registrar_movimiento']:[],
-        proceso:procesoArea, items:[{...item,cantidad_solicitada:30,cantidad_pnc:procesoArea.cantidad_pnc}], respaldos:[], resoluciones};
+    const saldo = esLab ? saldoLab : saldoFixture(item.documentalCalidad, controlada, efectiva);
+    const productos = [{...item, cantidad_solicitada:esLab?30:item.cantidad_solicitada,calidad:saldo}];
+    if (esLab) productos.push({...item,id:14,codigo_producto:'C',calidad:saldoFixture(0)});
+    const partidas = esLab ? [{id:101,devolucion_item_id:13,recepcion:2,lote:'L-A',...saldo}] : [];
+    const comun = {items:productos, respaldos:[], resoluciones, calidad:{...saldo,partidas,evaluaciones,puede_ver_dictamenes:scopeSolicitado!=='ventas'}};
+    datos = scopeSolicitado === 'facturacion' ? {...cabecera,...comun}
+      : {...solicitud,...comun, estado_comercial:'AUTORIZADA', estado_fisico:'RECIBIDO',
+        acciones_permitidas:esLab && pendienteLab>0?['registrar_calidad']:scopeSolicitado==='bodega'?['registrar_movimiento']:[],
+        proceso:procesoArea};
+  } else if (ruta === '/9/calidad' && options.method === 'POST' && esLab) {
+    ultima = payload;
+    datos = {...payload,id:evaluaciones.length+1,devolucion_item_id:13,usuario_nombre:'Usuario Laboratorio'};
+    evaluaciones.push(datos);
   } else if (ruta === '/9/recepciones' && options.method === 'POST') {
     ultima = payload;
     const ahora = Number(item.cantidad_recibida) + payload.items[0].cantidad;
+    const solicitada = Number(item.cantidad_solicitada);
+    if (payload.items[0].requiere_control_calidad) item.documentalCalidad += payload.items[0].cantidad;
     item.cantidad_recibida = String(ahora);
-    item.pendiente_recepcion = String(10-ahora);
-    item.disponible_movimiento = item.cantidad_recibida;
+    item.pendiente_recepcion = String(solicitada-ahora);
+    item.disponible_movimiento = String(ahora-item.documentalCalidad);
     item.disponible_resolucion = item.cantidad_recibida;
-    cabecera.estado_fisico = ahora === 10 ? 'RECIBIDO' : 'RECEPCION_PARCIAL';
-    if (ahora === 10) cabecera.proceso=procesoFixture([mover,resolver], cerrar, {terminadas:['AUTORIZACION','RECEPCION']});
-    recepciones.push({secuencia:recepciones.length+1,items:payload.items,estado:ahora===10?'COMPLETA':'PARCIAL'});
+    cabecera.estado_fisico = ahora === solicitada ? 'RECIBIDO' : 'RECEPCION_PARCIAL';
+    if (ahora === solicitada) cabecera.proceso=procesoFixture(item.documentalCalidad?[resolver,calidad(item.documentalCalidad)]:[mover,resolver],
+      item.documentalCalidad?mover:cerrar, {documental:item.documentalCalidad,terminadas:['AUTORIZACION','RECEPCION']});
+    recepciones.push({secuencia:recepciones.length+1,items:payload.items,estado:ahora===solicitada?'COMPLETA':'PARCIAL'});
     datos = cabecera;
   } else if (ruta === '/9/movimientos' && options.method === 'POST') {
     ultima = payload;
     item.cantidad_movida = String(Number(item.cantidad_movida) + payload.items[0].cantidad);
     item.disponible_movimiento = String(Number(item.cantidad_recibida) - Number(item.cantidad_movida));
-    if (String(payload.destino_fisico_id)==='2') {
-      item.requiere_calidad=1;
-      item.cantidad_pnc=String(payload.items[0].cantidad);
-    }
     if (Number(item.disponible_movimiento)===0) {
       cabecera.estado_fisico='DERIVADO';
-      cabecera.proceso=procesoFixture([resolver,calidad(Number(item.cantidad_pnc))], cerrar,
-        {cantidad_pnc:Number(item.cantidad_pnc),terminadas:previas.slice(0,3)});
+      cabecera.proceso=procesoFixture(resolver, cerrar, {terminadas:previas.slice(0,3)});
     }
     movimientos.push({...payload, secuencia:movimientos.length+1, estado:'REGISTRADO',documento_tipo:'GUIA_ENTRADA'});
     datos = cabecera;
@@ -181,13 +209,16 @@ window.fetch = async (url, options) => {
     item.disponible_resolucion = String(Number(item.cantidad_recibida) - Number(item.cantidad_resuelta));
     if (Number(item.disponible_resolucion)===0) {
       cabecera.estado_comercial='RESUELTA';
-      cabecera.acciones_permitidas=[];
-      cabecera.proceso=procesoPnc(Number(item.cantidad_pnc));
+      cabecera.acciones_permitidas=['cerrar'];
+      cabecera.proceso=procesoFixture(cerrar, null, {terminadas:previas});
     }
     datos = cabecera;
   } else if (ruta === '/9/recepciones') datos = recepciones;
   else if (ruta === '/9/movimientos') datos = movimientos;
-  else if (['/9/adjuntos','/9/historial'].includes(ruta)) datos = [];
+  else if (ruta === '/9/historial') datos = evaluaciones.map(e => ({
+    accion:'CALIDAD_EVALUADA',usuario_nombre:e.usuario_nombre,comentario:e.dictamen,creado_en:e.fecha_evaluacion,detalle_json:JSON.stringify(e),
+  }));
+  else if (ruta === '/9/adjuntos') datos = [];
   else throw new Error('Ruta inesperada: '+ruta);
   return new Response(JSON.stringify({ok:true,datos,resumen}),{status:200,headers:{'Content-Type':'application/json'}});
 };
@@ -224,11 +255,43 @@ $asserts = <<<'JS'
         'dos gestiones y dos etapas activas');
       verificar(!q('[data-accion=registrar_resolucion]'),'los botones de Facturación respetan el área');
       if (contextoActual === 'laboratorio') {
-        verificar(q('#panel-detalle tbody tr').cells[1].textContent==='20','Calidad muestra 20 PNC de 30 solicitadas');
-        verificar(el('panel-detalle').textContent.includes('Derivado a PNC') && !el('panel-detalle').textContent.includes('Bodega 102'),'estado y destino propios de PNC');
-        verificar(q('.dev-accion-propia strong').textContent==='Laboratorio' && q('.dev-accion-propia').textContent.includes('20 unidades'),
+        verificar(q('#panel-detalle tbody tr').cells[1].textContent==='20 UN','Calidad muestra la partida documental de 20 de 30 solicitadas');
+        verificar(el('panel-detalle').textContent.includes('Por determinar') && !el('panel-detalle').textContent.includes('Cantidad PNC'),'saldo documental previo a la medición');
+        verificar(q('.dev-accion-propia strong').textContent==='Laboratorio' && q('.dev-accion-propia').textContent.includes('20 documentales'),
           'Calidad es la acción actual de Laboratorio');
-        verificar(!q('.dev-proceso-ahora').textContent.includes('No requiere') && el('acciones-detalle').hidden,'Calidad informativa sin botones operativos');
+        verificar(!q('.dev-proceso-ahora').textContent.includes('No requiere') && q('[data-accion=registrar_calidad]'),'Laboratorio tiene botón operativo');
+        verificar(filtroSolicitado==='PENDIENTES' && el('indicadores').textContent.includes('Productos pendientes de Calidad'),'filtro inicial y KPI de Laboratorio');
+        for (const [pendiente, cantidad, efectiva, resultado] of [['20','5','3.5','OBSERVADO'],['15','15','9.9','CONFORME']]) {
+          abrir('registrar_calidad');
+          verificar(q('[name=recepcion_item_id]').options.length===1 && q('[name=recepcion_item_id]').value==='101'
+            && q('[name=recepcion_item_id]').textContent.includes('Recepción 2'),'modal identifica producto y partida marcada');
+          verificar(el('calidad-pendiente').readOnly && el('calidad-pendiente').value===pendiente+' UN'
+            && q('[name=cantidad_documental_controlada]').max===pendiente && q('[name=cantidad_documental_controlada]').value===pendiente,
+            'modal precarga el saldo documental de la partida');
+          verificar(q('[name=cantidad_efectiva]').value==='' && q('[name=cantidad_efectiva]').min==='0'
+            && q('[name=cantidad_efectiva]').required,'la cantidad efectiva se ingresa por separado y admite cero');
+          verificar(q('[name=dictamen]').required && q('[name=fecha_evaluacion]').required && q('[name=fecha_evaluacion]').value,
+            'fecha y dictamen obligatorios');
+          q('[name=cantidad_documental_controlada]').value=cantidad;q('[name=cantidad_efectiva]').value=efectiva;
+          q('[name=resultado]').value=resultado;q('[name=dictamen]').value='Dictamen <b>'+cantidad;
+          enviar();
+          await esperar(()=>!el('detalle-contenido').hidden && el('panel-detalle').textContent.includes('Dictamen <b>'+cantidad),'dictamen '+cantidad);
+          verificar(ultima.cantidad_documental_controlada===cantidad && ultima.cantidad_efectiva===efectiva
+            && ultima.recepcion_item_id==='101' && !('usuario_id' in ultima),'registro separa ambas cantidades y envía la partida');
+          verificar(!el('panel-detalle').querySelector('b'),'dictamen se presenta como texto');
+          if (cantidad==='5') verificar(el('flujos').textContent.includes('5 de 20 controladas')
+            && q('#panel-detalle tbody tr').cells[3].textContent==='15 UN','primera evaluación parcial actualiza proceso y saldo');
+        }
+        verificar(el('flujos').textContent.includes('20 de 20 controladas') && !q('[data-accion=registrar_calidad]')
+          && el('panel-detalle').textContent.includes('Observado') && el('panel-detalle').textContent.includes('Conforme'),'Calidad completa conserva dictámenes y oculta el botón');
+        verificar(q('#panel-detalle tbody tr').cells[4].textContent==='13,4 UN','efectivo acumulado difiere de lo documental');
+        el('tab-historial').click();
+        verificar(el('panel-detalle').textContent.includes('Evaluación de Calidad registrada'),'auditoría de Calidad aparece en Historial');
+        q('#detalle [data-bandeja]').click();
+        await esperar(()=>!q('[data-dev]'),'sale de la bandeja pendiente');
+        q('[name=estado_calidad]').value='TODOS';el('filtros').requestSubmit();
+        await esperar(()=>q('[data-dev]'),'historial de Laboratorio');
+        verificar(filtroSolicitado==='TODOS','el filtro permite volver a expedientes completados');
       }
       if (contextoActual === 'bodega') verificar(q('.dev-accion-propia strong').textContent==='Bodega' && q('[data-accion=registrar_movimiento]'),
         'Bodega ve su movimiento y su tarjeta se destaca');
@@ -253,13 +316,16 @@ $asserts = <<<'JS'
       cabecera.estado_comercial='AUTORIZADA';cabecera.acciones_permitidas=['registrar_recepcion','registrar_movimiento','registrar_resolucion'];
       cabecera.proceso=procesoFixture(recibir, mover, {terminadas:['AUTORIZACION']});
       q('#detalle [data-bandeja]').click();await esperar(()=>q('[data-dev]'),'retorno');await abrirFila();
-      const paso = async (accion, valor, pestaña) => {
+      const paso = async (accion, valor, pestaña, medir=false) => {
         const lecturas=lecturasDetalle;abrir(accion);q('#form-accion [data-item]').value=valor;
         const relacion = q('select[name=relacion_entrega]');
         verificar([...relacion.options].map(o=>o.value).join(',')===',CLIENTE,VENDEDOR_TEXPRO,TRANSPORTE,OTRO','selector de relación');
+        verificar(!q('[data-medicion]').checked,'medición se marca por partida y es opcional');
+        q('[data-medicion]').checked=medir;
         relacion.value='TRANSPORTE';enviar();
         await esperar(()=>lecturasDetalle>lecturas && !el('detalle-contenido').hidden,'recarga '+pestaña);
         verificar(ultima.relacion_entrega==='TRANSPORTE','código de relación enviado');
+        verificar(ultima.items[0].requiere_control_calidad===medir,'marca de medición viaja con el producto recibido');
         verificar(el('tab-'+pestaña).getAttribute('aria-selected')==='true','pestaña '+pestaña);
       };
       await paso('registrar_recepcion','4','recepciones');
@@ -282,8 +348,9 @@ $asserts = <<<'JS'
         await esperar(()=>!el('modal-accion').open && !el('detalle-contenido').hidden && el('panel-detalle').textContent.includes(guia),'movimiento '+guia);
       }
       verificar(el('panel-detalle').textContent.includes('1001')&&el('panel-detalle').textContent.includes('1002'),'guías separadas');
-      el('tab-calidad').click();verificar(el('panel-detalle').textContent.includes('Producto B')&&!el('panel-detalle').querySelector('input'),'Calidad informativa');
-      verificar(q('#panel-detalle tbody tr').cells[1].textContent==='4','Calidad excluye seis unidades movidas a Bodega 102');
+      el('tab-calidad').click();
+      verificar(el('panel-detalle').textContent.includes('Control de Calidad no requerido') && !q('[data-accion=registrar_calidad]'),
+        'un movimiento PNC de cantidad conocida no activa Calidad');
       abrir('registrar_resolucion');
       verificar(!q('[name=resolucion_tipo_id] option[value="3"]'),'Factura no ofrece ANULAR_GUIA');
       el('cancelar-accion').click();
@@ -312,22 +379,49 @@ $asserts = <<<'JS'
       }
       verificar(el('panel-detalle').textContent.includes('Reenvío')&&el('panel-detalle').textContent.includes('Nota de crédito'),'resoluciones independientes');
       verificar(el('flujos').textContent.includes('Resuelta'),'estado vuelve de API');
+      verificar(q('.dev-proceso [data-activa]').textContent.includes('Cierre final') && !el('proceso-despues'),'expediente listo muestra cierre como acción actual');
+      abrir('cerrar');
+      verificar(el('campos-modal').textContent.includes('Control de Calidad') && el('campos-modal').textContent.includes('No requerido'),
+        'modal de cierre informa Calidad no requerida');
+      el('cancelar-accion').click();
+      Object.assign(item,{cantidad_solicitada:'4',cantidad_recibida:'0',pendiente_recepcion:'4',cantidad_movida:'0',disponible_movimiento:'0'});
+      Object.assign(cabecera,{estado_comercial:'AUTORIZADA',estado_fisico:'NO_RECIBIDO',acciones_permitidas:['registrar_recepcion'],
+        proceso:procesoFixture(recibir,mover,{terminadas:['AUTORIZACION']})});
+      q('#detalle [data-bandeja]').click();await esperar(()=>q('[data-dev]'),'fixture de partida marcada');await abrirFila();
+      await paso('registrar_recepcion','4','recepciones',true);
+      verificar(el('panel-detalle').textContent.includes('Requiere medición') && el('panel-detalle').textContent.includes('Sí'),'recepción conserva la marca');
+      Object.assign(cabecera,{estado_comercial:'RESUELTA',acciones_permitidas:[],proceso:procesoMedicion(4)});
+      q('#detalle [data-bandeja]').click();await esperar(()=>el('devoluciones').rows[0]?.cells[7]?.textContent==='Laboratorio','retorno con medición pendiente');await abrirFila();
       verificar(q('.dev-proceso-ahora strong').textContent==='Laboratorio' && q('.dev-proceso-ahora').textContent.includes('No requiere una acción de su área'),
         'Facturación reconoce que la acción actual pertenece a Laboratorio');
-      verificar(q('.dev-proceso [data-activa]').textContent.includes('Pendiente · 4 unidades PNC')
-        && q('.dev-proceso-etapas li:last-child').textContent.includes('En espera'),'PNC en curso y cierre en espera');
-      verificar(q('.dev-proceso-despues').textContent.includes('Facturación realizará el cierre final') && !q('[data-accion=cerrar]'),
-        'cierre futuro sin botón mientras espera Calidad');
+      verificar(q('.dev-proceso [data-activa]').textContent.includes('Pendiente · 0 de 4 controladas')
+        && q('.dev-proceso-etapas li:last-child').textContent.includes('En espera'),'medición en curso y cierre en espera');
+      verificar(q('.dev-proceso-despues').textContent.includes('Bodega') && !q('[data-accion=cerrar]') && !q('[data-accion=registrar_movimiento]'),
+        'el movimiento físico es posterior a la medición y el cierre sigue bloqueado');
       q('#detalle [data-bandeja]').click();
       await esperar(()=>el('devoluciones').rows[0]?.cells[7]?.textContent==='Laboratorio','bandeja tras resolución');
       verificar(el('devoluciones').rows[0].cells[7].textContent==='Laboratorio','bandeja tras resolver muestra solo Laboratorio');
-      cabecera.proceso=procesoFixture(cerrar, null, {terminadas:previas});
+      evaluaciones.push({id:1,recepcion_item_id:55,devolucion_item_id:13,cantidad_documental_controlada:4,cantidad_efectiva:3.4,
+        fecha_evaluacion:'2026-11-30',usuario_nombre:'Usuario Laboratorio',resultado:'NO_CONFORME',dictamen:'Medición de prueba'});
+      item.disponible_movimiento='3.4000';
+      cabecera.proceso=procesoFixture(mover, cerrar, {documental:4,controlada:4,terminadas:['AUTORIZACION','RECEPCION','RESOLUCION_COMERCIAL']});
+      cabecera.acciones_permitidas=['registrar_movimiento'];
+      await abrirFila();
+      abrir('registrar_movimiento');
+      verificar(q('#form-accion [data-item]').max==='3.4000' && el('campos-modal').textContent.includes('Determinado por Calidad'),
+        'modal de movimiento usa el límite físico de 3,4');
+      el('cancelar-accion').click();
+      q('#detalle [data-bandeja]').click();await esperar(()=>q('[data-dev]'),'fixture con movimiento completo');
+      cabecera.proceso=procesoFixture(cerrar, null, {documental:4,controlada:4,terminadas:previas});
       cabecera.acciones_permitidas=['cerrar'];
-      item.cantidad_pnc=0;
+      cabecera.estado_fisico='DERIVADO';
       await abrirFila();
       verificar(q('.dev-proceso [data-activa]').textContent.includes('Cierre final')
-        && q('[data-accion=cerrar]') && q('.dev-proceso-etapas li:nth-child(6)').textContent.includes('No requerido')
-        && !el('proceso-despues'),'expediente listo sin PNC muestra Cerrar y no tiene próximo paso');
+        && q('[data-accion=cerrar]') && q('.dev-proceso-etapas li:nth-child(6)').textContent.includes('4 de 4 controladas')
+        && !el('proceso-despues'),'expediente listo con Calidad y movimiento completos');
+      abrir('cerrar');
+      verificar(el('campos-modal').textContent.includes('Completado · 4 de 4 controladas'),'modal de cierre explica la calidad completa');
+      el('cancelar-accion').click();
       const w=innerWidth;
       verificar(w>1200 || document.documentElement.scrollWidth===document.documentElement.clientWidth,'sin overflow global en móvil');
       for (const status of [403,401]) {

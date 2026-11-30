@@ -107,6 +107,7 @@
 .dev-products td:nth-child(2) { min-width: 170px; }
 .dev-products :is(td:nth-child(7), td:nth-child(8), td:nth-child(9)) { min-width: 135px; }
 .dev-products input[type="number"], .dev-quantity-table input { min-width: 84px; }
+.dev-quantity-table input[type="checkbox"] { min-width: 0; width: 18px; height: 18px; }
 .dev-detail-table { min-width: 825px; }
 .dev-link { display: inline-block; margin-block-start: var(--space-2); color: #006d53; font-weight: 700; }
 #estado-detalle button, #reintentar-acceso { margin-block-start: var(--space-2); }

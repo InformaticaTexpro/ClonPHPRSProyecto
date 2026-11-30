@@ -41,10 +41,12 @@ const estadosProceso = {
   PARCIAL: ['Parcial','naranja'], NO_REQUERIDA: ['No requerido','gris'],
   RECHAZADA: ['Rechazada','rojo'], ANULADA: ['Anulada','rojo'],
 };
+const estadosCalidad = { NO_REQUERIDO:'NO_REQUERIDA', PENDIENTE:'PENDIENTE', PARCIAL:'PARCIAL', COMPLETADO:'COMPLETADA' };
 const acciones = {
   editar_borrador: 'Editar borrador', solicitar_respaldo: 'Solicitar respaldo', revisar: 'Enviar a revisión',
   autorizar: 'Autorizar', rechazar: 'Rechazar', asignar_ejecutivo: 'Asignar ejecutivo',
   registrar_recepcion: 'Registrar recepción', registrar_movimiento: 'Registrar movimiento',
+  registrar_calidad: 'Registrar Control de Calidad',
   registrar_resolucion: 'Registrar resolución', anular: 'Anular devolución', cerrar: 'Cerrar devolución',
   responder: 'Responder respaldo', validar: 'Validar respaldo', cancelar: 'Cancelar solicitud',
   rechazar_respaldo: 'Rechazar respaldo', adjuntar_respaldo: 'Adjuntar evidencia', adjuntar: 'Agregar adjunto',
@@ -58,6 +60,8 @@ const eventos = {
   RECEPCION_PARCIAL: 'Recepción parcial', RECEPCION_COMPLETA: 'Recepción completa',
   DERIVADO_102: 'Derivación a Bodega 102', DERIVADO_PNC: 'Derivación a PNC', MOVIMIENTO_BODEGA: 'Movimiento de Bodega',
   CALIDAD_REQUERIDA: 'Seguimiento de Calidad requerido', RESOLUCION_REGISTRADA: 'Resolución registrada',
+  MEDICION_REQUERIDA: 'Medición solicitada en recepción',
+  CALIDAD_EVALUADA: 'Evaluación de Calidad registrada', CALIDAD_COMPLETADA: 'Control de Calidad completado',
   NOTA_CREDITO_REGISTRADA: 'Nota de Crédito registrada', GUIA_ANULADA: 'Guía anulada',
   SIN_MODIFICACION_REGISTRADA: 'Resolución sin modificación registrada', REENVIO_REGISTRADO: 'Reenvío registrado',
   ADJUNTO_REGISTRADO: 'Adjunto registrado',
@@ -74,14 +78,14 @@ const indicadores = [
   ['resolucion', 'Pendientes resolución', 'naranja', 'M20 12a8 8 0 1 1-8-8 M9 11l3 3 8-8'],
   ['respondidos', 'Respaldos respondidos', 'verde', 'M5 12l4 4L19 6'],
   ['recepcion_parcial', 'Recepción parcial', 'naranja', 'M3 5h18v15H3z M8 12h8'],
-  ['calidad', 'Pendientes Calidad', 'naranja', 'M12 3l9 17H3z M12 9v5'],
-  ['productos_pnc', 'Productos en PNC', 'azul', 'M3 5h18v15H3z M8 9h8'],
+  ['calidad', 'DEV pendientes de Calidad', 'naranja', 'M12 3l9 17H3z M12 9v5'],
+  ['productos_calidad_pendientes', 'Productos pendientes de Calidad', 'azul', 'M3 5h18v15H3z M8 9h8'],
 ];
 const kpisPorArea = {
   facturacion: ['facturacion', 'respaldo', 'recepcion', 'movimiento', 'resolucion'],
   ventas: ['respaldo', 'respondidos'],
   bodega: ['recepcion', 'recepcion_parcial', 'movimiento'],
-  laboratorio: ['calidad', 'productos_pnc'],
+  laboratorio: ['calidad', 'productos_calidad_pendientes'],
 };
 const alcanceAdjunto = { DEV: 'General', ITEM: 'Ítem', RESPALDO: 'Respaldo', RECEPCION: 'Recepción' };
 const PAGE_SIZE = 25;
@@ -94,7 +98,8 @@ let editando = null;
 let pestaña = 'resumen';
 let cursors = [null];
 let nextCursor = null;
-let criterios = {};
+const criteriosIniciales = scope === 'laboratorio' ? { estado_calidad: 'PENDIENTES' } : {};
+let criterios = criteriosIniciales;
 let versionBandeja = 0;
 let versionVista = 0;
 let accion = null;
@@ -449,15 +454,17 @@ async function abrirDetalle(id, tab = tabInicial, mensaje = '', refrescar = fals
   }
 }
 
-function estadoProceso(proceso) {
+function estadoProceso(proceso, calidad) {
   const { etapas, acciones_actuales: actuales, siguiente_accion: siguiente } = proceso;
   const activas = new Set(actuales.map(accion => accion.codigo));
   const tieneGestionPropia = actuales.some(accion => accion.corresponde_al_usuario);
   const pasos = etapas.map(({codigo, estado}) => {
     const [texto, color] = estadosProceso[estado];
     const esActual = activas.has(codigo);
-    const unidades = codigo === 'CONTROL_CALIDAD' && estado === 'PENDIENTE'
-      ? ` · ${cantidad(proceso.cantidad_pnc)} ${Number(proceso.cantidad_pnc) === 1 ? 'unidad' : 'unidades'} PNC` : '';
+    let unidades = '';
+    if (codigo === 'CONTROL_CALIDAD' && ['PENDIENTE','PARCIAL','COMPLETADA'].includes(estado)) {
+      unidades = ` · ${cantidad(calidad.cantidad_documental_controlada)} de ${cantidad(calidad.cantidad_documental_para_calidad)} controladas`;
+    }
     return `<li${esActual ? ' data-activa' : ''}>
       <span>${etapasProceso[codigo]}</span>
       <span class="badge badge--${color}">${texto}${unidades}</span>
@@ -494,7 +501,7 @@ function renderDetalle() {
     <span><strong>Ejecutivo</strong> ${escapar(detalle.ejecutivo_nombre ?? 'Sin asignar')}</span>
     <span>Estado comercial ${badge(detalle.estado_comercial)}</span>
     <span>Estado físico ${badge(detalle.estado_fisico)}</span>
-    </div>${estadoProceso(detalle.proceso)}`;
+    </div>${estadoProceso(detalle.proceso, detalle.calidad)}`;
   porId('acciones-detalle').innerHTML = detalle.acciones_permitidas.filter(clave => acciones[clave]).map(clave => botonAccion(clave)).join('');
   porId('acciones-detalle').hidden = !porId('acciones-detalle').childElementCount;
   seleccionarPestaña(pestaña);
@@ -543,13 +550,16 @@ function destinosItem(item) {
 
 function productosPanel() {
   return tarjeta('Productos del DEV', tabla('Productos del DEV',
-    ['Producto','Solicitado','Recibido','Movido / derivado','Resuelto','Motivo','Responsabilidad','Destino','Calidad'],
+    ['Producto','Solicitado','Recibido documental','Efectiva medida','Movido físico','Resuelto comercial','Motivo','Responsabilidad','Destino','Calidad'],
     detalle.items.map(i => [
       escapar(etiquetaItem(i.id)), cantidad(i.cantidad_solicitada),
-      `${cantidad(i.cantidad_recibida)} / ${cantidad(i.cantidad_solicitada)}`, cantidad(i.cantidad_movida),
+      `${cantidad(i.cantidad_recibida)} / ${cantidad(i.cantidad_solicitada)}`,
+      Number(i.calidad.cantidad_documental_controlada) ? medida(i.calidad.cantidad_efectiva, i.unidad)
+        : Number(i.calidad.cantidad_documental_pendiente) ? 'Por determinar' : '—',
+      cantidad(i.cantidad_movida),
       `${cantidad(i.cantidad_resuelta)} / ${cantidad(i.cantidad_solicitada)}`,
       escapar(catalogo('motivos', i.motivo_id)?.nombre), escapar(catalogo('responsabilidades', i.origen_responsabilidad_id)?.nombre),
-      escapar(destinosItem(i)), Number(i.requiere_calidad) ? 'Requiere seguimiento' : '—',
+      escapar(destinosItem(i)), rotuloCalidad(i.calidad.estado),
     ]), 'No hay productos registrados.', 'dev-detail-table'));
 }
 
@@ -576,11 +586,15 @@ function respaldoPanel() {
   }).join('') || listaVacia('Este expediente aún no tiene solicitudes de respaldo.');
 }
 
-function tablaRegistro(registro, lote = false) {
+function tablaRegistro(registro, tipo) {
+  const recepcion = tipo === 'recepciones';
+  const lote = recepcion || tipo === 'movimientos';
   return registro.items.length ? tabla('Productos y cantidades',
-    lote ? ['Producto','Cantidad','Lote','Observaciones'] : ['Producto','Cantidad'],
+    ['Producto', recepcion ? 'Cantidad documental' : 'Cantidad', ...(lote ? ['Lote','Observaciones'] : []),
+      ...(recepcion ? ['Requiere medición'] : [])],
     registro.items.map(i => [escapar(etiquetaItem(i.devolucion_item_id)), cantidad(i.cantidad),
-      ...(lote ? [escapar(i.lote), escapar(i.observaciones)] : [])]), '') : '';
+      ...(lote ? [escapar(i.lote), escapar(i.observaciones)] : []),
+      ...(recepcion ? [Number(i.requiere_control_calidad) ? 'Sí' : '—'] : [])]), '') : '';
 }
 
 function registroPanel(tipo) {
@@ -602,17 +616,39 @@ function registroPanel(tipo) {
       ['Alcance', r.alcance && etiqueta(r.alcance)], ['Estado final de la guía', r.estado_guia_final],
       ['Observaciones', r.observacion ?? r.observaciones],
     ];
-    return tarjeta(titulo, `<div class="dev-body dev-stack">${badge(r.estado)}${datos(camposRegistro)}</div>${tablaRegistro(r, esRecepcion || esMovimiento)}`);
+    return tarjeta(titulo, `<div class="dev-body dev-stack">${badge(r.estado)}${datos(camposRegistro)}</div>${tablaRegistro(r, tipo)}`);
   }).join('') || listaVacia(`No hay ${pestañas[tipo].toLowerCase()} registradas.`);
 }
 
+function rotuloCalidad(estado) {
+  return estadosProceso[estadosCalidad[estado]][0];
+}
+
+function medida(valor, unidad) {
+  return unidad ? `${cantidad(valor)} ${escapar(unidad)}` : cantidad(valor);
+}
+
 function calidadPanel() {
-  const items = detalle.items.filter(i => Number(i.cantidad_pnc) > 0);
-  return tarjeta('Control de Calidad', `<p class="dev-body dev-muted">La evaluación estructurada de Control de Calidad se incorporará en una etapa posterior.</p>
-    ${tabla('Productos con seguimiento de Calidad', ['Producto','Cantidad PNC','Motivo','Destino','Seguimiento','Estado físico del producto'],
-      items.map(i => [escapar(etiquetaItem(i.id)), cantidad(i.cantidad_pnc), escapar(catalogo('motivos', i.motivo_id)?.nombre),
-        'Producto No Conforme (PNC)', 'Seguimiento de Calidad pendiente', '<span class="badge badge--naranja">Derivado a PNC</span>']),
-      'Ningún producto requiere seguimiento de Calidad.')}`);
+  const items = detalle.items.filter(i => Number(i.calidad.cantidad_documental_para_calidad) > 0);
+  const { evaluaciones, historico, puede_ver_dictamenes: puedeVerDictamenes } = detalle.calidad;
+  if (!items.length && !historico) return listaVacia('Control de Calidad no requerido.');
+  const saldos = tarjeta('Control de Calidad', `${historico ? '<p class="dev-body dev-muted">Este expediente conserva el historial del flujo anterior de PNC.</p>' : ''}
+    ${items.length ? tabla('Productos que requieren medición', ['Producto','Documental para Calidad','Controlado','Pendiente','Cantidad física medida','Estado de Calidad'],
+      items.map(i => [escapar(etiquetaItem(i.id)), medida(i.calidad.cantidad_documental_para_calidad, i.unidad),
+        medida(i.calidad.cantidad_documental_controlada, i.unidad), medida(i.calidad.cantidad_documental_pendiente, i.unidad),
+        Number(i.calidad.cantidad_documental_controlada) ? medida(i.calidad.cantidad_efectiva, i.unidad) : 'Por determinar',
+        rotuloCalidad(i.calidad.estado)]), '') : ''}`);
+  if (!puedeVerDictamenes) return saldos;
+  return saldos + tarjeta('Evaluaciones de Calidad', tabla('Evaluaciones de Calidad',
+    ['Fecha de evaluación','Usuario','Producto','Documental controlado','Cantidad efectiva','Resultado','Dictamen'],
+      evaluaciones.map(e => {
+        const unidad = detalle.items.find(i => String(i.id) === String(e.devolucion_item_id))?.unidad;
+        return [escapar(fecha(e.fecha_evaluacion)), escapar(e.usuario_nombre), escapar(etiquetaItem(e.devolucion_item_id)),
+          medida(e.cantidad_documental_controlada, unidad),
+          e.recepcion_item_id == null ? '—' : medida(e.cantidad_efectiva, unidad),
+          escapar(contexto.resultados_calidad[e.resultado]), `<span class="dev-texto">${escapar(e.dictamen)}</span>`];
+      }),
+      'Todavía no hay evaluaciones registradas.'));
 }
 
 function adjuntosPanel() {
@@ -629,6 +665,16 @@ function historialPanel() {
     const cambios = [['Comercial', e.estado_comercial_anterior, e.estado_comercial_nuevo], ['Físico', e.estado_fisico_anterior, e.estado_fisico_nuevo]]
       .filter(([, antes, después]) => antes !== después && después)
       .map(([campo, antes, después]) => `${campo}: ${antes ? etiqueta(antes) + ' → ' : ''}${etiqueta(después)}`);
+    const registro = (typeof e.detalle_json === 'string' ? JSON.parse(e.detalle_json) : e.detalle_json) ?? {};
+    if (registro.cantidad_documental_controlada != null) {
+      cambios.push(`Documental controlado: ${cantidad(registro.cantidad_documental_controlada)} · Efectiva: ${cantidad(registro.cantidad_efectiva)} · ${contexto.resultados_calidad[registro.resultado]}`);
+    }
+    if (e.accion === 'MEDICION_REQUERIDA' && registro.cantidad_documental != null) {
+      cambios.push(`Cantidad documental: ${cantidad(registro.cantidad_documental)}`);
+    }
+    if (e.accion.startsWith('DERIVADO_') && registro.items) {
+      for (const i of registro.items) cambios.push(`${etiquetaItem(i.devolucion_item_id)} · ${cantidad(i.cantidad)}`);
+    }
     return `<li><time datetime="${escapar(e.creado_en)}">${escapar(fecha(e.creado_en))}</time><strong>${escapar(areas[e.area] ?? e.area)}</strong>
       <div><strong>${escapar(eventos[e.accion] ?? e.accion)}</strong><p class="dev-muted">${escapar(e.usuario_nombre)}</p>
       ${cambios.map(c => `<p>${escapar(c)}</p>`).join('')}${e.comentario ? `<p class="dev-texto">${escapar(e.comentario)}</p>` : ''}</div></li>`;
@@ -672,18 +718,22 @@ function actualizarCamposAdjunto() {
 
 function tablaCantidades(tipo) {
   const configuracion = {
-    recepcion: ['Recibir ahora', 'pendiente_recepcion', 'Solicitado', 'Recibido anteriormente', 'cantidad_solicitada', 'cantidad_recibida', 'Pendiente'],
-    movimiento: ['Mover ahora', 'disponible_movimiento', 'Recibido', 'Ya movido', 'cantidad_recibida', 'cantidad_movida', 'Disponible'],
-    resolucion: ['Resolver ahora', 'disponible_resolucion', 'Recibido', 'Ya resuelto', 'cantidad_recibida', 'cantidad_resuelta', 'Disponible'],
+    recepcion: ['Recibir ahora', 'pendiente_recepcion', 'Solicitado', 'Recibido documental', 'cantidad_solicitada', 'cantidad_recibida', 'Pendiente'],
+    movimiento: ['Mover ahora', 'disponible_movimiento', 'Recibido documental', 'Ya movido', 'cantidad_recibida', 'cantidad_movida', 'Disponible físico'],
+    resolucion: ['Resolver ahora', 'disponible_resolucion', 'Recibido documental', 'Ya resuelto', 'cantidad_recibida', 'cantidad_resuelta', 'Disponible comercial'],
   };
   const [rotulo, max, col1, col2, campo1, campo2, colMax] = configuracion[tipo];
   const usaLote = tipo !== 'resolucion';
-  return tabla(rotulo, ['Producto',col1,col2,colMax,rotulo,...(usaLote ? ['Lote (opcional)'] : [])], detalle.items.map(i => {
+  return tabla(rotulo, ['Producto',col1,...(tipo === 'movimiento' ? ['Determinado por Calidad'] : []),col2,colMax,rotulo,
+    ...(usaLote ? ['Lote (opcional)'] : []), ...(tipo === 'recepcion' ? ['Requiere Control de Calidad / medición'] : [])], detalle.items.map(i => {
     const nombre = etiquetaItem(i.id);
     const disabled = Number(i[max]) <= 0 ? ' disabled' : '';
-    return [escapar(nombre), cantidad(i[campo1]), cantidad(i[campo2]), cantidad(i[max]),
+    const medicion = Number(i.calidad.cantidad_documental_controlada) ? cantidad(i.calidad.cantidad_efectiva)
+      : Number(i.calidad.cantidad_documental_pendiente) ? 'Por determinar' : '—';
+    return [escapar(nombre), cantidad(i[campo1]), ...(tipo === 'movimiento' ? [medicion] : []), cantidad(i[campo2]), cantidad(i[max]),
       `<input type="number" min="0" step="0.0001" max="${escapar(i[max])}" data-item="${escapar(i.id)}" aria-label="${rotulo}: ${escapar(nombre)}"${disabled}>`,
-      ...(usaLote ? [`<input data-lote maxlength="80" aria-label="Lote de ${escapar(nombre)}"${disabled}>`] : [])];
+      ...(usaLote ? [`<input data-lote maxlength="80" aria-label="Lote de ${escapar(nombre)}"${disabled}>`] : []),
+      ...(tipo === 'recepcion' ? [`<input type="checkbox" data-medicion aria-label="Requiere Control de Calidad / medición: ${escapar(nombre)}"${disabled}>`] : [])];
   }), 'No hay productos elegibles.', 'dev-quantity-table');
 }
 
@@ -708,7 +758,7 @@ function actualizarMovimiento() {
   porId('rotulo-fecha-documento').textContent = guia ? 'Fecha de la Guía de Entrada (opcional)' : 'Fecha del documento (opcional)';
   if (!guia) campos.fuente_documento.value = 'MANUAL';
   campos.fuente_documento.disabled = !guia;
-  aviso('aviso-pnc', destino === 'PNC' ? 'Este movimiento requiere seguimiento de Control de Calidad.' : '');
+  aviso('aviso-pnc', destino === 'PNC' ? 'Registra en PNC la cantidad física disponible.' : '');
 }
 
 function actualizarResolucion() {
@@ -728,6 +778,18 @@ function actualizarResolucion() {
   mostrarCampo(campos.resolucion_fuente, puedeVerificar);
   mostrarCampo(campos.bodega_documento, puedeVerificar && campos.resolucion_fuente.value === 'SOFTLAND');
   campos.resolucion_observacion.required = tipo?.codigo === 'OTRA';
+}
+
+function actualizarCalidad() {
+  const campos = formAccion.elements;
+  const partida = detalle.calidad.partidas.find(p => String(p.id) === campos.recepcion_item_id.value);
+  const item = detalle.items.find(i => String(i.id) === String(partida.devolucion_item_id));
+  for (const clave of ['para_calidad','controlada','pendiente']) {
+    porId(`calidad-${clave}`).value = [cantidad(partida[`cantidad_documental_${clave}`]), item.unidad].filter(Boolean).join(' ');
+  }
+  campos.cantidad_documental_controlada.max = partida.cantidad_documental_pendiente;
+  campos.cantidad_documental_controlada.value = partida.cantidad_documental_pendiente;
+  campos.cantidad_efectiva.value = '';
 }
 
 function fuente(name) {
@@ -755,12 +817,28 @@ function camposPara(clave, respaldoId) {
       return textarea('Motivo', 'motivo', true);
     case 'asignar_ejecutivo':
       return `<label>Ejecutivo de Facturación<select name="ejecutivo_usuario_id" required>${opciones(contexto.ejecutivos, detalle.ejecutivo_usuario_id)}</select></label>`;
+    case 'registrar_calidad': {
+      const partidas = detalle.calidad.partidas.filter(p => Number(p.cantidad_documental_pendiente) > 0)
+        .map(p => ({id:p.id, nombre:`${etiquetaItem(p.devolucion_item_id)} · Recepción ${p.recepcion}${p.lote ? ' · Lote ' + p.lote : ''}`}));
+      const resultados = Object.entries(contexto.resultados_calidad).map(([id, nombre]) => ({id, nombre}));
+      return `<label>Producto y partida<select name="recepcion_item_id" required>${opciones(partidas, partidas[0].id, null)}</select></label>
+        <div class="dev-form-grid">
+          <label>Recibido documental en la partida<input id="calidad-para_calidad" readonly></label>
+          <label>Documental ya controlado<input id="calidad-controlada" readonly></label>
+          <label>Documental pendiente<input id="calidad-pendiente" readonly></label>
+          <label>Controlar ahora<input name="cantidad_documental_controlada" type="number" min="0.0001" step="0.0001" required></label>
+          <label>Cantidad física efectiva<input name="cantidad_efectiva" type="number" min="0" step="0.0001" required></label>
+          <label>Resultado<select name="resultado" required>${opciones(resultados)}</select></label>
+          <label>Fecha de evaluación<input name="fecha_evaluacion" type="date" value="${fechaLocal.format(new Date())}" required></label>
+        </div>${textarea('Dictamen', 'dictamen', true)}`;
+    }
     case 'registrar_recepcion':
       return `<div class="dev-form-grid">
         <label>Fecha de registro<input type="date" value="${fechaLocal.format(new Date())}" readonly></label>
         <label>Persona que entrega<input name="persona_entrega" maxlength="150"></label>
         <label>Relación<select name="relacion_entrega">${opciones(Object.entries(relaciones).map(([id, nombre]) => ({ id, nombre })))}</select></label>
-        </div>${textarea('Observaciones', 'observaciones')}${tablaCantidades('recepcion')}`;
+        </div>${textarea('Observaciones', 'observaciones')}
+        <p class="dev-muted">Marque la partida si Laboratorio debe determinar la cantidad física efectiva antes del movimiento.</p>${tablaCantidades('recepcion')}`;
     case 'registrar_movimiento':
       return `<div class="dev-form-grid">
         <label>Destino<select name="destino_fisico_id" required>${opciones(catalogos.destinos)}</select></label>
@@ -788,6 +866,8 @@ function camposPara(clave, respaldoId) {
     case 'cerrar':
       return `<p>Confirmar el cierre del expediente ${escapar(detalle.numero)}.</p>${datos([
         ['Estado comercial', etiqueta(detalle.estado_comercial)], ['Estado físico', etiqueta(detalle.estado_fisico)],
+        ['Control de Calidad', detalle.calidad.estado === 'NO_REQUERIDO' ? 'No requerido'
+          : `${rotuloCalidad(detalle.calidad.estado)} · ${cantidad(detalle.calidad.cantidad_documental_controlada)} de ${cantidad(detalle.calidad.cantidad_documental_para_calidad)} controladas`],
         ['Productos', detalle.items.length], ['Recepciones', detalle.recepciones.length],
         ['Movimientos', detalle.movimientos.length], ['Resoluciones', detalle.resoluciones.length],
       ], 'dev-form-grid dev-two')}`;
@@ -812,6 +892,7 @@ function iniciarAccion(clave, entidad, origen) {
   if (archivo) archivo.required = clave !== 'responder';
   if (clave === 'registrar_movimiento') actualizarMovimiento();
   if (clave === 'registrar_resolucion') actualizarResolucion();
+  if (clave === 'registrar_calidad') actualizarCalidad();
   if (clave === 'adjuntar') actualizarCamposAdjunto();
   aviso('estado-accion');
   dialogo.showModal();
@@ -819,15 +900,18 @@ function iniciarAccion(clave, entidad, origen) {
 
 function itemsAccion() {
   return [...formAccion.querySelectorAll('[data-item]')].filter(input => !input.disabled && Number(input.value) > 0).map(input => {
-    const lote = input.closest('tr').querySelector('[data-lote]')?.value.trim();
-    return { devolucion_item_id: input.dataset.item, cantidad: Number(input.value), ...(lote ? { lote } : {}) };
+    const fila = input.closest('tr');
+    const lote = fila.querySelector('[data-lote]')?.value.trim();
+    const medicion = fila.querySelector('[data-medicion]');
+    return { devolucion_item_id: input.dataset.item, cantidad: Number(input.value), ...(lote ? { lote } : {}),
+      ...(medicion ? { requiere_control_calidad: medicion.checked } : {}) };
   });
 }
 
 function rutaAccion(clave, entidad) {
   const ruta = {
     solicitar_respaldo: 'respaldos', asignar_ejecutivo: 'asignar', registrar_recepcion: 'recepciones',
-    registrar_movimiento: 'movimientos', registrar_resolucion: 'resolucion', adjuntar: 'adjuntos', adjuntar_respaldo: 'adjuntos',
+    registrar_movimiento: 'movimientos', registrar_resolucion: 'resolucion', registrar_calidad: 'calidad', adjuntar: 'adjuntos', adjuntar_respaldo: 'adjuntos',
   }[clave] ?? clave;
   if (['responder','validar','rechazar_respaldo','cancelar'].includes(clave)) {
     return `/${detalle.id}/respaldos/${entidad}/${clave === 'rechazar_respaldo' ? 'rechazar' : clave}`;
@@ -862,7 +946,7 @@ async function enviarAccion(evento) {
   const ruta = rutaAccion(clave, entidad);
   const tab = {
     solicitar_respaldo:'respaldo', responder:'respaldo', cancelar:'respaldo', validar:'respaldo', rechazar_respaldo:'respaldo',
-    registrar_recepcion:'recepciones', registrar_movimiento:'movimientos', registrar_resolucion:'resoluciones',
+    registrar_recepcion:'recepciones', registrar_movimiento:'movimientos', registrar_resolucion:'resoluciones', registrar_calidad:'calidad',
     adjuntar:'adjuntos', adjuntar_respaldo:'respaldo',
   }[clave] ?? pestaña;
   let evidenciaSubida = false;
@@ -930,6 +1014,10 @@ async function iniciar() {
 
 document.querySelector('.header-title').textContent = areaEntrada;
 document.querySelector('.dev-breadcrumb').textContent = `${areaEntrada.toLocaleUpperCase('es-CL')} · DEVOLUCIONES`;
+if (scope === 'laboratorio') {
+  porId('filtro-calidad').hidden = false;
+  filtros.elements.estado_calidad.disabled = false;
+}
 for (const [nombre, mapa] of [['estado_comercial', comerciales], ['estado_fisico', fisicos]]) {
   filtros.elements[nombre].innerHTML = opciones(Object.entries(mapa).map(([id,nombre]) => ({ id,nombre })), '', 'Todos');
 }
@@ -954,7 +1042,7 @@ filtros.addEventListener('submit', evento => {
 });
 porId('limpiar').addEventListener('click', () => {
   filtros.reset();
-  criterios = {};
+  criterios = criteriosIniciales;
   reiniciarBandeja();
 });
 porId('anterior').addEventListener('click', () => {
@@ -1002,6 +1090,7 @@ formAccion.addEventListener('change', evento => {
   if (evento.target.name === 'destino_fisico_id') actualizarMovimiento();
   if (['resolucion_tipo_id','resolucion_fuente'].includes(evento.target.name)) actualizarResolucion();
   if (evento.target.name === 'contexto') actualizarCamposAdjunto();
+  if (evento.target.name === 'recepcion_item_id' && accion?.clave === 'registrar_calidad') actualizarCalidad();
 });
 formAccion.addEventListener('submit', enviarAccion);
 porId('cancelar-accion').addEventListener('click', () => dialogo.close());

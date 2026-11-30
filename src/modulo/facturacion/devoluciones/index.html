@@ -78,6 +78,9 @@
               <label>Vendedor<input type="search" name="vendedor_nombre" maxlength="255"></label>
               <label>Estado comercial<select name="estado_comercial"></select></label>
               <label>Estado físico<select name="estado_fisico"></select></label>
+              <label id="filtro-calidad" hidden>Control de Calidad<select name="estado_calidad" disabled>
+                <option value="PENDIENTES">Pendientes y parciales</option><option value="TODOS">Todos, incluido historial</option>
+              </select></label>
             </div>
             <div class="dev-actions">
               <button class="btn-buscar" type="submit">Filtrar</button>
