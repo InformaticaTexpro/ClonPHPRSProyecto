@@ -1,6 +1,7 @@
 <?php
 declare(strict_types=1);
 require_once __DIR__ . '/GraphMailService.php';
+require_once __DIR__ . '/DevolucionesAccess.php';
 
 final class AuthService
 {
@@ -35,7 +36,7 @@ final class AuthService
 
         $this->db->execute('UPDATE usuario SET last_login = NOW() WHERE id = ?', [$user['id']]);
         $vendedores = $this->load_vendedores((int)$user['id']);
-        $menusData = $this->load_user_menus((int)$user['id']);
+        $menusData = $this->load_user_menus((int)$user['id'], isAdmin: !empty($user['is_admin']));
         $payload = $this->build_payload($user, $vendedores, $menusData['perfiles'], $menusData['menus'], $menusData['menusDirectos'] ?? []);
         $token = Security::jwt_encode_session($payload, (string)env('JWT_SECRET', ''));
 
@@ -65,7 +66,7 @@ final class AuthService
         }
 
         $vendedores = $this->load_vendedores($userId);
-        $menusData = $this->load_user_menus($userId);
+        $menusData = $this->load_user_menus($userId, isAdmin: !empty($user['is_admin']));
 
         return [
             'ok' => true,
@@ -79,7 +80,7 @@ final class AuthService
         ];
     }
 
-    public function current_user_payload(string $token): array
+    public function current_user_payload(string $token, bool $inicializarMenus = true): array
     {
         $decoded = Security::jwt_decode($token, (string)env('JWT_SECRET', ''));
         $userId = (int)($decoded['sub'] ?? $decoded['id'] ?? 0);
@@ -97,7 +98,7 @@ final class AuthService
         }
 
         $vendedores = $this->load_vendedores($userId);
-        $menusData = $this->load_user_menus($userId);
+        $menusData = $this->load_user_menus($userId, $inicializarMenus, !empty($user['is_admin']));
 
         return $this->build_payload(
             $user,
@@ -128,7 +129,7 @@ final class AuthService
         }
 
         $vendedores = $this->load_vendedores($userId);
-        $menusData = $this->load_user_menus($userId);
+        $menusData = $this->load_user_menus($userId, isAdmin: !empty($user['is_admin']));
         $payload = $this->build_payload($user, $vendedores, $menusData['perfiles'], $menusData['menus'], $menusData['menusDirectos'] ?? []);
 
         if ($decoded['exp'] <= time()) throw new RuntimeException('Sesión finalizada. Inicia sesión nuevamente.', 401);
@@ -156,9 +157,9 @@ final class AuthService
         }, $rows));
     }
 
-    private function load_user_menus(int $userId): array
+    private function load_user_menus(int $userId, bool $inicializarMenus = true, bool $isAdmin = false): array
     {
-        $this->ensure_common_menus();
+        if ($inicializarMenus) $this->ensure_common_menus();
         $menusDirectos = $this->db->fetchAll(
             'SELECT DISTINCT
                 m.id, m.codigo, m.nombre, m.url, m.icono, m.grupo, m.orden
@@ -232,6 +233,19 @@ final class AuthService
                 'activo' => (bool)($perfil['activo'] ?? false),
             ];
         }, $perfiles), static fn ($perfil) => $perfil['id'] !== null));
+
+        // El sidebar también muestra el catálogo de módulos sin permiso como accesos bloqueados.
+        if (!DevolucionesAccess::permite(['is_admin' => $isAdmin, 'perfiles' => $perfiles])) {
+            $otrosMenus = static fn(array $menu): bool => !DevolucionesAccess::esMenu($menu);
+            $menus = array_values(array_filter($menus, $otrosMenus));
+            $menusDirectos = array_values(array_filter($menusDirectos, $otrosMenus));
+            $allMenus = array_values(array_filter($allMenus, $otrosMenus));
+        }
+        if ($isAdmin && !in_array('facturacion_devoluciones', array_column($menus, 'codigo'), true)) {
+            foreach ($allMenus as $menu) {
+                if ($menu['codigo'] === 'facturacion_devoluciones') $menus[] = $menu;
+            }
+        }
 
         return compact('menus', 'menusDirectos', 'perfiles', 'allMenus');
     }

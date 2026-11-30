@@ -4,6 +4,7 @@ require_once __DIR__ . '/CobranzaService.php';
 require_once __DIR__ . '/CobranzaOverridesService.php';
 require_once __DIR__ . '/AdquisicionesService.php';
 require_once __DIR__ . '/ClienteSolicitudesService.php';
+require_once __DIR__ . '/DevolucionesService.php';
 
 final class ApiApplication
 {
@@ -42,6 +43,7 @@ final class ApiApplication
 
         $services = [
             'cliente_solicitudes' => new ClienteSolicitudesService($database),
+            'devoluciones' => new DevolucionesService($database),
             'auth' => $authService,
             'recovery' => $recoveryService,
             'analytics' => $analyticsService,
@@ -68,6 +70,7 @@ final class ApiApplication
 
         $routes = [
             '/clientes-prospectos' => require dirname(__DIR__) . '/routes/clientes-prospectos.php',
+            '/devoluciones' => require dirname(__DIR__) . '/routes/devoluciones.php',
             '/auth' => require dirname(__DIR__) . '/routes/auth.php',
             '/admin' => require dirname(__DIR__) . '/routes/admin.php',
             '/dashboard' => require dirname(__DIR__) . '/routes/dashboard.php',

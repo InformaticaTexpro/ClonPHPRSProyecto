@@ -7,8 +7,10 @@
  * - El acceso se controla al entrar, no al visualizar.
  */
 (function () {
+  if (window.__APP_SIDEBAR_LOADED__) return;
   window.__APP_SIDEBAR_LOADED__ = true;
   let resolveSidebarReady;
+  let menuRenderizado = '';
   window.appSidebarReady = new Promise(resolve => { resolveSidebarReady = resolve; });
   const FEATURE_FLAGS = {
     alertas: true,
@@ -324,29 +326,6 @@
 
   installTexproTextNormalizer();
 
-  function parseJSONSafe(raw) {
-    try {
-      return raw ? JSON.parse(raw) : null;
-    } catch {
-      return null;
-    }
-  }
-
-  function obtenerUsuarioLocal() {
-    const fuentes = [
-      sessionStorage.getItem('texpro_user'),
-      localStorage.getItem('user'),
-      localStorage.getItem('usuario'),
-    ];
-
-    for (const raw of fuentes) {
-      const usuario = parseJSONSafe(raw);
-      if (usuario) return usuario;
-    }
-
-    return null;
-  }
-
   function obtenerNombreUsuario(usuario) {
     return String(
       usuario?.nombre
@@ -373,29 +352,17 @@
     return inicial || 'U';
   }
 
-  function renderUsuarioSidebar(usuario) {
-    return renderUsuarioSidebarConEstado(usuario, 'Sin sesión activa');
-  }
-
   function renderUsuarioSidebarConEstado(usuario, estadoFallback = 'Sin sesión activa') {
     const avatar = document.getElementById('userAvatar');
     const nombreEl = document.getElementById('userName');
     const areaEl = document.getElementById('userArea');
 
-    if (!usuario) {
-      if (avatar) avatar.textContent = '?';
-      if (nombreEl) nombreEl.textContent = estadoFallback || 'Sin sesión activa';
-      if (areaEl) areaEl.textContent = '';
-      return;
-    }
-
-    const nombre = obtenerNombreUsuario(usuario);
-    const area = obtenerAreaUsuario(usuario);
-    const inicial = obtenerInicialUsuario(usuario);
-
-    if (avatar) avatar.textContent = inicial;
-    if (nombreEl) nombreEl.textContent = nombre;
-    if (areaEl) areaEl.textContent = area;
+    const nombre = usuario ? obtenerNombreUsuario(usuario) : estadoFallback;
+    const area = usuario ? obtenerAreaUsuario(usuario) : '';
+    const inicial = usuario ? obtenerInicialUsuario(usuario) : '?';
+    if (avatar && avatar.textContent !== inicial) avatar.textContent = inicial;
+    if (nombreEl && nombreEl.textContent !== nombre) nombreEl.textContent = nombre;
+    if (areaEl && areaEl.textContent !== area) areaEl.textContent = area;
   }
 
   function renderIconMarkup(icono, fallback = '•', className = 'nav-icon') {
@@ -590,8 +557,8 @@
     return gruposOrdenados;
   }
 
-  function crearIndicePermisos(permisos) {
-    const permitidos = normalizarMenus(permisos);
+  function crearIndicePermisos(usuario) {
+    const permitidos = normalizarMenus(usuario?.menus);
     const ids = new Set();
     const codigos = new Set();
     const urls = new Set();
@@ -601,6 +568,12 @@
       if (menu.codigo) codigos.add(menu.codigo);
       if (menu.url) urls.add(menu.url);
     });
+
+    const perfiles = Array.isArray(usuario?.perfiles) ? usuario.perfiles : [];
+    const esAdministracion = Number(usuario?.is_admin) === 1 || perfiles.some(perfil => (
+      ['administracion', 'admin'].includes(normalizarTexto(perfil?.codigo ?? perfil).toLowerCase())
+    ));
+    if (esAdministracion) codigos.add('cobranza_clientes_prospectos');
 
     return { ids, codigos, urls };
   }
@@ -710,6 +683,11 @@
       .sidebar--collapsed {
         width: 68px !important;
       }
+      .sidebar[hidden] { display: none !important; }
+      .sidebar:has(> #sidebarNav[aria-busy="true"]),
+      body:has(#sidebarNav[aria-busy="true"]) .main-wrapper {
+        transition: none !important;
+      }
       .main-wrapper {
         margin-left: var(--sidebar-width, 240px) !important;
         transition: margin-left var(--transition-normal, 250ms ease) !important;
@@ -770,6 +748,7 @@
       }
       .sidebar-nav {
         flex: 1 !important;
+        min-height: 0 !important;
         overflow-y: auto !important;
         overflow-x: hidden !important;
         padding: 10px 6px !important;
@@ -904,9 +883,9 @@
       }
       .nav-module-label {
         flex: 1 !important;
-        white-space: nowrap !important;
-        overflow: hidden !important;
-        text-overflow: ellipsis !important;
+        min-width: 0 !important;
+        white-space: normal !important;
+        overflow-wrap: anywhere !important;
       }
       .nav-module-lock {
         font-size: .75rem !important;
@@ -955,9 +934,12 @@
       }
       .nav-subitem .nav-label {
         flex: 1 !important;
-        white-space: nowrap !important;
-        overflow: hidden !important;
-        text-overflow: ellipsis !important;
+      }
+      .nav-subitem .nav-label,
+      .nav-subgroup-link .nav-label {
+        min-width: 0 !important;
+        white-space: normal !important;
+        overflow-wrap: anywhere !important;
       }
       .nav-item-icon {
         --submenu-accent: rgba(255, 255, 255, .70);
@@ -1092,9 +1074,9 @@
       .nav-subgroup.is-open > .nav-subgroup-items {
         display: flex !important;
       }
-      .nav-subgroup-items .nav-subitem {
-        font-size: .77rem !important;
-      }
+      #sidebar .nav-module-btn { font-size: 14px !important; }
+      #sidebar .nav-subitem,
+      #sidebar .nav-subgroup-link { font-size: 13px !important; }
       .nav-extra-badge {
         display: inline-flex !important;
         align-items: center !important;
@@ -1111,6 +1093,7 @@
         line-height: 1 !important;
       }
       .sidebar-footer {
+        flex-shrink: 0 !important;
         flex-shrink: 0 !important;
         padding: 12px 8px 14px !important;
         border-top: 1px solid rgba(255, 255, 255, .08) !important;
@@ -1140,19 +1123,23 @@
       .user-info {
         display: flex !important;
         flex-direction: column !important;
+        min-width: 0 !important;
         gap: 1px !important;
         overflow: hidden !important;
       }
       .user-name {
-        font-size: .8rem !important;
+        font-size: 14px !important;
+        line-height: 18px !important;
         font-weight: 600 !important;
         color: #fff !important;
-        white-space: nowrap !important;
-        overflow: hidden !important;
-        text-overflow: ellipsis !important;
+        white-space: normal !important;
+        overflow-wrap: anywhere !important;
       }
       .user-area {
-        font-size: .72rem !important;
+        font-size: 12px !important;
+        line-height: 16px !important;
+        min-height: 16px !important;
+        overflow-wrap: anywhere !important;
         color: rgba(255, 255, 255, .45) !important;
       }
       .btn-logout {
@@ -1263,7 +1250,6 @@
         justify-content: center !important;
         padding-inline: 0 !important;
       }
-      .nav-loading,
       .nav-empty {
         display:flex;
         align-items:center;
@@ -1300,13 +1286,13 @@
       }
       .nav-module-btn:hover { background:rgba(255,255,255,.07); color:#fff; }
       .nav-module-btn.is-open { color:#fff; background:rgba(255,255,255,.08); }
+      .nav-module.is-current > .nav-module-btn { box-shadow:inset 2px 0 var(--module-accent); }
       .nav-module-btn.is-open .nav-icon { color:#fff !important; }
       .nav-module-icon { width:20px; min-width:20px; height:20px; display:inline-flex; align-items:center; justify-content:center; text-align:center; font-size:1rem; color:var(--module-accent) !important; border-radius:8px; background:linear-gradient(135deg,var(--module-surface),rgba(255,255,255,.035)); box-shadow:inset 0 0 0 1px rgba(255,255,255,.08),0 0 12px var(--module-glow); transition:color .18s ease,background .18s ease,box-shadow .18s ease,transform .18s ease; }
       .nav-module-icon svg { width:20px !important; height:20px !important; display:block !important; fill:none !important; stroke:currentColor !important; stroke-width:2 !important; stroke-linecap:round !important; stroke-linejoin:round !important; }
       .nav-module-btn.is-open .nav-module-icon,
       .nav-module-btn:hover .nav-module-icon { color:#fff !important; background:linear-gradient(135deg,var(--module-accent),var(--module-accent-2)); box-shadow:0 0 18px var(--module-glow),inset 0 0 0 1px rgba(255,255,255,.18); }
       .nav-module-btn:hover .nav-module-icon { transform:translateY(-1px) scale(1.04); }
-      .nav-module-label { flex:1; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
       .nav-module-lock { font-size:.75rem; opacity:.72; }
       .nav-module-chevron { font-size:.72rem; opacity:.7; transition:transform .16s; }
       .nav-module-btn.is-open .nav-module-chevron { transform:rotate(90deg); }
@@ -1321,7 +1307,6 @@
       .nav-subitem.active { background:var(--color-primary,#00E2A7); color:#000 !important; font-weight:700; }
       .nav-subitem.is-locked { color:rgba(255,255,255,.42) !important; }
       .nav-subitem.is-locked:hover { color:rgba(255,255,255,.72) !important; }
-      .nav-subitem .nav-label { flex:1; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
       .nav-item-icon { --submenu-accent:rgba(255,255,255,.70); --submenu-accent-2:rgba(255,255,255,.92); --submenu-surface:rgba(255,255,255,.055); --submenu-glow:rgba(255,255,255,.10); }
       .nav-item-icon.nav-icon--dashboard { --submenu-accent:#38bdf8; --submenu-accent-2:#93c5fd; --submenu-surface:rgba(56,189,248,.12); --submenu-glow:rgba(56,189,248,.18); }
       .nav-item-icon.nav-icon--chart { --submenu-accent:#a78bfa; --submenu-accent-2:#c4b5fd; --submenu-surface:rgba(167,139,250,.12); --submenu-glow:rgba(167,139,250,.18); }
@@ -1942,7 +1927,7 @@
     });
     document.addEventListener('click', event => {
       if (!isMobileViewport()) return;
-      if (event.target.closest('.sidebar .nav-subitem, .sidebar .nav-subgroup-link')) {
+      if (event.target.closest('.sidebar .nav-subitem, .sidebar a.nav-subgroup-link')) {
         closeSidebarDrawer();
       }
     });
@@ -1968,8 +1953,7 @@
     }, true);
   }
 
-  function renderGrupo(grupo, indicePermisos) {
-    const abierto = grupoActivo(grupo);
+  function renderGrupo(grupo, indicePermisos, abierto, panelId) {
     const grupoTema = `nav-module--${normalizarTexto(grupo.nombre).toLowerCase().replace(/[^a-z0-9]+/g, '-') || 'default'}`;
     const configuracion = GROUP_SUBMENUS[grupo.nombre] || [];
     const codigosConfigurados = new Set(configuracion.flatMap(submenu => submenu.items.map(item => item.codigo)));
@@ -1985,8 +1969,9 @@
     const renderItem = item => {
       const permitido = item.extra ? true : tienePermiso(item, indicePermisos);
       const href = permitido ? item.url : urlSinAcceso(item, rutaActual());
+      const activo = itemActivo(item);
       return `
-        <a class="nav-subitem ${itemActivo(item) ? 'active' : ''} ${permitido ? '' : 'is-locked'}" href="${href}" title="${escapeHtml(item.nombre)}">
+        <a class="nav-subitem ${activo ? 'active' : ''} ${permitido ? '' : 'is-locked'}" href="${href}" title="${escapeHtml(item.nombre)}"${activo ? ' aria-current="page"' : ''}>
           ${renderIconMarkup(item.icono, '•', 'nav-item-icon')}
           <span class="nav-label">${item.nombre}</span>
           ${permitido ? '' : '<span class="nav-module-lock" title="Sin acceso">🔒</span>'}
@@ -2039,13 +2024,13 @@
     };
 
     return `
-      <div class="nav-module ${grupoTema} ${abierto ? 'is-open' : ''}">
-        <button class="nav-module-btn ${abierto ? 'is-open' : ''}" type="button" aria-expanded="${abierto ? 'true' : 'false'}" title="${escapeHtml(grupo.nombre)}">
+      <div class="nav-module ${grupoTema} ${abierto ? 'is-current is-open' : ''}">
+        <button class="nav-module-btn ${abierto ? 'is-open' : ''}" type="button" aria-expanded="${abierto}" aria-controls="${panelId}" title="${escapeHtml(grupo.nombre)}">
           ${renderIconMarkup(grupo.icono || 'folder', '•', 'nav-module-icon')}
           <span class="nav-module-label">${grupo.nombre}</span>
           <span class="nav-module-chevron">▶</span>
         </button>
-        <div class="nav-subitems">
+        <div class="nav-subitems" id="${panelId}">
           ${submenus.map(renderSubmenu).join('')}
           ${itemsDirectos.map(item => item.codigo === 'administracion_concurso_ventas' ? renderYearContainer(item) : renderItem(item)).join('')}
         </div>
@@ -2053,29 +2038,19 @@
     `;
   }
 
-  function renderSidebar(data) {
+  function renderSidebar(catalogo, indicePermisos) {
     const nav = document.getElementById('sidebarNav');
     if (!nav) return;
 
-    inyectarEstilos();
-    bindSidebarDrawerBehavior();
-    bindSidebarToggleBehavior();
-    syncSidebarViewportState();
-
-    const usuario = extraerUsuario(data);
-    const catalogo = construirCatalogo(extraerCatalogo(data));
-    const indicePermisos = crearIndicePermisos(usuario?.menus);
     const grupos = agruparMenus(catalogo);
-
-    if (!grupos.length) {
-      nav.innerHTML = '<div class="nav-empty">Sin menús activos</div>';
-      return;
-    }
-
-    nav.innerHTML = `
+    const activo = grupos.find(grupoActivo);
+    const html = grupos.length ? `
       <span class="nav-section-title">MENÚ</span>
-      ${grupos.map(grupo => renderGrupo(grupo, indicePermisos)).join('')}
-    `;
+      ${grupos.map((grupo, indice) => renderGrupo(grupo, indicePermisos, grupo === activo, `sidebar-panel-${indice}`)).join('')}
+    ` : '<div class="nav-empty">Sin menús activos</div>';
+    if (menuRenderizado === html) return;
+    menuRenderizado = html;
+    nav.innerHTML = html;
 
     nav.querySelectorAll('.nav-module-btn').forEach(btn => {
       btn.addEventListener('click', () => {
@@ -2085,6 +2060,12 @@
           applySidebarCollapsed(false, true);
         }
         const open = !modulo.classList.contains('is-open');
+        nav.querySelectorAll('.nav-module.is-open').forEach(anterior => {
+          anterior.classList.remove('is-open');
+          const control = anterior.querySelector('.nav-module-btn');
+          control.classList.remove('is-open');
+          control.setAttribute('aria-expanded', 'false');
+        });
         modulo.classList.toggle('is-open', open);
         btn.classList.toggle('is-open', open);
         btn.setAttribute('aria-expanded', open ? 'true' : 'false');
@@ -3053,40 +3034,34 @@
 
   async function cargarSidebarDesdeSesion() {
     const nav = document.getElementById('sidebarNav');
-    const token = obtenerTokenSesion();
-    const cachedUser = obtenerUsuarioLocal();
-    if (nav) {
-      inyectarEstilos();
-      nav.innerHTML = '<div class="nav-loading">Cargando menús...</div>';
-    }
-
-    renderUsuarioSidebarConEstado(cachedUser, token ? 'Cargando...' : 'Sin sesión activa');
-
-    let fallbackTimer = window.setTimeout(() => {
-      const nombreEl = document.getElementById('userName');
-      const current = String(nombreEl?.textContent || '').trim();
-      if (current === 'Cargando...' || current === 'Cargando…') {
-        renderUsuarioSidebarConEstado(cachedUser, token ? 'Sesión no disponible' : 'Sin sesión activa');
-      }
-    }, 1200);
-
     const data = await obtenerContextoSidebar();
-    window.clearTimeout(fallbackTimer);
-
-    const usuario = extraerUsuario(data);
+    const usuario = data?.ok === false ? null : extraerUsuario(data);
     if (!usuario) {
-      if (nav) nav.innerHTML = '<div class="nav-empty">Sin sesión activa</div>';
-      renderUsuarioSidebarConEstado(cachedUser, token ? 'Sesión no disponible' : 'Sin sesión activa');
-      return;
+      const aviso = obtenerTokenSesion() ? 'Sesión no disponible' : 'Sin sesión activa';
+      menuRenderizado = '';
+      if (nav) nav.innerHTML = `<div class="nav-empty">${aviso}</div>`;
+      renderUsuarioSidebarConEstado(null, aviso);
+      return null;
     }
 
     const catalogo = construirCatalogo(extraerCatalogo(data));
-    const indicePermisos = crearIndicePermisos(usuario?.menus);
+    const indicePermisos = crearIndicePermisos(usuario);
     validarAccesoPaginaActual(catalogo, usuario, indicePermisos);
     renderUsuarioSidebarConEstado(usuario);
-    renderSidebar(data);
+    renderSidebar(catalogo, indicePermisos);
     crearWidgetMensajeriaGlobal(data);
     ensureRealtimeClientLoaded();
+    return data;
+  }
+
+  async function init() {
+    const nav = document.getElementById('sidebarNav');
+    nav?.setAttribute('aria-busy', 'true');
+    inyectarEstilos();
+    ensureGlobalTopbar();
+    bindSidebarDrawerBehavior();
+    bindSidebarToggleBehavior();
+    syncSidebarViewportState();
 
     const logoutBtn = document.getElementById('btnLogout');
     if (logoutBtn && !logoutBtn.dataset.bound) {
@@ -3097,30 +3072,17 @@
       logoutBtn.dataset.bound = '1';
     }
 
-    return data;
-  }
-
-  async function init() {
-    ensureGlobalTopbar();
+    let context = null;
     try {
-      const context = await cargarSidebarDesdeSesion();
-      resolveSidebarReady(context || null);
+      context = await cargarSidebarDesdeSesion();
     } catch (err) {
       console.warn('[app-sidebar] Error al inicializar el sidebar:', err?.message || err);
-      renderUsuarioSidebarConEstado(obtenerUsuarioLocal(), obtenerTokenSesion() ? 'Sesión no disponible' : 'Sin sesión activa');
-      resolveSidebarReady(null);
+      renderUsuarioSidebarConEstado(null, 'Sesión no disponible');
+    } finally {
+      nav?.removeAttribute('aria-busy');
+      resolveSidebarReady(context);
     }
   }
-
-  window.addEventListener('load', () => {
-    window.setTimeout(() => {
-      const nombreEl = document.getElementById('userName');
-      const current = String(nombreEl?.textContent || '').trim();
-      if (current === 'Cargando...' || current === 'Cargando…') {
-        renderUsuarioSidebarConEstado(obtenerUsuarioLocal(), obtenerTokenSesion() ? 'Sesión no disponible' : 'Sin sesión activa');
-      }
-    }, 400);
-  });
 
   window.addEventListener('texpro:auth-updated', () => {
     cargarSidebarDesdeSesion().catch(err => {

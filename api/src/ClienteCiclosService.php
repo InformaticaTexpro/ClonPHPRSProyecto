@@ -1,6 +1,7 @@
 <?php
 declare(strict_types=1);
 require_once __DIR__.'/ClienteActividadSoftlandService.php';
+require_once __DIR__.'/ClienteProspectosAccess.php';
 require_once __DIR__.'/GraphMailService.php';
 
 final class ClienteCiclosService
@@ -134,17 +135,16 @@ final class ClienteCiclosService
     private function anularSolicitudes(array $c,string $reason,string $comment,array $user): void
     {
         // Mantener índices históricos de solicitud sin bloquear el reingreso de un ciclo liberado.
-        foreach($this->rows("SELECT * FROM cliente_solicitud WHERE ciclo_comercial_id=? AND estado IN ('BORRADOR','PENDIENTE','EN_REVISION','OBSERVADA')",[$c['id']]) as $s){
+        $abiertas = "estado IN ('BORRADOR','PENDIENTE','EN_REVISION','OBSERVADA')";
+        if ($reason === 'LIBERACION_MANUAL') $abiertas .= " OR (estado='RECHAZADA' AND rechazo_definitivo=0)";
+        foreach($this->rows("SELECT * FROM cliente_solicitud WHERE ciclo_comercial_id=? AND ($abiertas)",[$c['id']]) as $s){
             $this->exec("UPDATE cliente_solicitud SET estado='ANULADA',actualizado_en=? WHERE id=?",[$this->fecha(),$s['id']]);
             $this->exec("INSERT INTO cliente_solicitud_historial(solicitud_id,accion,estado_anterior,estado_nuevo,usuario_id,usuario_nombre,comentario,datos_evento) VALUES(?,?,?,'ANULADA',?,?,?,?)",[$s['id'],$reason,$s['estado'],$user['sub']??$user['id']??0,$user['nombre']??'Proceso C&P',$comment,json_encode(['ciclo_comercial_id'=>$c['id']])]);
         }
     }
     private function autorizado(array $user,bool $global): int
     {
-        $uid=(int)($user['sub']??$user['id']??0);if(!$uid)throw new RuntimeException('Sesión requerida.',401);
-        $code=$global?'cobranza_clientes_prospectos':'ventas_clientes_prospectos';
-        foreach($user['menus']??[] as $m)if(($m['codigo']??'')===$code&&(!isset($m['activo'])||$m['activo']))return $uid;
-        throw new RuntimeException('No tiene permiso para esta operación.',403);
+        return ClienteProspectosAccess::authorize($user, $global ? 'gestion' : 'ventas');
     }
     public function obtener(int $id,array $user,bool $global=false,bool $lock=false): array
     {
@@ -194,7 +194,7 @@ final class ClienteCiclosService
     {
         if(trim($comment)===''||mb_strlen($comment)>4000)throw new RuntimeException('Debe indicar un motivo/comentario de hasta 4000 caracteres.',422);
         return $this->transaccion(function()use($id,$user,$comment){$c=$this->obtener($id,$user,true,true);
-            if(!in_array($c['estado'],['EN_GESTION','EXTENDIDO'],true))throw new RuntimeException('Solo se liberan administrativamente ciclos comerciales activos.',409);
+            if(!in_array($c['estado'],['RESERVADO_BORRADOR','EN_TRAMITE','EN_GESTION','EXTENDIDO'],true))throw new RuntimeException('Solo se liberan administrativamente ciclos comerciales activos.',409);
             return ['ok'=>true,'ciclo'=>$this->publico($this->liberarInterno($c,'LIBERACION_MANUAL',$comment,$user),true)];});
     }
     public function reasignar(int $id,array $user,int $destination,string $comment): array

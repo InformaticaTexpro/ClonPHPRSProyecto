@@ -205,6 +205,9 @@
   .header-indicadores { display: none; }
 }
 
-.sidebar-nav:empty {
+.sidebar-nav:empty,
+#sidebarNav[aria-busy="true"],
+#sidebar:has(> #sidebarNav:is(:empty, [aria-busy="true"])) .sidebar-user,
+.general-home:has(#sidebarNav:is(:empty, [aria-busy="true"])) .header-user-chip {
   visibility: hidden;
 }

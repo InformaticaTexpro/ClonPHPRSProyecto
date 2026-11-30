@@ -1,0 +1,266 @@
+{
+  "cliente_solicitud": {
+    "columnas": {
+      "id": "BIGINT UNSIGNED NOT NULL AUTO_INCREMENT",
+      "correlativo": "VARCHAR(24) NULL",
+      "tipo": "ENUM('PROSPECTO','FICHA') NOT NULL DEFAULT 'PROSPECTO'",
+      "estado": "ENUM('BORRADOR','PENDIENTE','EN_REVISION','OBSERVADA','COMPLETADA','ANULADA','RECHAZADA') NOT NULL DEFAULT 'BORRADOR'",
+      "usuario_vendedor_id": "BIGINT NOT NULL",
+      "vendedor_nombre": "VARCHAR(255) NOT NULL",
+      "vendedor_email": "VARCHAR(254) NOT NULL",
+      "codigo_vendedor": "VARCHAR(30) NOT NULL",
+      "solicitud_origen_id": "BIGINT UNSIGNED NULL",
+      "rut_original": "VARCHAR(20) NOT NULL DEFAULT ''",
+      "rut_normalizado": "VARCHAR(12) NOT NULL DEFAULT ''",
+      "razon_social": "VARCHAR(120) NOT NULL DEFAULT ''",
+      "contacto_nombre": "VARCHAR(100) NOT NULL DEFAULT ''",
+      "contacto_email": "VARCHAR(150) NOT NULL DEFAULT ''",
+      "telefono": "VARCHAR(30) NOT NULL DEFAULT ''",
+      "productos_interes": "TEXT NULL",
+      "observacion_vendedor": "TEXT NULL",
+      "codigo_auxiliar_softland": "VARCHAR(30) NULL",
+      "procesado_por": "BIGINT NULL",
+      "procesado_por_nombre": "VARCHAR(255) NULL",
+      "creado_en": "DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP",
+      "actualizado_en": "DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP",
+      "enviado_en": "DATETIME NULL",
+      "completado_en": "DATETIME NULL",
+      "rut_activo": "VARCHAR(12) GENERATED ALWAYS AS (CASE WHEN (estado IN ('BORRADOR','PENDIENTE','EN_REVISION','OBSERVADA') OR (estado='RECHAZADA' AND rechazo_definitivo=0)) THEN NULLIF(rut_normalizado,'') ELSE NULL END) STORED",
+      "ficha_origen_activa": "BIGINT UNSIGNED GENERATED ALWAYS AS (CASE WHEN tipo='FICHA' AND (estado IN ('BORRADOR','PENDIENTE','EN_REVISION','OBSERVADA') OR (estado='RECHAZADA' AND rechazo_definitivo=0)) THEN solicitud_origen_id ELSE NULL END) STORED",
+      "rechazo_motivo_codigo": "VARCHAR(64) NULL",
+      "rechazo_motivo_texto": "VARCHAR(120) NULL",
+      "rechazo_comentario": "TEXT NULL",
+      "rechazado_por": "BIGINT NULL",
+      "rechazado_por_nombre": "VARCHAR(255) NULL",
+      "rechazado_en": "DATETIME NULL",
+      "apelable_hasta": "DATETIME NULL",
+      "apelada_en": "DATETIME NULL",
+      "apelacion_comentario": "TEXT NULL",
+      "apelacion_resultado": "VARCHAR(30) NULL",
+      "apelacion_resuelta_en": "DATETIME NULL",
+      "rechazo_definitivo": "TINYINT(1) NOT NULL DEFAULT 0",
+      "solicitud_anterior_id": "BIGINT UNSIGNED NULL",
+      "ciclo_comercial_id": "BIGINT UNSIGNED NULL"
+    },
+    "indices": {
+      "PRIMARY": {"unico":true,"columnas":["id"]},
+      "correlativo": {"unico":true,"columnas":["correlativo"]},
+      "uq_cliente_solicitud_rut_activo": {"unico":true,"columnas":["tipo","rut_activo"]},
+      "uq_cliente_ficha_origen_activo": {"unico":true,"columnas":["ficha_origen_activa"]},
+      "idx_cliente_solicitud_vendedor": {"unico":false,"columnas":["usuario_vendedor_id","estado","creado_en"]},
+      "idx_cliente_solicitud_estado": {"unico":false,"columnas":["tipo","estado","creado_en"]},
+      "idx_cliente_solicitud_rut": {"unico":false,"columnas":["rut_normalizado"]},
+      "idx_cliente_solicitud_origen": {"unico":false,"columnas":["solicitud_origen_id"]},
+      "idx_cliente_solicitud_anterior": {"unico":false,"columnas":["solicitud_anterior_id"]},
+      "idx_cliente_solicitud_ciclo": {"unico":false,"columnas":["ciclo_comercial_id"]}
+    }
+  },
+  "cliente_solicitud_secuencia": {
+    "columnas": {
+      "tipo": "ENUM('PROSPECTO','FICHA') NOT NULL",
+      "anio": "SMALLINT UNSIGNED NOT NULL",
+      "ultimo": "BIGINT UNSIGNED NOT NULL DEFAULT 0"
+    },
+    "indices": {
+      "PRIMARY": {"unico":true,"columnas":["tipo","anio"]}
+    }
+  },
+  "cliente_solicitud_ficha": {
+    "columnas": {
+      "solicitud_id": "BIGINT UNSIGNED NOT NULL",
+      "trabaja_con": "VARCHAR(30) NOT NULL DEFAULT ''",
+      "tipo_empresa": "VARCHAR(20) NOT NULL DEFAULT ''",
+      "origen_codigo": "VARCHAR(64) NULL",
+      "rubro_codigo": "VARCHAR(64) NULL",
+      "forma_pago_codigo": "VARCHAR(64) NULL",
+      "forma_pago": "VARCHAR(30) NOT NULL DEFAULT 'CONTADO'",
+      "origen_canal": "VARCHAR(120) NOT NULL DEFAULT ''",
+      "rubro": "VARCHAR(40) NOT NULL DEFAULT ''",
+      "rubro_otro": "VARCHAR(120) NOT NULL DEFAULT ''",
+      "giro": "VARCHAR(255) NOT NULL DEFAULT ''",
+      "nombre_fantasia": "VARCHAR(120) NOT NULL DEFAULT ''",
+      "direccion_comercial": "VARCHAR(255) NOT NULL DEFAULT ''",
+      "ciudad": "VARCHAR(100) NOT NULL DEFAULT ''",
+      "comuna": "VARCHAR(100) NOT NULL DEFAULT ''",
+      "direccion_despacho": "VARCHAR(255) NOT NULL DEFAULT ''",
+      "telefono_empresa": "VARCHAR(30) NOT NULL DEFAULT ''",
+      "linea_productos": "VARCHAR(800) NOT NULL DEFAULT ''",
+      "tipo_precio": "VARCHAR(20) NOT NULL DEFAULT ''",
+      "encargado_compras": "VARCHAR(100) NOT NULL DEFAULT ''",
+      "telefono_compras": "VARCHAR(30) NOT NULL DEFAULT ''",
+      "email_compras": "VARCHAR(150) NOT NULL DEFAULT ''",
+      "contacto_finanzas": "VARCHAR(100) NOT NULL DEFAULT ''",
+      "telefono_finanzas": "VARCHAR(30) NOT NULL DEFAULT ''",
+      "email_finanzas": "VARCHAR(150) NOT NULL DEFAULT ''",
+      "sitio_web": "VARCHAR(255) NOT NULL DEFAULT ''",
+      "banco_referencia": "VARCHAR(100) NOT NULL DEFAULT ''",
+      "tipo_cuenta_referencia": "VARCHAR(60) NOT NULL DEFAULT ''",
+      "numero_cuenta_referencia": "VARCHAR(60) NOT NULL DEFAULT ''",
+      "titular_cuenta_referencia": "VARCHAR(120) NOT NULL DEFAULT ''",
+      "rut_titular_cuenta_referencia": "VARCHAR(20) NOT NULL DEFAULT ''",
+      "email_transferencia_referencia": "VARCHAR(150) NOT NULL DEFAULT ''",
+      "cliente_clasificacion_interna": "VARCHAR(30) NOT NULL DEFAULT 'Sin Clasificar'",
+      "ultima_compra": "DATE NULL",
+      "mes_creacion": "CHAR(7) NOT NULL DEFAULT ''",
+      "correlativo_interno": "VARCHAR(60) NOT NULL DEFAULT ''",
+      "observacion_cobranza": "TEXT NULL",
+      "creado_en": "DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP",
+      "actualizado_en": "DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP"
+    },
+    "indices": {
+      "PRIMARY": {"unico":true,"columnas":["solicitud_id"]}
+    }
+  },
+  "cliente_solicitud_catalogo": {
+    "columnas": {
+      "id": "BIGINT UNSIGNED NOT NULL AUTO_INCREMENT",
+      "tipo": "VARCHAR(30) NOT NULL",
+      "codigo": "VARCHAR(64) NOT NULL",
+      "nombre": "VARCHAR(120) NOT NULL",
+      "orden": "INT NOT NULL DEFAULT 0",
+      "activo": "TINYINT(1) NOT NULL DEFAULT 1",
+      "usado_en": "DATETIME NULL",
+      "creado_por": "BIGINT NULL",
+      "creado_por_nombre": "VARCHAR(255) NULL",
+      "creado_en": "DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP",
+      "actualizado_por": "BIGINT NULL",
+      "actualizado_por_nombre": "VARCHAR(255) NULL",
+      "actualizado_en": "DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP"
+    },
+    "indices": {
+      "PRIMARY": {"unico":true,"columnas":["id"]},
+      "uq_cliente_catalogo_codigo": {"unico":true,"columnas":["tipo","codigo"]},
+      "idx_cliente_catalogo_activo": {"unico":false,"columnas":["tipo","activo","orden"]}
+    }
+  },
+  "cliente_solicitud_historial": {
+    "columnas": {
+      "id": "BIGINT UNSIGNED NOT NULL AUTO_INCREMENT",
+      "solicitud_id": "BIGINT UNSIGNED NOT NULL",
+      "accion": "VARCHAR(40) NOT NULL",
+      "estado_anterior": "VARCHAR(20) NULL",
+      "estado_nuevo": "VARCHAR(20) NOT NULL",
+      "usuario_id": "BIGINT NOT NULL",
+      "usuario_nombre": "VARCHAR(255) NOT NULL",
+      "comentario": "TEXT NULL",
+      "datos_evento": "LONGTEXT NULL",
+      "creado_en": "DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP"
+    },
+    "indices": {
+      "PRIMARY": {"unico":true,"columnas":["id"]},
+      "idx_cliente_historial": {"unico":false,"columnas":["solicitud_id","id"]}
+    }
+  },
+  "cliente_solicitud_responsable": {
+    "columnas": {
+      "id": "BIGINT UNSIGNED NOT NULL AUTO_INCREMENT",
+      "usuario_id": "BIGINT NULL",
+      "nombre": "VARCHAR(255) NOT NULL",
+      "email": "VARCHAR(254) NOT NULL",
+      "recibe_prospecto": "TINYINT(1) NOT NULL DEFAULT 1",
+      "recibe_ficha": "TINYINT(1) NOT NULL DEFAULT 1",
+      "recibe_correo": "TINYINT(1) NOT NULL DEFAULT 1",
+      "activo": "TINYINT(1) NOT NULL DEFAULT 1",
+      "creado_por": "BIGINT NULL",
+      "actualizado_por": "BIGINT NULL",
+      "creado_en": "DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP",
+      "actualizado_en": "DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP"
+    },
+    "indices": {
+      "PRIMARY": {"unico":true,"columnas":["id"]},
+      "uq_cliente_responsable_email": {"unico":true,"columnas":["email"]}
+    }
+  },
+  "cliente_ciclo_comercial": {
+    "columnas": {
+      "id": "BIGINT UNSIGNED NOT NULL AUTO_INCREMENT",
+      "ciclo_anterior_id": "BIGINT UNSIGNED NULL",
+      "solicitud_origen_id": "BIGINT UNSIGNED NULL",
+      "rut_original": "VARCHAR(20) NOT NULL",
+      "rut_normalizado": "VARCHAR(12) NOT NULL",
+      "codigo_auxiliar_softland": "VARCHAR(30) NULL",
+      "usuario_vendedor_id": "BIGINT NOT NULL",
+      "vendedor_nombre": "VARCHAR(255) NOT NULL",
+      "vendedor_email": "VARCHAR(254) NOT NULL",
+      "codigo_vendedor_origen": "VARCHAR(30) NOT NULL",
+      "tipo_area": "ENUM('QUIMICOS','TRAT_AGUA') NOT NULL",
+      "dias_plazo_inicial": "SMALLINT UNSIGNED NOT NULL",
+      "dias_extension": "SMALLINT UNSIGNED NOT NULL",
+      "estado": "ENUM('RESERVADO_BORRADOR','EN_TRAMITE','EN_GESTION','EXTENDIDO','CONVERTIDO','LIBERADO','REASIGNADO') NOT NULL DEFAULT 'RESERVADO_BORRADOR'",
+      "reserva_hasta": "DATETIME NULL",
+      "inicio_gestion": "DATE NULL",
+      "vence_inicial": "DATE NULL",
+      "extension_usada": "TINYINT(1) NOT NULL DEFAULT 0",
+      "extension_activada_en": "DATETIME NULL",
+      "vence_extension": "DATE NULL",
+      "cotizaciones_count": "INT UNSIGNED NOT NULL DEFAULT 0",
+      "cotizaciones_otros_count": "INT UNSIGNED NOT NULL DEFAULT 0",
+      "ultima_cotizacion_fecha": "DATE NULL",
+      "notas_venta_count": "INT UNSIGNED NOT NULL DEFAULT 0",
+      "notas_venta_otros_count": "INT UNSIGNED NOT NULL DEFAULT 0",
+      "ultima_nota_venta_fecha": "DATE NULL",
+      "facturas_count": "INT UNSIGNED NOT NULL DEFAULT 0",
+      "facturas_otros_count": "INT UNSIGNED NOT NULL DEFAULT 0",
+      "ultima_factura_fecha": "DATE NULL",
+      "factura_conversion_folio": "VARCHAR(50) NULL",
+      "factura_conversion_fecha": "DATE NULL",
+      "factura_conversion_cod_vendedor": "VARCHAR(30) NULL",
+      "conversion_detectada_en": "DATETIME NULL",
+      "ultima_sincronizacion_softland": "DATETIME NULL",
+      "liberado_en": "DATETIME NULL",
+      "liberado_motivo": "VARCHAR(60) NULL",
+      "liberado_comentario": "TEXT NULL",
+      "creado_en": "DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP",
+      "actualizado_en": "DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP",
+      "rut_bloqueado": "VARCHAR(12) GENERATED ALWAYS AS (CASE WHEN estado IN ('RESERVADO_BORRADOR','EN_TRAMITE','EN_GESTION','EXTENDIDO','CONVERTIDO') THEN NULLIF(rut_normalizado,'') ELSE NULL END) STORED"
+    },
+    "indices": {
+      "PRIMARY": {"unico":true,"columnas":["id"]},
+      "uq_cliente_ciclo_rut_bloqueado": {"unico":true,"columnas":["rut_bloqueado"]},
+      "idx_ciclo_vendedor_estado": {"unico":false,"columnas":["usuario_vendedor_id","estado"]},
+      "idx_ciclo_estado_vencimiento": {"unico":false,"columnas":["estado","vence_inicial","vence_extension"]},
+      "idx_ciclo_codaux": {"unico":false,"columnas":["codigo_auxiliar_softland"]},
+      "idx_ciclo_sincronizacion": {"unico":false,"columnas":["estado","ultima_sincronizacion_softland"]},
+      "idx_ciclo_anterior": {"unico":false,"columnas":["ciclo_anterior_id"]}
+    }
+  },
+  "cliente_ciclo_historial": {
+    "columnas": {
+      "id": "BIGINT UNSIGNED NOT NULL AUTO_INCREMENT",
+      "ciclo_id": "BIGINT UNSIGNED NOT NULL",
+      "accion": "VARCHAR(50) NOT NULL",
+      "estado_anterior": "VARCHAR(30) NULL",
+      "estado_nuevo": "VARCHAR(30) NOT NULL",
+      "usuario_id": "BIGINT NULL",
+      "usuario_nombre": "VARCHAR(255) NOT NULL DEFAULT 'SISTEMA'",
+      "comentario": "TEXT NULL",
+      "datos_evento": "LONGTEXT NULL",
+      "creado_en": "DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP"
+    },
+    "indices": {
+      "PRIMARY": {"unico":true,"columnas":["id"]},
+      "idx_ciclo_historial": {"unico":false,"columnas":["ciclo_id","id"]},
+      "idx_ciclo_historial_accion": {"unico":false,"columnas":["accion","creado_en"]}
+    }
+  },
+  "cliente_ciclo_alerta": {
+    "columnas": {
+      "id": "BIGINT UNSIGNED NOT NULL AUTO_INCREMENT",
+      "ciclo_id": "BIGINT UNSIGNED NOT NULL",
+      "tipo": "VARCHAR(40) NOT NULL",
+      "fecha_alerta": "DATE NOT NULL",
+      "destinatario": "VARCHAR(254) NOT NULL",
+      "estado": "ENUM('PENDIENTE','ENVIADO','ERROR','OMITIDO') NOT NULL DEFAULT 'PENDIENTE'",
+      "intentos": "SMALLINT UNSIGNED NOT NULL DEFAULT 0",
+      "ultimo_error": "VARCHAR(500) NULL",
+      "creado_en": "DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP",
+      "enviado_en": "DATETIME NULL",
+      "actualizado_en": "DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP"
+    },
+    "indices": {
+      "PRIMARY": {"unico":true,"columnas":["id"]},
+      "uq_ciclo_alerta": {"unico":true,"columnas":["ciclo_id","tipo"]},
+      "idx_alerta_pendiente": {"unico":false,"columnas":["estado","fecha_alerta"]}
+    }
+  }
+}

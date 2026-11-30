@@ -1,6 +1,7 @@
 <?php
 declare(strict_types=1);
 require_once __DIR__ . '/GraphMailService.php';
+require_once __DIR__ . '/ClienteProspectosAccess.php';
 require_once __DIR__ . '/ClienteCiclosService.php';
 
 final class ClienteSolicitudesService
@@ -74,15 +75,7 @@ final class ClienteSolicitudesService
 
     private function access(array $user, string $level): void
     {
-        if ((int)($user['sub'] ?? $user['id'] ?? 0) <= 0) throw new RuntimeException('Sesión requerida.', 401);
-        $profiles = array_map(static fn($p) => strtolower((string)(is_array($p) ? ($p['codigo'] ?? '') : $p)), $user['perfiles'] ?? []);
-        if ($level === 'admin' && (!empty($user['is_admin']) || array_intersect($profiles, ['administracion','admin']))) return;
-        // require_current_user() reconstruye menus desde perfil_menu + usuario_menu activos.
-        $code = $level === 'gestion' ? 'cobranza_clientes_prospectos' : 'ventas_clientes_prospectos';
-        if ($level !== 'admin') foreach ($user['menus'] ?? [] as $menu) {
-            if (($menu['codigo'] ?? '') === $code && (!isset($menu['activo']) || $menu['activo'])) return;
-        }
-        throw new RuntimeException('No tiene permiso para esta operación.', 403);
+        ClienteProspectosAccess::authorize($user, $level);
     }
 
     private function id(array $user): int { return (int)($user['sub'] ?? $user['id'] ?? 0); }
