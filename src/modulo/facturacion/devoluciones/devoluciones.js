@@ -118,9 +118,10 @@ function badge(codigo) {
   return `<span class="badge badge--${color}">${escapar(etiqueta(codigo))}</span>`;
 }
 
-function badgeGestion(accion) {
-  return accion
-    ? `<span class="badge badge--azul">${escapar(areas[accion.area])}</span>`
+function badgesGestion(accionesActuales) {
+  const areasActivas = new Set(accionesActuales.map(accion => accion.area));
+  return areasActivas.size
+    ? `<div class="dev-areas-activas">${[...areasActivas].map(area => `<span class="badge badge--azul">${escapar(areas[area])}</span>`).join('')}</div>`
     : '<span class="dev-muted">Ninguna</span>';
 }
 
@@ -256,7 +257,7 @@ async function cargarBandeja() {
       <td><strong class="fac-codigo">${escapar(dev.numero)}</strong></td><td>${escapar(fecha(dev.fecha))}</td>
       <td>${escapar(etiqueta(dev.tipo_documento_origen))} ${escapar(dev.folio_origen)}</td><td>${escapar(dev.cliente_nombre)}</td>
       <td>${escapar(dev.vendedor_nombre)}</td><td>${badge(dev.estado_comercial)}</td><td>${badge(dev.estado_fisico)}</td>
-      <td>${badgeGestion(dev.accion_actual)}</td>
+      <td>${badgesGestion(dev.acciones_actuales)}</td>
       <td><button type="button" class="btn-buscar btn-buscar--ghost" data-dev="${escapar(dev.id)}" aria-label="Abrir ${escapar(dev.numero)}">Ver detalle</button></td></tr>`).join('')
       || '<tr class="tabla-empty"><td colspan="9">No hay devoluciones para estos filtros.</td></tr>';
     porId('resultados').textContent = `Página ${cursors.length} · ${resumen.total} devoluciones`;
@@ -449,13 +450,15 @@ async function abrirDetalle(id, tab = tabInicial, mensaje = '', refrescar = fals
 }
 
 function estadoProceso(proceso) {
-  const { etapas, accion_actual: actual, siguiente_accion: siguiente } = proceso;
+  const { etapas, acciones_actuales: actuales, siguiente_accion: siguiente } = proceso;
+  const activas = new Set(actuales.map(accion => accion.codigo));
+  const tieneGestionPropia = actuales.some(accion => accion.corresponde_al_usuario);
   const pasos = etapas.map(({codigo, estado}) => {
     const [texto, color] = estadosProceso[estado];
-    const esActual = codigo === actual?.codigo;
+    const esActual = activas.has(codigo);
     const unidades = codigo === 'CONTROL_CALIDAD' && estado === 'PENDIENTE'
       ? ` · ${cantidad(proceso.cantidad_pnc)} ${Number(proceso.cantidad_pnc) === 1 ? 'unidad' : 'unidades'} PNC` : '';
-    return `<li${esActual ? ' aria-current="step"' : ''}>
+    return `<li${esActual ? ' data-activa' : ''}>
       <span>${etapasProceso[codigo]}</span>
       <span class="badge badge--${color}">${texto}${unidades}</span>
     </li>`;
@@ -463,9 +466,12 @@ function estadoProceso(proceso) {
   return `<div class="dev-proceso">
     <div class="dev-proceso-agenda">
       <section class="dev-proceso-ahora" aria-labelledby="proceso-ahora">
-        <h3 id="proceso-ahora">Acción requerida ahora</h3>
-        ${actual ? `<strong>${escapar(areas[actual.area])}</strong><p>${escapar(actual.descripcion)}</p>
-          ${proceso.corresponde_al_usuario ? '' : '<p class="dev-muted">No requiere una acción de su área en este momento.</p>'}`
+        <h3 id="proceso-ahora">${actuales.length > 1 ? 'Acciones disponibles ahora' : 'Acción requerida ahora'}</h3>
+        ${actuales.length ? `<ul class="dev-acciones-actuales">${actuales.map(accion =>
+          `<li${accion.corresponde_al_usuario ? ' class="dev-accion-propia"' : ''}>
+            <strong>${escapar(areas[accion.area])}</strong><p>${escapar(accion.descripcion)}</p>
+          </li>`).join('')}</ul><p class="dev-muted">${tieneGestionPropia
+            ? 'Tiene una gestión disponible para su área.' : 'No requiere una acción de su área en este momento.'}</p>`
           : '<p>No hay una acción operativa pendiente.</p>'}
         ${proceso.impedimento_cierre ? `<p class="dev-muted">${escapar(proceso.impedimento_cierre)}</p>` : ''}
       </section>
@@ -714,7 +720,8 @@ function actualizarResolucion() {
   const items = porId('cantidades-resolucion');
   items.hidden = !tipo || anular;
   for (const input of items.querySelectorAll('[data-item]')) input.disabled = items.hidden || Number(input.max) <= 0;
-  aviso('aviso-anular-guia', anular ? 'Registra en TEXPRO la anulación completa de la Guía.' : '');
+  aviso('aviso-anular-guia', anular
+    ? `Esta resolución registra en TEXPRO la anulación completa de la Guía ${detalle.folio_origen}. La anulación en Softland se gestiona por separado.` : '');
   mostrarCampo(campos.estado_guia_final, anular, true);
   mostrarCampo(campos.resolucion_documento_tipo, tipo?.codigo === 'OTRA');
   mostrarCampo(campos.resolucion_documento_folio, Boolean(tipo) && !sinDocumento, Boolean(Number(tipo?.requiere_documento)));
@@ -766,7 +773,7 @@ function camposPara(clave, respaldoId) {
     case 'registrar_resolucion': {
       const aplica = detalle.tipo_documento_origen === 'FACTURA' ? 'aplica_factura' : 'aplica_guia';
       const tipos = catalogos.resoluciones.filter(r => Number(r[aplica])
-        && (r.codigo !== 'ANULAR_GUIA' || !detalle.resoluciones.some(d => d.estado === 'ACTIVA')));
+        && (r.codigo !== 'ANULAR_GUIA' || detalle.puede_anular_guia));
       return `<div class="dev-form-grid">
         <label>Tipo de resolución<select name="resolucion_tipo_id" required>${opciones(tipos)}</select></label>
         <label>Estado final de la guía<input name="estado_guia_final" maxlength="40"></label>

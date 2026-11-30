@@ -145,11 +145,15 @@
 .dev-proceso h3 { font-size: var(--text-sm); margin-bottom: var(--space-2); }
 .dev-proceso-etapas ol { list-style: none; }
 .dev-proceso-etapas li { display: flex; justify-content: space-between; flex-wrap: wrap; gap: var(--space-1) var(--space-2); padding: var(--space-2); border-bottom: 1px solid var(--color-border); font-size: var(--text-sm); }
-.dev-proceso-etapas li[aria-current] { background: var(--color-info-light); font-weight: 700; }
+.dev-proceso-etapas li[data-activa] { background: var(--color-info-light); font-weight: 700; }
 .dev-proceso-etapas .badge { white-space: normal; }
 .dev-proceso-ahora, .dev-proceso-despues { padding: var(--space-3); border: 1px solid var(--color-border); border-radius: var(--radius-md); }
 .dev-proceso-ahora { border-inline-start: 4px solid var(--color-green-dark); background: var(--color-info-light); }
 .dev-proceso-agenda p { margin-top: var(--space-1); font-size: var(--text-sm); }
+.dev-areas-activas { display: flex; flex-wrap: wrap; gap: var(--space-1); }
+.dev-acciones-actuales { display: grid; gap: var(--space-2); list-style: none; }
+.dev-acciones-actuales li { padding: var(--space-2); border: 1px solid var(--color-border); border-radius: var(--radius-md); background: #fff; }
+.dev-acciones-actuales .dev-accion-propia { border-inline-start: 4px solid var(--color-green-dark); }
 .dev-tabs { flex-wrap: nowrap; overflow-x: auto; margin: 0; padding: 3px; }
 .dev-tabs [role="tab"] { flex: 0 0 auto; }
 .dev-evidencia { display: grid; gap: var(--space-2); list-style: none; }
