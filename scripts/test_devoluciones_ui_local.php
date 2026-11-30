@@ -86,6 +86,9 @@ if (!is_file($navegador)) throw new RuntimeException('No hay navegador local dis
 
 $prueba = <<<'JS'
 const el = id => document.getElementById(id);
+const menuDev = {id:1,codigo:'facturacion_devoluciones',nombre:'Devoluciones',url:'/src/modulo/facturacion/devoluciones/index.html',grupo:'Facturación',orden:1};
+const menuGeneral = {id:2,codigo:'general',nombre:'General',url:'/src/modulo/general/general/index.html',grupo:'General',orden:0};
+if (ACCESO) localStorage.setItem('token','devoluciones-test');
 const autorizar = {codigo:'AUTORIZACION',area:'FACTURACION',descripcion:'Facturación debe revisar y autorizar el expediente.'};
 const recibir = {codigo:'RECEPCION',area:'BODEGA',descripcion:'Bodega debe registrar la recepción.'};
 const mover = {codigo:'MOVIMIENTO_FISICO',area:'BODEGA',descripcion:'Bodega puede registrar el destino de las cantidades recibidas.'};
@@ -123,7 +126,7 @@ const cat = {motivos:[{id:1,nombre:'Motivo de prueba'}], responsabilidades:[{id:
   resoluciones:[{id:1,codigo:'NOTA_CREDITO',nombre:'Nota de crédito',aplica_factura:1,requiere_documento:1},
     {id:2,codigo:'REENVIO',nombre:'Reenvío',aplica_factura:1,aplica_guia:1,requiere_documento:1},
     {id:3,codigo:'ANULAR_GUIA',nombre:'Anulación de guía',aplica_guia:1,requiere_documento:0}]};
-let respuestaAcceso = 200, cabecera = null, movimientos = [], recepciones = [], resoluciones = [], ultima = null, lecturasDetalle = 0;
+let respuestaAcceso = ACCESO?.status ?? 200, cabecera = null, movimientos = [], recepciones = [], resoluciones = [], ultima = null, lecturasDetalle = 0, lecturasBandeja = 0;
 const evaluaciones = [];
 const saldoFixture = (documental, controlada=0, efectiva=0) => ({
   estado:documental===0?'NO_REQUERIDO':controlada===0?'PENDIENTE':controlada===documental?'COMPLETADO':'PARCIAL',
@@ -133,6 +136,10 @@ const saldoFixture = (documental, controlada=0, efectiva=0) => ({
 let filtroSolicitado;
 window.fetch = async (url, options) => {
   const solicitudUrl = new URL(url, 'http://localhost');
+  if (solicitudUrl.pathname === '/api/auth/me' && ACCESO) {
+    const menus = ACCESO.status===200 ? [menuDev,menuGeneral] : [menuGeneral];
+    return new Response(JSON.stringify({ok:true,user:{nombre:'Usuario TEST',menus},allMenus:menus}),{headers:{'Content-Type':'application/json'}});
+  }
   const ruta = solicitudUrl.pathname.replace('/api/devoluciones','');
   const scopeSolicitado = solicitudUrl.searchParams.get('scope');
   if (scopeSolicitado !== document.body.dataset.devolucionesContexto) throw new Error('Scope incorrecto');
@@ -153,6 +160,7 @@ window.fetch = async (url, options) => {
       resultados_calidad:{CONFORME:'Conforme',NO_CONFORME:'No conforme',OBSERVADO:'Observado'}};
   } else if (ruta === '/documentos') datos = origen;
   else if (!ruta && options.method === 'GET') {
+    lecturasBandeja++;
     filtroSolicitado = solicitudUrl.searchParams.get('estado_calidad');
     datos = cabecera ? [{...cabecera,acciones_actuales:cabecera.proceso.acciones_actuales}]
       : scopeSolicitado === 'facturacion' ? [] : [{...solicitud,acciones_actuales:procesoArea.acciones_actuales}];
@@ -236,6 +244,20 @@ $asserts = <<<'JS'
   const abrirFila = async () => {q('[data-dev]').click();await esperar(()=>!el('detalle-contenido').hidden,'detalle');};
   let salida;
   try {
+    if (ACCESO) {
+      await esperar(()=>q('#sidebarNav a[href="'+menuGeneral.url+'"]'),'menú general disponible');
+      const enlace = q('#sidebarNav a[title="Devoluciones"]');
+      if (ACCESO.status === 403) {
+        await esperar(()=>el('estado-acceso').textContent.includes('no tiene acceso'),'403 desde URL directa');
+        verificar(!enlace,'sidebar sin Devoluciones para Ventas');
+        verificar(!el('puerta').hidden && el('bandeja').hidden && el('detalle').hidden,'403 oculta todos los datos del módulo');
+        verificar(lecturasBandeja===0,'403 evita consultar la bandeja');
+      } else {
+        await esperar(()=>!el('bandeja').hidden && lecturasBandeja===1,'bandeja de Administración');
+        verificar(enlace?.getAttribute('href')===menuDev.url,'sidebar permite Devoluciones para Administración');
+        verificar(el('puerta').hidden && !el('bandeja').hidden,'Administración ve la bandeja');
+      }
+    } else {
     await esperar(()=>!el('bandeja').hidden && el('resultados').textContent,'bandeja');
     const contextoActual = document.body.dataset.devolucionesContexto;
     const [rotulo, kpi, tab] = {
@@ -431,6 +453,7 @@ $asserts = <<<'JS'
         verificar(el('bandeja').hidden && el('detalle').hidden,'contenido protegido permanece oculto');
       }
     }
+    }
     salida='OK '+n;
   } catch(e) { salida='ERROR '+e.message; }
   const prueba = document.createElement('output');prueba.id='resultado-prueba';prueba.textContent=salida;document.body.append(prueba);
@@ -443,13 +466,18 @@ $html = preg_replace('~<script\b[^>]*>.*?</script>|<link\b[^>]*>~s', '', $html);
 $tokens = file_get_contents($raiz . '/src/assets/styles/tokens.css');
 $dashboard = file_get_contents($raiz . '/src/modulo/ventas/dashboard/dashboard.css');
 $fact = file_get_contents($raiz . '/src/modulo/facturacion/facturacion/facturacion.css');
-$insercion = "<style>$tokens$dashboard$fact$css</style><script>$prueba</script><script type=\"module\">$js</script>";
-$insercion .= '<script type="module">' . $asserts . '</script>';
-$pagina = str_replace('</body>', $insercion . '</body>', $html);
+$sidebar = file_get_contents($raiz . '/src/assets/js/app-sidebar.js');
 $escenarios = [['facturacion', 1440], ['facturacion', 900], ['facturacion', 500],
-    ['ventas', 1440], ['ventas', 500], ['bodega', 900], ['bodega', 500], ['laboratorio', 1440], ['laboratorio', 500]];
-foreach ($escenarios as [$area, $ancho]) {
-    $nombre = "$area-$ancho";
+    ['ventas', 1440], ['ventas', 500], ['bodega', 900], ['bodega', 500], ['laboratorio', 1440], ['laboratorio', 500],
+    ['facturacion', 1440, ['perfil'=>'administracion','status'=>200]], ['ventas', 1440, ['perfil'=>'ventas','status'=>403]]];
+foreach ($escenarios as $escenario) {
+    [$area, $ancho] = $escenario;
+    $acceso = $escenario[2] ?? null;
+    $nombre = "$area-$ancho" . ($acceso ? '-' . $acceso['perfil'] : '');
+    $insercion = "<style>$tokens$dashboard$fact$css</style><script>const ACCESO=" . json_encode($acceso) . ";$prueba</script>";
+    if ($acceso) $insercion .= "<script>$sidebar</script>";
+    $insercion .= '<script type="module">' . $js . '</script><script type="module">' . $asserts . '</script>';
+    $pagina = str_replace('</body>', $insercion . '</body>', $html);
     $path = "$temp/$nombre.html";
     file_put_contents($path, str_replace('data-devoluciones-contexto="facturacion"', "data-devoluciones-contexto=\"$area\"", $pagina));
     $args = [$navegador,'--headless','--window-size=' . $ancho . ',900','--disable-gpu','--disable-background-networking',
@@ -464,7 +492,7 @@ foreach ($escenarios as [$area, $ancho]) {
     if (!preg_match('~<output id="resultado-prueba">([^<]+)~', $salida, $match)) {
         throw new RuntimeException("El navegador no devolvió resultado. Registro en $temp");
     }
-    echo "$area a $ancho px: {$match[1]}\n";
+    echo "$nombre: {$match[1]}\n";
     if (!str_starts_with($match[1], 'OK ')) exit(1);
     $comprobaciones += (int)substr($match[1], 3);
 }

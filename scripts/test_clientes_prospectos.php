@@ -73,6 +73,66 @@ $error = static function (callable $operation, int $status) use ($expect): void 
 };
 
 try {
+    if ($mysql) {
+        require_once __DIR__ . '/auditar_esquema_cp.php';
+        $deltaCp = file_get_contents(__DIR__ . '/../database/migrations/008_cp_columnas_nulas_aditivas.sql');
+        $vacio = auditarEsquemaCp($pdo);
+        $expect($vacio['inventario']['cliente_solicitud']['tabla'],null,'Auditoría identifica esquema vacío');
+        $expect($vacio['grupos_duplicados']['rut_activo_objetivo'],null,'Auditoría distingue control no evaluable');
+        $pdo->exec($deltaCp);
+        $expect(auditarEsquemaCp($pdo),$vacio,'Delta omite tablas ausentes');
+
+        $legacyName = $databaseName . '_auditoria';
+        $server->exec('CREATE DATABASE `' . $legacyName . '` CHARACTER SET utf8mb4');
+        try {
+            $legacy = new PDO('mysql:host=127.0.0.1;port=' . $port . ';dbname=' . $legacyName . ';charset=utf8mb4',
+                (string)env('TEST_CLIENTES_MYSQL_USER','root'), (string)env('TEST_CLIENTES_MYSQL_PASSWORD',''),
+                [PDO::ATTR_ERRMODE=>PDO::ERRMODE_EXCEPTION, PDO::ATTR_EMULATE_PREPARES=>false]);
+            $legacy->exec("CREATE TABLE cliente_solicitud (id INT PRIMARY KEY, tipo VARCHAR(20), estado VARCHAR(20),
+                rut_normalizado VARCHAR(12), correlativo VARCHAR(24), solicitud_origen_id INT, rechazo_comentario TEXT);
+                INSERT INTO cliente_solicitud VALUES (1,'PROSPECTO','BORRADOR','123','PRO-2026-00041',NULL,'Conservar'),
+                (2,'PROSPECTO','RECHAZADA','123','PRO-2026-00042',99,NULL);
+                CREATE TABLE cliente_solicitud_secuencia (anio SMALLINT PRIMARY KEY, ultimo INT);
+                INSERT INTO cliente_solicitud_secuencia VALUES (2026,41);
+                CREATE TABLE cliente_solicitud_ficha (solicitud_id INT PRIMARY KEY, origen_codigo VARCHAR(64),
+                    CONSTRAINT fk_ficha_prueba FOREIGN KEY (solicitud_id) REFERENCES cliente_solicitud(id));
+                INSERT INTO cliente_solicitud_ficha VALUES (1,'CODIGO_EXISTENTE');");
+            $filasOriginales = 'SELECT id,tipo,estado,rut_normalizado,correlativo,solicitud_origen_id,rechazo_comentario FROM cliente_solicitud ORDER BY id';
+            $solicitudesOriginales = $legacy->query($filasOriginales)->fetchAll(PDO::FETCH_ASSOC);
+            $antes = auditarEsquemaCp($legacy);
+            $expect($antes['grupos_duplicados']['rut_activo_objetivo'],1,'Detecta choque de RUT con rechazo apelable');
+            $expect($antes['filas_huerfanas']['cliente_solicitud.solicitud_origen_id → cliente_solicitud.id'],1,'Detecta origen huérfano');
+            $expect($antes['correlativos_maximos'][0]['requiere_revision'],true,'Detecta correlativo sin secuencia comparable');
+            $expect(array_column($antes['claves_foraneas_observadas'],'CONSTRAINT_NAME'),['fk_ficha_prueba'],'Informa FK preexistente');
+            $envAuditoria = array_replace(getenv(), ['CP_AUDIT_PASSWORD'=>(string)env('TEST_CLIENTES_MYSQL_PASSWORD','')]);
+            $proceso = proc_open([PHP_BINARY,__DIR__ . '/auditar_esquema_cp.php','--host=127.0.0.1','--port=' . $port,
+                '--database=' . $legacyName,'--user=' . (string)env('TEST_CLIENTES_MYSQL_USER','root')],
+                [0=>['pipe','r'],1=>['pipe','w'],2=>['pipe','w']],$canales,null,$envAuditoria);
+            if (!is_resource($proceso)) throw new RuntimeException('No se pudo ejecutar la auditoría CLI.');
+            fclose($canales[0]);
+            $salida = stream_get_contents($canales[1]); fclose($canales[1]);
+            $diagnostico = stream_get_contents($canales[2]); fclose($canales[2]);
+            $expect(proc_close($proceso),0,'Auditoría CLI abre transacción de solo lectura: ' . $diagnostico);
+            $expect(json_decode($salida,true,512,JSON_THROW_ON_ERROR),$antes,'CLI y auditoría de esquema parcial coinciden');
+            $legacy->exec('SET SESSION group_concat_max_len=64');
+            $legacy->exec($deltaCp);
+            $expect((int)$legacy->query('SELECT @@SESSION.group_concat_max_len')->fetchColumn(),64,'Delta restaura el límite de concatenación de la sesión');
+            $despues = auditarEsquemaCp($legacy);
+            $expect(array_keys(array_diff_key($despues['inventario']['cliente_solicitud']['columnas'],
+                $antes['inventario']['cliente_solicitud']['columnas'])), ['apelable_hasta','apelacion_comentario','apelacion_resuelta_en',
+                'apelacion_resultado','apelada_en','ciclo_comercial_id','rechazado_en','rechazado_por','rechazado_por_nombre',
+                'rechazo_motivo_codigo','rechazo_motivo_texto','solicitud_anterior_id'],'Delta agrega solo columnas nulas faltantes');
+            $expect($legacy->query('SELECT rechazo_comentario FROM cliente_solicitud WHERE id=1')->fetchColumn(),'Conservar','Delta conserva comentario previo');
+            $expect($legacy->query($filasOriginales)->fetchAll(PDO::FETCH_ASSOC),$solicitudesOriginales,'Conserva todas las columnas preexistentes de solicitudes');
+            $expect($legacy->query('SELECT origen_codigo FROM cliente_solicitud_ficha WHERE solicitud_id=1')->fetchColumn(),'CODIGO_EXISTENTE','Delta conserva código de ficha');
+            $expect($despues['secuencias'],$antes['secuencias'],'Delta conserva secuencia');
+            $legacy->exec($deltaCp);
+            $expect(auditarEsquemaCp($legacy),$despues,'Segunda aplicación del delta es idempotente');
+        } finally {
+            $legacy = null;
+            $server->exec('DROP DATABASE `' . $legacyName . '`');
+        }
+    }
     $pdo->exec('CREATE TABLE usuario (id BIGINT PRIMARY KEY,nombre VARCHAR(255),email VARCHAR(254),area VARCHAR(100),is_active INT)');
     $pdo->exec("INSERT INTO usuario VALUES (11,'Vendedor prueba','vendedor@example.test','PRODUCTOS_QUIMICOS',1),
         (12,'Otro vendedor','otro@example.test','TRATAMIENTO_AGUA',1),(13,'Vendedor adicional','adicional@example.test','QUIMICOS',1),
@@ -778,6 +838,18 @@ PHP;
         $results = $parallel(['77777777-7','77777777-7'],'FICHA');
         $statuses = array_column($results,'status'); sort($statuses);
         $expect($statuses,[200,409],'RUT Ficha concurrente protegido');
+        $auditoriaCompleta = auditarEsquemaCp($pdo);
+        $contrato = json_decode(file_get_contents(__DIR__ . '/../database/cp_esquema_requerido.json'),true,512,JSON_THROW_ON_ERROR);
+        foreach (array_keys($contrato) as $tabla) {
+            $inventario = $auditoriaCompleta['inventario'][$tabla];
+            // El upgrade de la secuencia conserva los tipos con signo del esquema legado de la prueba.
+            $tiposLegados = $tabla === 'cliente_solicitud_secuencia' ? ['anio','ultimo'] : [];
+            $expect([$inventario['columnas_faltantes'],array_keys($inventario['tipos_o_atributos_distintos']),
+                $inventario['indices_requeridos_sin_equivalente']],[[],$tiposLegados,[]], 'Contrato de esquema instalado ' . $tabla);
+        }
+        $expect(array_sum($auditoriaCompleta['grupos_duplicados']),0,'Esquema instalado sin colisiones de unicidad');
+        $pdo->exec($deltaCp);
+        $expect(auditarEsquemaCp($pdo),$auditoriaCompleta,'Delta no altera el esquema completo ni sus datos auditados');
     }
     echo "OK: $checks verificaciones (" . ($mysql ? 'MySQL, migración original' : 'SQLite, migración adaptada al dialecto') . "). Sin Softland ni correo real.\n";
 } finally {

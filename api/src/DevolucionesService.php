@@ -2,6 +2,7 @@
 declare(strict_types=1);
 
 require_once __DIR__ . '/DevolucionesSoftlandService.php';
+require_once __DIR__ . '/DevolucionesAccess.php';
 
 final class DevolucionesService
 {
@@ -1047,6 +1048,9 @@ final class DevolucionesService
 
     public function validarScope(array $actor, mixed $scope): ?string
     {
+        if (!DevolucionesAccess::permite($actor)) {
+            throw new RuntimeException('Sin permiso para acceder a Devoluciones.', 403);
+        }
         if ($scope === null) return null;
         $roles = match ($scope) {
             'facturacion' => ['facturacion','administracion','admin','gerencia'],

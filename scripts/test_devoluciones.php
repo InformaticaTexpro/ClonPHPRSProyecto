@@ -25,6 +25,10 @@ if (($argv[1] ?? '') === '--softland') {
     }
 }
 
+// Las pruebas de negocio conservan el modo anterior. La matriz HTTP configura su propia lista.
+unset($_ENV['DEVOLUCIONES_ALLOWED_PROFILES']);
+putenv('DEVOLUCIONES_ALLOWED_PROFILES');
+
 $admin = (new Database())->mysql();
 $schema = 'test_devoluciones_' . bin2hex(random_bytes(8));
 $original = $_ENV['DB_NAME'] ?? null;
@@ -158,7 +162,7 @@ function paralelos(string $schema, string ...$folios): array
     }
 }
 
-function peticion(string $base, string $ruta, ?string $token = null, array|string|null $envio = null): array
+function peticion(string $base, string $ruta, ?string $token = null, array|string|null $envio = null, ?string $metodo = null): array
 {
     $curl = curl_init($base . $ruta);
     curl_setopt_array($curl, [CURLOPT_RETURNTRANSFER=>true, CURLOPT_CONNECTTIMEOUT_MS=>250, CURLOPT_TIMEOUT=>4, CURLOPT_PROXY=>'']);
@@ -166,10 +170,92 @@ function peticion(string $base, string $ruta, ?string $token = null, array|strin
     if (is_string($envio)) $cabeceras[] = 'Content-Type: application/json';
     if ($cabeceras) curl_setopt($curl, CURLOPT_HTTPHEADER, $cabeceras);
     if ($envio !== null) curl_setopt($curl, CURLOPT_POSTFIELDS, $envio);
+    if ($metodo !== null) curl_setopt($curl, CURLOPT_CUSTOMREQUEST, $metodo);
     $body = curl_exec($curl);
     $status = (int)curl_getinfo($curl, CURLINFO_RESPONSE_CODE);
     curl_close($curl);
     return [$status, $body];
+}
+
+function probarAllowlist(string $base, string $tokenSecret, string $config, PDO $pdo, int $id, string $adjunto): void
+{
+    global $comprobaciones;
+    $pdo->exec("INSERT INTO usuario (id,nombre,email,area,is_admin) VALUES
+        (9,'Gerencia prueba','gerencia@example.invalid','gerencia',0), (10,'Admin prueba','perfiladmin@example.invalid','admin',0),
+        (11,'Admin sistema','sistema@example.invalid','otro',1), (12,'Área sin perfil','legacy@example.invalid','administracion',0);
+        INSERT INTO perfil (id,codigo,activo,nombre,descripcion) VALUES (2,'facturacion',1,'Facturación',''), (3,'ventas',1,'Ventas',''), (4,'administracion',1,'Administración',''),
+        (5,'laboratorio',1,'Laboratorio',''), (6,'gerencia',1,'Gerencia',''), (7,'admin',1,'Admin','');
+        INSERT INTO usuario_perfil VALUES (1,2,1),(2,3,1),(4,4,1),(7,5,1),(9,6,1),(10,7,1),(12,4,0);");
+
+    $migracion = file_get_contents(dirname(__DIR__) . '/database/migrations/007_devoluciones_calidad_accesos_aditivos.sql');
+    $pdo->exec($migracion);
+    $pdo->exec("UPDATE menu SET nombre='Devoluciones personalizada' WHERE codigo='bodega_devoluciones';
+        INSERT INTO perfil_menu SELECT 3,id,0 FROM menu WHERE codigo='facturacion_devoluciones';
+        INSERT INTO usuario_menu SELECT 1,id,1 FROM menu WHERE codigo='facturacion_devoluciones';");
+    $menusAntes = $pdo->query('SELECT * FROM menu ORDER BY id')->fetchAll();
+    $permisosAntes = $pdo->query('SELECT * FROM perfil_menu ORDER BY perfil_id,menu_id')->fetchAll();
+    $tablasOperativas = ['devolucion','devolucion_historial','devolucion_calidad_evaluacion','devolucion_correlativo'];
+    $consultas = array_map(static fn(string $tabla): string => "SELECT * FROM $tabla ORDER BY 1", $tablasOperativas);
+    $operacion = static fn(): array => array_map(static fn(string $sql): array => $pdo->query($sql)->fetchAll(), $consultas);
+    $operacionAntes = $operacion();
+    $pdo->exec(file_get_contents(dirname(__DIR__) . '/database/migrations/002_devoluciones_nucleo.sql'));
+    $pdo->exec($migracion);
+    comprobar($menusAntes === $pdo->query('SELECT * FROM menu ORDER BY id')->fetchAll(), 'migración respeta menús personalizados');
+    comprobar($permisosAntes === $pdo->query('SELECT * FROM perfil_menu ORDER BY perfil_id,menu_id')->fetchAll(), 'migración conserva permisos previos incluso inactivos');
+    comprobar($operacionAntes === $operacion(), 'reaplicar migraciones conserva expedientes, historiales, Calidad y correlativos');
+    comprobar((int)$pdo->query("SELECT COUNT(*) FROM menu WHERE codigo LIKE '%_devoluciones'")->fetchColumn() === 4, 'cuatro entradas sin duplicados');
+
+    $actores = [1=>'facturacion',2=>'ventas',3=>'bodega',4=>'administracion',7=>'laboratorio',9=>'gerencia',10=>'admin',11=>'is_admin'];
+    $tokens = [];
+    foreach ($actores + [12=>'area_sin_perfil'] as $usuario=>$perfil) {
+        $tokens[$usuario] = Security::jwt_encode_session(['sub'=>$usuario], $tokenSecret);
+    }
+    $auth = str_replace('/api/devoluciones', '/api/auth', $base);
+    $modo = $comprobaciones;
+    foreach ([
+        'LOCAL explícito' => ['administracion,admin,facturacion,gerencia,ventas,bodega,laboratorio', array_keys($actores)],
+        'VPS inicial' => [' administracion , ADMIN ', [4,10,11]],
+        'VPS con Facturación' => ['administracion,admin,facturacion', [1,4,10,11]],
+    ] as $nombre=>[$allowlist,$permitidos]) {
+        file_put_contents($config, $allowlist);
+        foreach ($actores as $usuario=>$perfil) {
+            $permitido = in_array($usuario, $permitidos, true);
+            $scope = in_array($perfil,['ventas','bodega','laboratorio'],true) ? $perfil : 'facturacion';
+            comprobar(peticion($base, '/contexto?scope=' . $scope, $tokens[$usuario])[0] === ($permitido ? 200 : 403), "$nombre contexto $perfil");
+            [$status, $body] = peticion($auth, '/me', $tokens[$usuario]);
+            $respuesta = json_decode($body, true, 512, JSON_THROW_ON_ERROR);
+            $filtrar = static fn(array $menus): array => array_filter($menus, [DevolucionesAccess::class,'esMenu']);
+            comprobar($status === 200 && (bool)$filtrar($respuesta['user']['menus']) === $permitido
+                && (bool)$filtrar($respuesta['allMenus']) === $permitido
+                && (bool)$filtrar($respuesta['user']['menus_directos']) === ($usuario === 1 && $permitido), "$nombre menús $perfil (HTTP $status)");
+            comprobar(in_array('general', array_column($respuesta['allMenus'], 'codigo'), true), "$nombre conserva menú ajeno para $perfil");
+        }
+        if ($nombre === 'VPS inicial') {
+            foreach (['/','/catalogos','/documentos',"/$id","/$id/historial","/$id/recepciones","/$id/movimientos",
+                "/$id/resoluciones","/$id/adjuntos",$adjunto,'/?scope=ventas','/?scope=bodega','/?scope=laboratorio','/?scope=facturacion',
+                '/contexto?scope=invalido'] as $ruta) {
+                comprobar(peticion($base, $ruta, $tokens[1])[0] === 403, "VPS deniega GET $ruta antes de operar");
+            }
+            foreach (['asignar','respaldos','respaldos/1/responder','revisar','autorizar','rechazar','anular','recepciones',
+                'movimientos','resolucion','cerrar','adjuntos','calidad'] as $accion) {
+                comprobar(peticion($base, "/$id/$accion", $tokens[1], '{}')[0] === 403, "VPS deniega POST $accion antes de operar");
+            }
+            comprobar(peticion($base, '/', $tokens[1], '{}')[0] === 403, 'VPS deniega POST de creación');
+            foreach (['PUT','PATCH'] as $metodo) {
+                comprobar(peticion($base, "/$id", $tokens[1], '{}', $metodo)[0] === 403, "VPS deniega $metodo del expediente");
+            }
+            comprobar(peticion($base, '/contexto', $tokens[12])[0] === 403, 'área administrativa sin perfil activo no sustituye la allowlist');
+            comprobar(peticion($base, '/contexto?scope=bodega', $tokens[4])[0] === 403, 'allowlist no amplía scopes existentes');
+            comprobar(peticion($base, $adjunto, $tokens[4])[0] === 200, 'administración autorizada descarga el mismo adjunto');
+        }
+        echo $nombre, ': ', $comprobaciones - $modo, " comprobaciones de acceso correctas.\n";
+        $modo = $comprobaciones;
+    }
+    file_put_contents($config, '');
+    comprobar(peticion($base, '/contexto?scope=ventas', $tokens[2])[0] === 200, 'configuración vacía conserva el acceso previo');
+    file_put_contents($config, ', ,');
+    comprobar(peticion($base, '/contexto?scope=facturacion', $tokens[4])[0] === 403, 'configuración sin códigos no se abre por error');
+    comprobar(peticion($base, '/contexto?scope=facturacion', $tokens[11])[0] === 200, 'is_admin conserva acceso con configuración sin códigos');
 }
 
 function probarHttp(string $schema, PDO $pdo, int $id, int $itemId, int $otroDev, int $guiaParcial, int $tipoAnulacion, array $calidad): void
@@ -183,6 +269,7 @@ function probarHttp(string $schema, PDO $pdo, int $id, int $itemId, int $otroDev
     if (!mkdir($dir, 0700)) throw new RuntimeException('No se pudo crear la carpeta temporal de prueba.');
     $router = $dir . DIRECTORY_SEPARATOR . 'router.php';
     $storage = $dir . DIRECTORY_SEPARATOR . 'adjuntos';
+    $config = $dir . DIRECTORY_SEPARATOR . 'allowlist.txt';
     $bootstrap = var_export(dirname(__DIR__) . '/api/bootstrap.php', true);
     $servidor = null;
     try {
@@ -190,10 +277,14 @@ function probarHttp(string $schema, PDO $pdo, int $id, int $itemId, int $otroDev
             $_ENV['DB_NAME'] = (string)getenv('DEV_TEST_SCHEMA');
             $_ENV['JWT_SECRET'] = (string)getenv('DEV_TEST_JWT');
             $_ENV['DEVOLUCIONES_STORAGE_DIR'] = (string)getenv('DEV_TEST_STORAGE');
+            $_ENV['SOFTLAND_DB_HOST'] = '';
+            $allowlist = (string)getenv('DEV_TEST_ALLOWLIST_FILE');
+            if (is_file($allowlist)) $_ENV['DEVOLUCIONES_ALLOWED_PROFILES'] = file_get_contents($allowlist);
+            else { unset($_ENV['DEVOLUCIONES_ALLOWED_PROFILES']); putenv('DEVOLUCIONES_ALLOWED_PROFILES'); }
             (new ApiApplication())->run();
             PHP);
         $secret = bin2hex(random_bytes(32));
-        $env = array_replace(getenv(), ['DEV_TEST_SCHEMA'=>$schema, 'DEV_TEST_JWT'=>$secret, 'DEV_TEST_STORAGE'=>$storage]);
+        $env = array_replace(getenv(), ['DEV_TEST_SCHEMA'=>$schema, 'DEV_TEST_JWT'=>$secret, 'DEV_TEST_STORAGE'=>$storage, 'DEV_TEST_ALLOWLIST_FILE'=>$config]);
         $servidor = proc_open([PHP_BINARY, '-d', 'upload_tmp_dir=' . $dir, '-d', 'display_errors=0', '-S', $host, $router], [
             0=>['pipe','r'], 1=>['file', $dir . '/http.out', 'w'], 2=>['file', $dir . '/http.err', 'w'],
         ], $canales, null, $env);
@@ -209,8 +300,9 @@ function probarHttp(string $schema, PDO $pdo, int $id, int $itemId, int $otroDev
         $ajeno = Security::jwt_encode_session(['sub'=>5], $secret);
         $tokenLab = Security::jwt_encode_session(['sub'=>7], $secret);
         $tokenBodega = Security::jwt_encode_session(['sub'=>3], $secret);
+        $menusAntes = $pdo->query('SELECT * FROM menu ORDER BY id')->fetchAll();
         comprobar(peticion($base, '/catalogos', $token)[0] === 200, 'ruta API registrada y autentica Facturación');
-        comprobar((int)$pdo->query('SELECT COUNT(*) FROM menu')->fetchColumn() === 0, 'autenticación de Devoluciones lee los menús');
+        comprobar($pdo->query('SELECT * FROM menu ORDER BY id')->fetchAll() === $menusAntes, 'autenticación de Devoluciones lee los menús');
         [$status, $body] = peticion($base, '/contexto', $token);
         comprobar($status === 200 && json_decode($body, true, 512, JSON_THROW_ON_ERROR)['datos']['puede_crear'], 'contexto de interfaz autenticado');
         [$status, $body] = peticion($base, '/?folio_origen=101', $token);
@@ -263,6 +355,7 @@ function probarHttp(string $schema, PDO $pdo, int $id, int $itemId, int $otroDev
         comprobar($status === 201 && $evaluacion['cantidad_documental_controlada'] === '5.0000'
             && $evaluacion['cantidad_efectiva'] === '3.5000' && $evaluacion['registrado_por_usuario_id'] === 7,
             'API de Laboratorio registra la primera evaluación parcial con usuario de sesión');
+        probarAllowlist($base, $secret, $config, $pdo, $id, $ruta);
     } finally {
         if (is_resource($servidor)) {
             proc_terminate($servidor);
@@ -270,7 +363,7 @@ function probarHttp(string $schema, PDO $pdo, int $id, int $itemId, int $otroDev
         }
         foreach (glob($storage . DIRECTORY_SEPARATOR . '*.bin') ?: [] as $archivo) unlink($archivo);
         if (is_dir($storage)) rmdir($storage);
-        foreach ([$router, $dir . '/http.out', $dir . '/http.err'] as $archivo) if (is_file($archivo)) unlink($archivo);
+        foreach ([$router, $config, $dir . '/http.out', $dir . '/http.err'] as $archivo) if (is_file($archivo)) unlink($archivo);
         rmdir($dir);
     }
 }
@@ -285,13 +378,14 @@ try {
         id BIGINT PRIMARY KEY, nombre VARCHAR(150), email VARCHAR(254), area VARCHAR(40),
         is_active TINYINT NOT NULL DEFAULT 1, is_admin TINYINT NOT NULL DEFAULT 0
     ) ENGINE=InnoDB;
-    CREATE TABLE perfil (id INT PRIMARY KEY, codigo VARCHAR(40), activo TINYINT, nombre VARCHAR(100), descripcion VARCHAR(150));
+    CREATE TABLE perfil (id INT AUTO_INCREMENT PRIMARY KEY, codigo VARCHAR(40) UNIQUE, activo TINYINT, nombre VARCHAR(100),
+        descripcion VARCHAR(150), area VARCHAR(40), es_base TINYINT NOT NULL DEFAULT 0);
     CREATE TABLE usuario_perfil (usuario_id BIGINT, perfil_id INT, activo TINYINT);
     CREATE TABLE usuario_vendedor (usuario_id BIGINT, cod_vendedor VARCHAR(30), tipo CHAR(1));
-    CREATE TABLE menu (id INT PRIMARY KEY, codigo VARCHAR(60), nombre VARCHAR(100), url VARCHAR(255), icono VARCHAR(100),
+    CREATE TABLE menu (id INT AUTO_INCREMENT PRIMARY KEY, codigo VARCHAR(60) UNIQUE, nombre VARCHAR(100), url VARCHAR(255), icono VARCHAR(100),
         grupo VARCHAR(50), orden INT, activo TINYINT);
     CREATE TABLE usuario_menu (usuario_id BIGINT, menu_id INT, activo TINYINT);
-    CREATE TABLE perfil_menu (perfil_id INT, menu_id INT, activo TINYINT);
+    CREATE TABLE perfil_menu (perfil_id INT, menu_id INT, activo TINYINT, PRIMARY KEY (perfil_id,menu_id));
     INSERT INTO usuario (id,nombre,email,area) VALUES
         (1,'Facturación prueba','facturacion@example.invalid','facturacion'),
         (2,'Ventas prueba','ventas@example.invalid','ventas'),
@@ -301,16 +395,27 @@ try {
         (6,'Ejecutivo prueba','ejecutivo@example.invalid','facturacion'),
         (7,'Laboratorio prueba','laboratorio@example.invalid','laboratorio'),
         (8,'Laboratorio alterno','laboratorio2@example.invalid','laboratorio');
-    INSERT INTO perfil VALUES (1,'bodega',1,'Bodega','Perfil de prueba');
+    INSERT INTO perfil (id,codigo,activo,nombre,descripcion) VALUES (1,'bodega',1,'Bodega','Perfil de prueba');
     INSERT INTO usuario_perfil VALUES (3,1,1);
     INSERT INTO usuario_vendedor VALUES (2,'09','P'), (5,'99','P');");
     $migrations = dirname(__DIR__) . '/database/migrations/';
     $catalogos = file_get_contents($migrations . '001_devoluciones_catalogos.sql');
+    $catalogosAditivos = file_get_contents($migrations . '006_devoluciones_catalogos_aditivos.sql');
+    $pdo->exec($catalogosAditivos);
+    comprobar((int)$pdo->query("SELECT COUNT(*) FROM devolucion_motivo")->fetchColumn() === 6, 'migración aditiva crea los catálogos en esquema nuevo');
     $pdo->exec($catalogos);
     $pdo->exec(file_get_contents($migrations . '002_devoluciones_nucleo.sql'));
     $pdo->exec($catalogos);
     $tablas = $pdo->query("SHOW TABLES LIKE 'devolucion%'")->fetchAll(PDO::FETCH_COLUMN);
     comprobar(count($tablas) === 17, '17 tablas en MariaDB y seeds reaplicables');
+    $pdo->exec("UPDATE devolucion_motivo SET nombre='Etiqueta personalizada', activo=0 WHERE codigo='DEV01';");
+    $motivosAntes = $pdo->query('SELECT * FROM devolucion_motivo ORDER BY id')->fetchAll();
+    $pdo->exec($catalogosAditivos);
+    $pdo->exec($catalogosAditivos);
+    comprobar($motivosAntes === $pdo->query('SELECT * FROM devolucion_motivo ORDER BY id')->fetchAll(), 'catálogos aditivos conservan registros personalizados');
+    $pdo->exec($catalogos);
+    $pdo->exec("UPDATE devolucion_motivo SET activo=1 WHERE codigo='DEV01';");
+    $pdo->exec(file_get_contents($migrations . '007_devoluciones_calidad_accesos_aditivos.sql'));
     $migracionCalidad = file_get_contents($migrations . '005_devoluciones_control_calidad.sql');
     $pdo->exec($migracionCalidad);
     $pdo->exec($migracionCalidad);
