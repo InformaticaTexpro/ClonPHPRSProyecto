@@ -28,10 +28,10 @@ const releaseCases=[
 ];
 const releaseRows=releaseCases.map(([estado,solicitud],index)=>{
  const id=101+index;
- return {...initial,id,estado:solicitud,ciclo:{id:201+index,estado,solicitud_origen_id:id,rut_original:initial.rut_original}};
+ return {...initial,id,estado:solicitud,tipo_precio:'Santiago',ciclo:{id:201+index,estado,solicitud_origen_id:id,rut_original:initial.rut_original}};
 });
 const releases=[];
-let row={...initial,estado:gestion?'PENDIENTE':'BORRADOR'}, savedInternal=null, savedResponsible=null, listReads=0, summaries=0, writes=0, nextError=false, lookupActive=null, lookupOrigin=null, sourceSnapshot=null, nextFichaId=2, cliSequence=0;
+let row={...initial,estado:gestion?'PENDIENTE':'BORRADOR',tipo_precio:gestion?'Santiago':null}, savedInternal=null, savedResponsible=null, listReads=0, summaries=0, writes=0, nextError=false, lookupActive=null, lookupOrigin=null, sourceSnapshot=null, nextFichaId=2, cliSequence=0;
 const responsible={id:1,nombre:'Responsable TEST',email:'test@example.test',recibe_prospecto:1,recibe_ficha:1,recibe_correo:1,activo:1};
 const catalogs={ORIGEN:[{id:10,tipo:'ORIGEN',codigo:'WEB_TEST',nombre:'Web de prueba API',orden:1,activo:1,puede_eliminar:1},{id:11,tipo:'ORIGEN',codigo:'USADO',nombre:'Origen utilizado',orden:2,activo:1,puede_eliminar:0}],RUBRO:[{id:20,tipo:'RUBRO',codigo:'METALURGICA',nombre:'Metalúrgica',orden:1,activo:1,puede_eliminar:1},{id:21,tipo:'RUBRO',codigo:'OTROS',nombre:'Otros',orden:2,activo:1,puede_eliminar:1}],FORMA_PAGO:[{id:30,tipo:'FORMA_PAGO',codigo:'CONTADO',nombre:'Contado',orden:1,activo:1,puede_eliminar:1}]};
 window.fetch=async(url,options={})=>{
@@ -118,6 +118,7 @@ $checks = <<<'JS'
      await wait(()=>$(dialogId)?.open&&idle());
      const detailAction=$(dialogId).querySelector('#releaseCycle');
      assert(expected?!!detailAction&&!detailAction.disabled:!detailAction,'Liberar cliente en detalle: '+estado);
+     if(!authorized&&estado==='EN_TRAMITE')assert([...$(dialogId).querySelectorAll('dt')].some(dt=>dt.textContent==='Precio'&&dt.nextElementSibling.textContent==='Santiago'),'Precio en detalle comercial del vendedor');
      if(authorized)$('closeDetail').click();
      else $(dialogId).querySelector('[data-close-cycle]').click();
    }
@@ -144,6 +145,8 @@ $checks = <<<'JS'
  assert($('sellerCode').options.length===3&&$('sellerCode').value==='246','Códigos vendedor');
  assert(!document.querySelector('.help-panel'),'Sin recuadro lateral');
  await openRow();assert(!$('businessName').disabled,'Borrador editable');assert(!$('requestHistory').querySelector('img'),'Historial escapa HTML');
+ assert($('prospectPrice').required&&[...$('prospectPrice').options].map(option=>option.value).join('|')==='|Santiago|Provincia','Select Precio obligatorio con opciones permitidas');
+ assert([...$('prospectFields').children].map(field=>field.querySelector('input,select,textarea').id).join('|')==='rut|businessName|contactName|contactEmail|phone|prospectPrice|products|observations','Orden de campos de Prospecto');
  for(const [rut,expected] of [['141560646','14.156.064-6'],['14.156.064-6','14.156.064-6'],['1000005k','1.000.005-K']]){
    $('rut').value=rut;$('rut').dispatchEvent(new Event('blur'));
    assert($('rut').value===expected&&$('rutHelp').textContent==='RUT válido','Formato RUT '+rut);
@@ -160,19 +163,29 @@ $checks = <<<'JS'
  for(const id of ['rut','businessName','contactName','contactEmail','phone','products','observations'])assert($(id).value==='','Limpia '+id+' tras guardar');
  assert($('sellerName').value==='Vendedor TEST'&&$('sellerCode').value==='246','Mantiene vendedor y vuelve a Principal');
  assert(listReads>beforeLists&&summaries>beforeKpis,'Refresca listado y KPI al guardar');await accept();
- await openRow();$('btnSend').click();await modal('Solicitud enviada correctamente');
+ await openRow();assert($('prospectPrice').value==='','El borrador conserva Precio vacío');
+ const beforeMissingPrice=writes;$('btnSend').click();assert(!$('prospectPrice').checkValidity()&&writes===beforeMissingPrice,'Envío sin Precio bloqueado');
+ $('prospectPrice').value='Provincia';$('btnSend').click();await modal('Solicitud enviada correctamente');
  assert($('feedbackText').textContent.includes('PRO-2026-00001'),'Muestra correlativo');
  for(const id of ['rut','businessName','contactName','contactEmail','phone','products','observations'])assert($(id).value==='','Limpia '+id+' tras enviar');
  assert($('sellerCode').value==='246','Principal tras enviar');await accept();
  await openRow();assert($('businessName').disabled&&$('btnSend').hidden,'Pendiente solo lectura');
- row.estado='COMPLETADA';await openRow();assert(!$('createFicha').hidden,'Crear Ficha disponible');
+ assert($('prospectPrice').disabled&&$('prospectPrice').value==='Provincia','Detalle de Prospecto conserva Precio');
+ row.estado='OBSERVADA';await openRow();assert(!$('prospectPrice').disabled&&$('prospectPrice').value==='Provincia','Prospecto observado conserva Precio editable');
+ row.estado='COMPLETADA';row.pendiente_ficha=true;$('btnRefresh').click();await wait(idle);
+ assert($('requestsBody').textContent.includes('Convertido · Pendiente de Ficha'),'Prospecto convertido pendiente de Ficha se identifica');
+ await openRow();assert(!$('createFicha').hidden,'Crear Ficha disponible');
  sourceSnapshot={...row};const beforePreview=writes;
  $('createFicha').click();await wait(()=>!$('fichaSection').hidden&&idle());
  assert(writes===beforePreview&&row.tipo==='PROSPECTO','Precargar no crea registro ni correlativo');
  assert($('rut').readOnly,'RUT heredado fijo');assert($('businessName').value===sourceSnapshot.razon_social,'Precarga Ficha');
+ assert($('prospectPrice').disabled&&!$('f_tipo_precio').disabled&&$('f_tipo_precio').value==='Provincia','Ficha precarga Precio y permite editarlo');
  const columns=getComputedStyle($('fichaIdentity')).gridTemplateColumns.split(' ').length;
  assert(columns===(innerWidth<=600?1:innerWidth<=1199?2:3),'Columnas responsive de Ficha');
  assert($('originBanner').textContent.includes(sourceSnapshot.correlativo)&&$('originAux').value==='AUX-TEST','Muestra origen y CodAux');
+ $('originBanner').querySelector('[data-view-origin]').click();await wait(()=>$('fichaSection').hidden&&idle());
+ assert($('formStatus').textContent.includes(sourceSnapshot.correlativo),'Ver Prospecto origen abre el detalle');
+ $('createFicha').click();await wait(()=>!$('fichaSection').hidden&&idle());
  assert($('f_encargado_compras').value===sourceSnapshot.contacto_nombre&&$('f_email_compras').value===sourceSnapshot.contacto_email,'Precarga contacto de compras');
  assert(!$('bankDetails').open,'Banco opcional colapsado');
  const fillFicha=()=>{for(const [key,spec] of Object.entries(SCHEMA.campos_ficha)){
@@ -213,6 +226,7 @@ $checks = <<<'JS'
  assert(document.querySelector('#requestsBody tr').classList.contains('state-pendiente'),'Pendiente prioritario');
  assert(getComputedStyle(document.querySelector('#requestsBody tr td')).fontWeight==='600','Pendiente destacado');
  await openRow();assert($('requestDetail').textContent.includes('<Cliente TEST>'),'Detalle seguro');
+ assert([...$('requestDetail').querySelectorAll('dt')].some(dt=>dt.textContent==='Precio'&&dt.nextElementSibling.textContent==='Santiago'),'Cobranzas ve Precio en el detalle');
  const rect=$('detailDialog').getBoundingClientRect();
  assert(Math.abs(rect.left+rect.width/2-innerWidth/2)<10&&Math.abs(rect.top+rect.height/2-innerHeight/2)<10,'Modal centrado');
  assert(rect.width<=innerWidth&&rect.height<=innerHeight*.91,'Modal responsive');

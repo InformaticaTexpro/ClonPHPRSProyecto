@@ -3,8 +3,8 @@ window.ClientesProspectos = (() => {
   const $ = id => document.getElementById(id);
   const esc = value => String(value ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
   const estados = ['BORRADOR','PENDIENTE','EN_REVISION','OBSERVADA','COMPLETADA','ANULADA','RECHAZADA'];
-  const fields = {sellerCode:'codigo_vendedor',rut:'rut_original',businessName:'razon_social',contactName:'contacto_nombre',contactEmail:'contacto_email',phone:'telefono',products:'productos_interes',observations:'observacion_vendedor'};
-  const labels = {correlativo:'N° solicitud',estado:'Estado',vendedor_nombre:'Vendedor',vendedor_email:'Email vendedor',codigo_vendedor:'Código vendedor',rut_original:'RUT',razon_social:'Razón social',contacto_nombre:'Nombre del contacto',contacto_email:'Correo del contacto',telefono:'Teléfono del contacto',productos_interes:'Productos o línea de interés',observacion_vendedor:'Observaciones',codigo_auxiliar_softland:'Código Auxiliar Softland',procesado_por_nombre:'Procesado por',creado_en:'Fecha',enviado_en:'Enviada',completado_en:'Completada'};
+  const fields = {sellerCode:'codigo_vendedor',rut:'rut_original',businessName:'razon_social',prospectPrice:'tipo_precio',contactName:'contacto_nombre',contactEmail:'contacto_email',phone:'telefono',products:'productos_interes',observations:'observacion_vendedor'};
+  const labels = {correlativo:'N° solicitud',estado:'Estado',vendedor_nombre:'Vendedor',vendedor_email:'Email vendedor',codigo_vendedor:'Código vendedor',rut_original:'RUT',razon_social:'Razón social',tipo_precio:'Precio',contacto_nombre:'Nombre del contacto',contacto_email:'Correo del contacto',telefono:'Teléfono del contacto',productos_interes:'Productos o línea de interés',observacion_vendedor:'Observaciones',codigo_auxiliar_softland:'Código Auxiliar Softland',procesado_por_nombre:'Procesado por',creado_en:'Fecha',enviado_en:'Enviada',completado_en:'Completada'};
   let gestion, context, selected = null, page = 1, total = 0, busy = false, activeType = 'PROSPECTO', originDraft = null, checkedFichaRut = '';
   const fichaGroups = [
     ['IDENTIFICACIÓN DEL CLIENTE',['giro','nombre_fantasia','tipo_empresa','rubro','rubro_otro','origen_canal']],
@@ -20,7 +20,8 @@ window.ClientesProspectos = (() => {
   const optionLabel = value => ({'EMPRESA':'Empresa','P NATURAL':'Persona Natural','SOLO FACTURA':'Solo Factura','O/C FACTURA':'O/C Factura','OC Y GUIA':'OC y Guía','O/C GUIA Y HES':'O/C Guía y HES','Sin Clasificar':'Sin clasificar'})[value] || value;
   const request = window.fetch.bind(window);
   const label = state => String(state).replaceAll('_',' ');
-  const requestStatus=row=>row.apelacion_en_tramite?'EN REVISIÓN · APELACIÓN':label(row.estado);
+  const requestStatus=row=>row.pendiente_ficha?'Convertido · Pendiente de Ficha':row.apelacion_en_tramite?'EN REVISIÓN · APELACIÓN':label(row.estado);
+  const originButton='<button type="button" class="btn-secondary-design" data-view-origin>Ver Prospecto origen</button>';
   const loginUrl = () => '/src/modulo/varios/login/index.php?returnUrl=' + encodeURIComponent(location.pathname + location.search + location.hash);
   const scrollLock = () => document.documentElement.classList.toggle('module-modal-open',!!document.querySelector('dialog[open]'));
   function feedback({type='success',title,message='',buttons=[{label:'Aceptar',value:true,primary:true}]}) {
@@ -131,7 +132,7 @@ window.ClientesProspectos = (() => {
     }).join('');
     (activeType==='FICHA' ? $('fichaIdentity') : $('prospectFields')).prepend(...identity);
     $('prospectData').hidden=activeType==='FICHA';
-    $('prospectData').querySelectorAll('input,textarea').forEach(el=>{el.disabled=readonly || activeType==='FICHA';});
+    $('prospectData').querySelectorAll('input,select,textarea').forEach(el=>{el.disabled=readonly || activeType==='FICHA';});
     identity.forEach(field=>field.querySelector('input').disabled=readonly);
     $('fichaSection').hidden = activeType !== 'FICHA';
     $('fichaFields').querySelectorAll('input,select').forEach(el=>{el.disabled=readonly || activeType !== 'FICHA';});
@@ -244,7 +245,15 @@ window.ClientesProspectos = (() => {
     const hasOrigin=!!row?.solicitud_origen_id;
     $('originInfo').hidden=!hasOrigin;$('originBanner').hidden=!hasOrigin;
     $('originBanner').textContent=hasOrigin?'Ficha originada desde '+(row.origen_correlativo||'#'+row.solicitud_origen_id):'';
+    if(hasOrigin){$('originBanner').insertAdjacentHTML('beforeend',' '+originButton);wireOrigin($('originBanner'),row);}
     $('originDisplay').value=row?.origen_correlativo||'';$('originAux').value=row?.codigo_auxiliar_softland||'';
+  }
+  function wireOrigin(container,row) {
+    const button=container.querySelector('[data-view-origin]');
+    if(button)button.onclick=()=>run(async()=>{
+      if($('cycleDialog')?.open)$('cycleDialog').close();
+      await openRequest(row.solicitud_origen_id);
+    });
   }
   async function activeFichaNotice(data) {
     const own=data.solicitud;
@@ -259,7 +268,7 @@ window.ClientesProspectos = (() => {
     const ownCode=context.vendedores.some(v=>String(v.cod_vendedor)===String(source.codigo_vendedor));
     sellerOptions(ownCode?source.codigo_vendedor:undefined);$('sellerName').value=source.vendedor_nombre;
     fichaForm({encargado_compras:source.contacto_nombre,email_compras:source.contacto_email,
-      telefono_compras:source.telefono,telefono_empresa:source.telefono,linea_productos:source.productos_interes});
+      telefono_compras:source.telefono,telefono_empresa:source.telefono,linea_productos:source.productos_interes,tipo_precio:source.tipo_precio});
     $('rut').readOnly=true;
     showOrigin({solicitud_origen_id:source.id,origen_correlativo:source.correlativo,codigo_auxiliar_softland:source.codigo_auxiliar_softland});
     updateRut(true);checkedFichaRut=$('rut').value.replace(/[.-]/g,'').toUpperCase()+'#0';
@@ -319,8 +328,12 @@ window.ClientesProspectos = (() => {
     if (gestion) {
       $('detailTitle').textContent = selected.correlativo || 'Borrador #' + selected.id;
       const section=(title,keys)=>`<section class="detail-section"><h4>${title}</h4><dl class="request-detail">${keys.map(key=>`<div><dt>${esc(labels[key])}</dt><dd>${esc(key==='rut_original'?formatRut(selected[key]):key==='correlativo'?(selected[key]||'Borrador #'+selected.id):selected[key]||'—')}</dd></div>`).join('')}</dl></section>`;
-      $('requestDetail').innerHTML=section('SOLICITUD',['correlativo','estado','creado_en','vendedor_nombre','codigo_vendedor','vendedor_email'])+`<p>Tipo: ${selected.tipo==='FICHA'?'Ficha Cliente':'Prospecto'}</p>`+section(selected.tipo==='FICHA'?'CLIENTE':'PROSPECTO',['rut_original','razon_social','contacto_nombre','contacto_email','telefono','productos_interes','observacion_vendedor']);
-      if(selected.tipo==='FICHA')$('requestDetail').insertAdjacentHTML('beforeend',`<p class="origin-note">Prospecto origen: ${esc(selected.origen_correlativo||'Directa')}</p>`);
+      const clientFields=['rut_original','razon_social',...(selected.tipo==='PROSPECTO'?['tipo_precio']:[]),'contacto_nombre','contacto_email','telefono','productos_interes','observacion_vendedor'];
+      $('requestDetail').innerHTML=section('SOLICITUD',['correlativo','estado','creado_en','vendedor_nombre','codigo_vendedor','vendedor_email'])+`<p>Tipo: ${selected.tipo==='FICHA'?'Ficha Cliente':'Prospecto'}</p>`+section(selected.tipo==='FICHA'?'CLIENTE':'PROSPECTO',clientFields);
+      if(selected.tipo==='FICHA'){
+        $('requestDetail').insertAdjacentHTML('beforeend',`<p class="origin-note">Prospecto origen: ${esc(selected.origen_correlativo||'Directa')} ${selected.solicitud_origen_id?originButton:''}</p>`);
+        wireOrigin($('requestDetail'),selected);
+      }
       $('requestDetail').insertAdjacentHTML('beforeend',rejectionInfo(selected));
       wireRejection($('requestDetail'),selected);
       $('managementSummary').innerHTML=`<p>${selected.apelacion_en_tramite?'EN REVISIÓN · APELACIÓN':selected.estado==='OBSERVADA'?'En espera de corrección del vendedor.':selected.estado==='COMPLETADA'?'Solicitud completada · solo lectura.':''}</p>`+section('',['codigo_auxiliar_softland','procesado_por_nombre','completado_en']);
@@ -391,6 +404,7 @@ window.ClientesProspectos = (() => {
     const id = selected?.id;
     const resource = activeType === 'FICHA' ? '/fichas' : '/prospectos';
     if (activeType === 'FICHA') {
+      delete body.tipo_precio;
       body.ficha = readFicha(context.campos_ficha,'f_');
       if(originDraft)body.solicitud_origen_id=originDraft.id;
     }
@@ -594,14 +608,15 @@ window.ClientesProspectos = (() => {
   function renderCycle(c,body,request=null) {
     const id=c.id;
     const detail=entries=>`<dl class="request-detail">${entries.filter(([,value])=>value!==null&&value!==undefined&&String(value).trim()!=='').map(([name,value])=>`<div><dt>${esc(name)}</dt><dd>${esc(value??'—')}</dd></div>`).join('')}</dl>`;
-    const client=!gestion&&request?'<h4>DATOS CLIENTE</h4>'+detail([['Solicitud',request.correlativo||'Borrador #'+request.id],['Tipo',request.tipo==='FICHA'?'Ficha Cliente':'Prospecto'],['Cliente',request.razon_social],['RUT',request.rut_original],['Estado solicitud',requestStatus(request)],['CodV',request.codigo_vendedor],['CodAux',c.codigo_auxiliar_softland]]):'';
+    const client=!gestion&&request?'<h4>DATOS CLIENTE</h4>'+detail([['Solicitud',request.correlativo||'Borrador #'+request.id],['Tipo',request.tipo==='FICHA'?'Ficha Cliente':'Prospecto'],['Cliente',request.razon_social],['RUT',request.rut_original],['Precio',request.tipo==='PROSPECTO'?request.tipo_precio||'—':null],['Estado solicitud',requestStatus(request)],['CodV',request.codigo_vendedor],['CodAux',c.codigo_auxiliar_softland]]):'';
     const active=['EN_GESTION','EXTENDIDO'].includes(c.estado);
     const fields=[['Estado',cycleNames[c.estado]],['Área',({QUIMICOS:'Químicos',TRAT_AGUA:'Tratamiento de aguas'})[c.tipo_area]],['Propietario',c.vendedor_nombre]];
     if(gestion)fields.push(['CodAux',c.codigo_auxiliar_softland]);
     if(c.estado==='RESERVADO_BORRADOR')fields.push(['Reserva de borrador hasta',c.reserva_hasta]);
     if(!['RESERVADO_BORRADOR','EN_TRAMITE'].includes(c.estado)&&c.inicio_gestion)fields.push(['Inicio gestión',c.inicio_gestion]);
-    if(active){
-      fields.push(['Vencimiento inicial',c.vence_inicial],['Días restantes',c.dias_restantes]);
+    if(active||c.estado==='CONVERTIDO'){
+      fields.push(['Vencimiento inicial',c.vence_inicial]);
+      if(active)fields.push(['Días restantes',c.dias_restantes]);
       fields.push(['Extensión',Number(c.extension_usada)===1?'Activada':'No utilizada']);
       if(c.vence_extension)fields.push(['Vencimiento extensión',c.vence_extension]);
     }
@@ -614,7 +629,13 @@ window.ClientesProspectos = (() => {
     const status=active?validity(c):`<p class="cycle-status">${esc(cycleNames[c.estado]||'Seguimiento comercial')}</p>`;
     body.innerHTML=client+(!gestion?rejectionInfo(request):'')+`<h4>SEGUIMIENTO COMERCIAL</h4>${status}`+detail(fields)+`${c.estado==='REASIGNADO'?'<p>Reasignación registrada en Historial del ciclo.</p>':''}<div class="action-buttons">${!gestion&&c.puede_intentar_extension?`<button type="button" class="btn-primary-design" id="extendCycle">${c.extension_acreditada?'Extender gestión':'Validar actividad y extender'}</button>`:''}${!gestion&&request?.tipo==='PROSPECTO'&&request.estado==='COMPLETADA'?'<button type="button" class="btn-secondary-design" id="cycleCreateFicha">Crear Ficha de Cliente</button>':''}${canRelease(c)?'<button type="button" class="btn-secondary-design" id="releaseCycle">Liberar cliente</button>':''}${gestion&&canReassign(c)&&(!request||request.estado==='COMPLETADA')?'<button type="button" class="btn-secondary-design" id="reassignCycle">Reasignar vendedor</button>':''}</div>${gestion&&!request&&c.codigo_auxiliar_softland&&c.inicio_gestion?'<section class="historical-section"><button type="button" class="btn-secondary-design" data-historical-summary>Comprobar actividad histórica PRODIN</button><div data-historical-result></div></section>':''}<details data-cycle-history><summary>Historial del ciclo</summary><div id="cycleHistory"></div></details>`;
     const extend=body.querySelector('#extendCycle'),release=body.querySelector('#releaseCycle'),reassign=body.querySelector('#reassignCycle'),create=body.querySelector('#cycleCreateFicha');
-    if(request)wireRejection(body,request);
+    if(request){
+      wireRejection(body,request);
+      if(!gestion&&request.solicitud_origen_id){
+        body.querySelector('.action-buttons').insertAdjacentHTML('beforeend',originButton);
+        wireOrigin(body,request);
+      }
+    }
     const historical=body.querySelector('[data-historical-summary]');if(historical)historical.onclick=()=>run(()=>historicalSummary(c,body));
     if(extend)extend.onclick=()=>run(async()=>{await api('/ciclos/'+c.id+'/extender','POST',{});await refresh();if(request)await openRequest(request.id);else await openCycle(c.id);});
     if(release)release.onclick=()=>run(()=>cycleAction(c,'liberar'));

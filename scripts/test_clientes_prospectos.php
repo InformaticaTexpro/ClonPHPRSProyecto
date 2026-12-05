@@ -40,7 +40,8 @@ if (($argv[1] ?? '') === '--worker') {
         if ($tipo === 'FICHA') $ficha = array_replace($ficha,['origen_canal'=>'GOOGLE_INTERNET','rubro'=>'METALURGICA','forma_pago'=>'CONTADO']);
         $result = $worker->route(['id'=>11,'nombre'=>'Concurrencia','email'=>'test@example.test','perfiles'=>['ventas'],'menus'=>[['codigo'=>'ventas_clientes_prospectos']]],
             'POST',$tipo === 'FICHA' ? '/fichas' : '/prospectos',[],['codigo_vendedor'=>'246','rut_original'=>$argv[3],'razon_social'=>'Concurrencia',
-                'contacto_nombre'=>'Test','contacto_email'=>'test@example.test','telefono'=>'123','productos_interes'=>'Test','enviar'=>true,'ficha'=>$ficha]);
+                'contacto_nombre'=>'Test','contacto_email'=>'test@example.test','telefono'=>'123','productos_interes'=>'Test',
+                'tipo_precio'=>'Santiago','enviar'=>true,'ficha'=>$ficha]);
         echo json_encode(['status'=>200,'correlativo'=>$result['solicitud']['correlativo']]);
     } catch (Throwable $e) { echo json_encode(['status'=>$e->getCode(),'error'=>$e->getMessage()]); }
     exit;
@@ -190,7 +191,14 @@ try {
         if ($mysql) $ejecutarSql($rechazoSql);
     };
     $migrate();
-    if ($mysql) $ejecutarSql($ciclosSql);
+    if ($mysql) {
+        $ejecutarSql($ciclosSql);
+        $precioSql = file_get_contents($migrations . '010_cp_precio_prospectos.sql');
+        $ejecutarSql($precioSql);
+        $ejecutarSql($precioSql);
+    } else {
+        $pdo->exec('ALTER TABLE cliente_solicitud ADD COLUMN tipo_precio VARCHAR(20) NULL');
+    }
     if ($mysql) $expect((int)$pdo->query("SELECT ultimo FROM cliente_solicitud_secuencia WHERE tipo='PROSPECTO' AND anio=" . (int)date('Y'))->fetchColumn(),41,'Upgrade conserva secuencia PRO anterior');
     $pdo->exec("UPDATE cliente_solicitud_responsable SET recibe_correo=0 WHERE email='ptapia@texpro.cl'");
     $migrate();
@@ -309,7 +317,7 @@ try {
     $expect($draft['correo']['estado'],'no_aplica','Borrador no envía correo');
     $error(fn()=>$call($seller,'POST',"/prospectos/$id/enviar"),422);
     $body = ['codigo_vendedor'=>'311','rut_original'=>'12.345.678-5','razon_social'=>'Cliente de prueba','contacto_nombre'=>'Contacto',
-        'contacto_email'=>'contacto@example.test','telefono'=>'+56 9 1111 1111','productos_interes'=>'Productos prueba','observacion_vendedor'=>'Inicial'];
+        'contacto_email'=>'contacto@example.test','telefono'=>'+56 9 1111 1111','productos_interes'=>'Productos prueba','observacion_vendedor'=>'Inicial','tipo_precio'=>'Santiago'];
     $rutCiclo = ['rut'=>$body['rut_original']];
     $expect($call($seller,'GET','/validar-rut',[],$rutCiclo)['bloqueado'],false,'RUT disponible antes de la toma');
     $saved = $call($seller,'PATCH',"/prospectos/$id",$body);
@@ -345,6 +353,7 @@ try {
     $resent = $call($seller,'POST',"/prospectos/$id/enviar",['contacto_nombre'=>'Contacto corregido']);
     $expect($resent['solicitud']['estado'],'PENDIENTE','OBSERVADA a PENDIENTE');
     $expect($resent['solicitud']['correlativo'],$correlativo,'Reenvío conserva correlativo');
+    $expect($resent['solicitud']['tipo_precio'],'Santiago','Reenvío conserva el Precio guardado');
     $completed = $call($collector,'POST',"/$id/completar",['codigo_auxiliar_softland'=>'AUX-TEST']);
     $expect($completed['solicitud']['estado'],'COMPLETADA','Completar');
     $expect($completed['solicitud']['codigo_auxiliar_softland'],'AUX-TEST','CodAux histórico');
@@ -851,6 +860,151 @@ PHP;
         $pdo->exec($deltaCp);
         $expect(auditarEsquemaCp($pdo),$auditoriaCompleta,'Delta no altera el esquema completo ni sus datos auditados');
     }
+    $sinPrecio = array_replace($body,['rut_original'=>'17000001-3']);
+    unset($sinPrecio['tipo_precio']);
+    $error(fn()=>$call($seller,'POST','/prospectos',$sinPrecio+['enviar'=>true]),422);
+    $precioDraft = $call($seller,'POST','/prospectos',$sinPrecio)['solicitud'];
+    $precioPath = '/prospectos/' . $precioDraft['id'];
+    $expect([$precioDraft['estado'],$precioDraft['tipo_precio']],['BORRADOR',null],'Precio opcional en borrador');
+    $error(fn()=>$call($seller,'POST',$precioPath.'/enviar'),422);
+    foreach (['Otra ciudad',str_repeat('X',21),['Santiago']] as $invalido) {
+        $error(fn()=>$call($seller,'POST',$precioPath.'/enviar',['tipo_precio'=>$invalido]),422);
+    }
+    foreach (['Santiago','Provincia'] as $precio) {
+        $expect($call($seller,'PATCH',$precioPath,['tipo_precio'=>$precio])['solicitud']['tipo_precio'],$precio,'Guarda precio '.$precio);
+        $expect($call($seller,'GET',$precioPath)['solicitud']['tipo_precio'],$precio,'Reabre borrador con '.$precio);
+    }
+    $expect($call($seller,'POST',$precioPath.'/enviar')['solicitud']['tipo_precio'],'Provincia','Envío conserva Precio guardado');
+    foreach (['17000002-1'=>'Santiago','17000003-K'=>'Provincia','17000004-8'=>null] as $rut=>$precio) {
+        $prospecto = $call($seller,'POST','/prospectos',array_replace($body,['rut_original'=>$rut,'tipo_precio'=>$precio ?? 'Santiago','enviar'=>true]))['solicitud'];
+        $origenId = (int)$prospecto['id'];
+        $expect($prospecto['estado'],'PENDIENTE','Envío de Prospecto con Precio válido');
+        $expect($prospecto['tipo_precio'],$precio ?? 'Santiago','Respuesta publica el Precio enviado');
+        $call($collector,'POST',"/$origenId/completar",['codigo_auxiliar_softland'=>'PRECIO-'.$origenId]);
+        if ($precio === null) $pdo->prepare('UPDATE cliente_solicitud SET tipo_precio=NULL WHERE id=?')->execute([$origenId]);
+        $expect($call($seller,'GET',"/prospectos/$origenId")['solicitud']['tipo_precio'],$precio,'Detalle de vendedor incluido histórico');
+        $expect($call($collector,'GET',"/prospectos/$origenId",[],['ambito'=>'gestion'])['solicitud']['tipo_precio'],$precio,'Detalle de Cobranzas');
+        $derivedPrice = $call($seller,'POST','/fichas',['solicitud_origen_id'=>$origenId])['solicitud'];
+        $expect($derivedPrice['ficha']['tipo_precio'],$precio ?? '','Hereda Precio o conserva vacío histórico');
+        $derivedPath = '/fichas/' . $derivedPrice['id'];
+        $sinPrecioFicha = $fichaInput;
+        unset($sinPrecioFicha['tipo_precio']);
+        if ($precio === null) {
+            $error(fn()=>$call($seller,'POST',$derivedPath.'/enviar',['ficha'=>$sinPrecioFicha]),422);
+        } elseif ($precio === 'Santiago') {
+            $expect($call($seller,'PATCH',$derivedPath,['ficha'=>['tipo_precio'=>'Provincia']])['solicitud']['ficha']['tipo_precio'],
+                'Provincia','Precio heredado editable');
+        }
+        $fichaEnvio = $precio === null ? $sinPrecioFicha+['tipo_precio'=>'Santiago'] : $sinPrecioFicha;
+        $expect($call($seller,'POST',$derivedPath.'/enviar',['ficha'=>$fichaEnvio])['solicitud']['estado'],'PENDIENTE','Ficha derivada envía con Precio resuelto');
+    }
+    $directPrice = array_replace($body,['rut_original'=>'17000005-6','ficha'=>$fichaInput]);
+    $directDraft = $call($seller,'POST','/fichas',$directPrice)['solicitud'];
+    $expect($directDraft['ficha']['tipo_precio'],'Santiago','Ficha directa conserva Santiago');
+    $expect($call($seller,'PATCH','/fichas/'.$directDraft['id'],['ficha'=>['tipo_precio'=>'Provincia']])['solicitud']['ficha']['tipo_precio'],
+        'Provincia','Ficha directa conserva Provincia');
+    $expect($directDraft['ciclo']['inicio_gestion'],null,'Ficha directa sin plazo antes de completarse');
+    $directId = (int)$directDraft['id'];
+    $call($seller,'POST',"/fichas/$directId/enviar");
+    $directComplete = $call($collector,'POST',"/$directId/completar",['codigo_auxiliar_softland'=>'COMPARTIDOS-DIRECTA'])['solicitud'];
+    $expect($directComplete['ciclo']['inicio_gestion'],substr($directComplete['completado_en'],0,10),'Ficha directa inicia plazo al completar');
+
+    $pros = $call($seller,'POST','/prospectos',array_replace($body,['rut_original'=>'17000006-4','razon_social'=>'Bandeja compartida TEST','enviar'=>true]))['solicitud'];
+    $prosId = (int)$pros['id'];
+    $expect($pros['ciclo']['inicio_gestion'],null,'Prospecto enviado aún sin plazo');
+    $pros = $call($collector,'POST',"/$prosId/completar",['codigo_auxiliar_softland'=>'COMPARTIDOS-TEST'])['solicitud'];
+    $commercial = $pros['ciclo'];
+    $prosCycle = (int)$commercial['id'];
+    $start = $commercial['inicio_gestion'];
+    $due = $commercial['vence_inicial'];
+    $expect($start,substr($pros['completado_en'],0,10),'Prospecto inicia plazo al completar');
+    $search = ['tipo'=>'PROSPECTO','buscar'=>'Bandeja compartida TEST'];
+    $expect($call($seller,'GET','/mis-solicitudes',[],$search)['total'],1,'Prospecto en gestión cuenta en bandeja operativa');
+
+    $mkDoc = static fn(int $n,string $code,array $extra=[]): array => array_replace([
+        'numero'=>$n,'vendedor'=>$code,'fecha'=>$start,'codaux'=>'COMPARTIDOS-TEST','estado'=>'V','neto'=>200,'interno'=>$n,
+    ],$extra);
+    $previousDay = (new DateTimeImmutable($start))->modify('-1 day')->format('Y-m-d');
+    $invalidInvoices = [$mkDoc(11,'999'),$mkDoc(12,'120',['estado'=>'A']),$mkDoc(13,'120',['neto'=>0]),
+        $mkDoc(14,'120',['fecha'=>$previousDay]),$mkDoc(15,'120',['neto'=>-1])];
+    $docs = [
+        'cotizaciones'=>[$mkDoc(21,'311'),$mkDoc(22,'120'),$mkDoc(23,'8479'),$mkDoc(24,'999'),$mkDoc(25,'NOEXISTE')],
+        'notas-venta'=>[$mkDoc(31,'8479')], 'facturas'=>[$mkDoc(41,'8479'),$mkDoc(42,'999')],
+    ];
+    $pdo->exec("INSERT INTO usuario_vendedor VALUES (12,'8479','C')");
+    $activityFixture = new ClienteActividadSoftlandService($db,static function (string $sql,array $params) use (&$docs): array {
+        if (!str_starts_with($sql,'SELECT ')) throw new LogicException('La consulta de Softland debe ser de lectura');
+        foreach (['[nwcotiza]'=>'cotizaciones','[nw_nventa]'=>'notas-venta','[iw_gsaen]'=>'facturas'] as $table=>$type) {
+            if (str_contains($sql,$table)) return $docs[$type] ?? [];
+        }
+        return [['producto'=>'DEMO','cantidad'=>1]];
+    });
+    $fixtureCycles = new ClienteCiclosService($db,$activityFixture,static function () use (&$reloj): DateTimeImmutable {
+        return $reloj ?? new DateTimeImmutable();
+    });
+    $ownCodes = $activityFixture->codigos(11);
+    $sharedCodes = $activityFixture->codigosCompartidos();
+    foreach (['311'=>'PROPIO','999'=>'OTRO','120'=>'COMPARTIDO','8479'=>'COMPARTIDO','NOEXISTE'=>'OTRO'] as $code=>$class) {
+        $expect($activityFixture->clasificarCodigo((string)$code,$ownCodes,$sharedCodes),$class,'Clasificación CodV '.$code);
+    }
+    foreach ($invalidInvoices as $invoice) {
+        $expect($fixtureCycles->sincronizar([$commercial],['facturas'=>[$invoice]],false)[0]['convertido'],false,'Factura no convierte: '.$invoice['numero']);
+    }
+    foreach (['cotizaciones'=>23,'notas-venta'=>31,'facturas'=>41] as $type=>$number) {
+        $headers = $fixtureCycles->route($seller,'GET',"/ciclos/$prosCycle/$type",[],[])['documentos'];
+        $expect(array_column($headers,'numero'),['cotizaciones'=>[21,22,23],'notas-venta'=>[31],'facturas'=>[41]][$type],'Bandeja vendedor filtra documentos '.$type);
+        $detailDoc = $fixtureCycles->route($seller,'GET',"/ciclos/$prosCycle/$type/$number",[],[]);
+        $expect([$detailDoc['documento']['vendedor'],count($detailDoc['lineas'])],['8479',1],'Vendedor abre documento compartido '.$type);
+    }
+    $error(fn()=>$fixtureCycles->route($seller,'GET',"/ciclos/$prosCycle/facturas/42",[],[]),404);
+    $expect($fixtureCycles->route($collector,'GET',"/ciclos/$prosCycle/facturas/42",['ambito'=>'gestion'],[])['documento']['vendedor'],'999','Cobranzas conserva acceso a otros documentos');
+
+    $prosBeforeCount = array_column($call($seller,'GET','/resumen',[],['tipo'=>'PROSPECTO'])['resumen'],'total','estado');
+    $fixtureCycles->sincronizar([$commercial],$docs,false);
+    $convertedShared = $fixtureCycles->obtener($prosCycle,$collector,true);
+    $expect(array_map('intval',array_intersect_key($convertedShared,array_flip(['cotizaciones_count','cotizaciones_otros_count','notas_venta_count','notas_venta_otros_count','facturas_count','facturas_otros_count']))),
+        ['cotizaciones_count'=>3,'cotizaciones_otros_count'=>2,'notas_venta_count'=>1,'notas_venta_otros_count'=>0,'facturas_count'=>1,'facturas_otros_count'=>1], 'Contadores separan actividad propia/compartida y otra');
+    $expect([$convertedShared['estado'],$convertedShared['factura_conversion_folio'],$convertedShared['factura_conversion_fecha'],$convertedShared['factura_conversion_cod_vendedor']],
+        ['CONVERTIDO','41',$start,'8479'],'Factura compartida convierte con metadatos');
+    $listShared = $call($seller,'GET','/mis-solicitudes',[],$search);
+    $expect([$listShared['total'],$listShared['solicitudes'][0]['pendiente_ficha']],[1,true],'Convertido sin Ficha permanece en bandeja');
+    $fichaShared = $call($seller,'POST','/fichas',['solicitud_origen_id'=>$prosId,'ficha'=>$fichaInput,'enviar'=>true])['solicitud'];
+    $fichaSharedId = (int)$fichaShared['id'];
+    $expect($call($seller,'GET','/mis-solicitudes',[],$search)['total'],1,'Ficha pendiente no oculta Prospecto');
+    $fichaShared = $call($collector,'POST',"/$fichaSharedId/completar",['codigo_auxiliar_softland'=>'COMPARTIDOS-TEST'])['solicitud'];
+    $expect([(int)$fichaShared['solicitud_origen_id'],(int)$fichaShared['ciclo_comercial_id'],$fichaShared['ciclo']['inicio_gestion'],$fichaShared['ciclo']['vence_inicial']],
+        [$prosId,$prosCycle,$start,$due],'Ficha derivada conserva origen, ciclo y fechas');
+    $histShared = $leerHistorial($prosCycle);
+    $expect(count(array_filter($histShared,static fn($event)=>$event['accion']==='GESTION_INICIADA')),1,'Ficha derivada no registra un segundo inicio');
+    $events = array_values(array_filter($histShared,static fn($event)=>$event['accion']==='CONVERTIDO_POR_FACTURA'));
+    $expect(count($events),1,'Historial conserva un evento de conversión');
+    $eventData = json_decode($events[0]['datos_evento'],true,512,JSON_THROW_ON_ERROR);
+    $expect([$eventData['factura_conversion_folio'],$eventData['factura_conversion_fecha'],$eventData['factura_conversion_cod_vendedor']],['41',$start,'8479'],'Evento conserva folio, fecha y CodV');
+    foreach ([[$seller,'/mis-solicitudes'],[$collector,'/gestion']] as [$actor,$path]) {
+        $operativo=$call($actor,'GET',$path,[],$search+['pagina'=>2]);
+        $expect([$operativo['total'],$operativo['solicitudes']],[0,[]],'Exclusión previa a contar y paginar '.$path);
+        $clientes=$call($actor,'GET',$path,[],array_replace($search,['tipo'=>'FICHA']));
+        $expect([(int)$clientes['solicitudes'][0]['id'],$clientes['solicitudes'][0]['ciclo']['estado']],[$fichaSharedId,'CONVERTIDO'],'Ficha permanece visible '.$path);
+    }
+    $prosAfterCount = array_column($call($seller,'GET','/resumen',[],['tipo'=>'PROSPECTO'])['resumen'],'total','estado');
+    $expect((int)$prosAfterCount['COMPLETADA'],(int)$prosBeforeCount['COMPLETADA']-1,'Resumen operativo excluye el Prospecto convertido');
+    $expect($call($seller,'GET',"/prospectos/$prosId")['solicitud']['estado'],'COMPLETADA','Prospecto conserva detalle e historial');
+    $pageFixture = $pdo->prepare("INSERT INTO cliente_solicitud (usuario_vendedor_id,vendedor_nombre,vendedor_email,codigo_vendedor,razon_social) VALUES (11,'TEST','test@example.test','311',?)");
+    for ($i=1;$i<=51;$i++) $pageFixture->execute(['Bandeja compartida TEST '.$i]);
+    foreach ([1=>50,2=>1] as $pageNumber=>$expectedRows) {
+        $pageResult = $call($seller,'GET','/mis-solicitudes',[],$search+['pagina'=>$pageNumber]);
+        $expect([$pageResult['total'],count($pageResult['solicitudes'])],[51,$expectedRows],'Total y límite con Prospecto oculto, página '.$pageNumber);
+    }
+    $reloj = (new DateTimeImmutable($due))->modify('-10 days');
+    $docs = [];
+    $fixtureCycles->procesar(false,true);
+    $reloj = (new DateTimeImmutable($due))->modify('+1 day');
+    $fixtureCycles->procesar(false,true);
+    $expect($fixtureCycles->sincronizar([$convertedShared],[]),[],'Convertido no expira ni vuelve a sincronizarse');
+    $expect($fixtureCycles->obtener($prosCycle,$collector,true)['estado'],'CONVERTIDO','La tarea posterior al vencimiento conserva la conversión');
+    $expect((int)$pdo->query("SELECT COUNT(*) FROM cliente_ciclo_alerta WHERE ciclo_id=$prosCycle")->fetchColumn(),0,'Convertido no genera alertas al umbral');
+    $expect($fixtureCycles->publico($convertedShared)['dias_restantes'],null,'Convertido no muestra días restantes');
+    $error(fn()=>$fixtureCycles->extender($prosCycle,$seller),409);
     echo "OK: $checks verificaciones (" . ($mysql ? 'MySQL, migración original' : 'SQLite, migración adaptada al dialecto') . "). Sin Softland ni correo real.\n";
 } finally {
     $pdo = null;

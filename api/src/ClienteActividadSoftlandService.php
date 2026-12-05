@@ -6,7 +6,7 @@ require_once __DIR__.'/SharedServiceHelpers.php';
 final class ClienteActividadSoftlandService
 {
     use SharedServiceHelpers;
-    public function __construct(private Database $db) {}
+    public function __construct(private Database $db,private ?Closure $lector=null) {}
 
     public function codigos(int $userId): array
     {
@@ -14,8 +14,21 @@ final class ClienteActividadSoftlandService
         return $this->normalizeVendorCodes(array_column($this->vendorRelationsFromUserId($userId),'cod_vendedor'));
     }
 
+    public function codigosCompartidos(): array
+    {
+        return $this->normalizeVendorCodes(array_column($this->db->fetchAll("SELECT DISTINCT cod_vendedor FROM usuario_vendedor WHERE tipo='C'"),'cod_vendedor'));
+    }
+
+    public function clasificarCodigo(string $codigo,array $propios,array $compartidos): string
+    {
+        $codigo=trim($codigo);
+        if(in_array($codigo,$compartidos,true))return 'COMPARTIDO';
+        return in_array($codigo,$propios,true)?'PROPIO':'OTRO';
+    }
+
     private function read(string $sql,array $params): array
     {
+        if($this->lector!==null)return ($this->lector)($sql,$params);
         $stmt=$this->db->softland()->prepare($sql);
         $stmt->execute($params);
         return $stmt->fetchAll(PDO::FETCH_ASSOC);
@@ -73,8 +86,9 @@ final class ClienteActividadSoftlandService
         if (!in_array($type,['cotizaciones','notas-venta','facturas'],true)) throw new RuntimeException('Documento inválido.',422);
         if($historical&&!$global)throw new RuntimeException('Actividad histórica solo para Cobranzas.',403);
         $rows=$this->cabeceras([$cycle],$type,$number,$historical)[$type];
-        $codes=$this->codigos((int)$cycle['usuario_vendedor_id']);
-        $rows=array_values(array_filter($rows,static fn($row)=>($global||in_array(trim((string)$row['vendedor']),$codes,true))&&($number===null||(int)$row['numero']===$number)));
+        $codes=$global?[]:$this->codigos((int)$cycle['usuario_vendedor_id']);
+        $shared=$global?[]:$this->codigosCompartidos();
+        $rows=array_values(array_filter($rows,fn($row)=>($global||$this->clasificarCodigo((string)$row['vendedor'],$codes,$shared)!=='OTRO')&&($number===null||(int)$row['numero']===$number)));
         if ($number===null) return ['ok'=>true,'documentos'=>array_slice($rows,0,200),'total'=>count($rows)];
         if (!$rows) throw new RuntimeException('Documento no encontrado.',404);
         $params=[$number];

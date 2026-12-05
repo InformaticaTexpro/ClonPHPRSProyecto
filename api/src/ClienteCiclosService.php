@@ -155,7 +155,7 @@ final class ClienteCiclosService
     }
     public function publico(array $c,bool $global=false): array
     {
-        $end=$c['extension_usada']?$c['vence_extension']:$c['vence_inicial'];
+        $end=$c['estado']==='CONVERTIDO'?null:($c['extension_usada']?$c['vence_extension']:$c['vence_inicial']);
         $days=$end?(int)$this->ahora()->setTime(0,0)->diff(new DateTimeImmutable($end,$this->ahora()->getTimezone()))->format('%r%a'):null;
         $c['dias_restantes']=$days;
         $c['fecha_vencimiento_aplicable']=$end;
@@ -217,7 +217,10 @@ final class ClienteCiclosService
     public function sincronizar(array $cycles,array $data,bool $release=true,bool $dry=false): array
     {
         $results=[];
+        if(!$cycles)return $results;
+        $shared=$this->actividad->codigosCompartidos();
         foreach($cycles as $snapshot){
+            if(!in_array($snapshot['estado'],['EN_GESTION','EXTENDIDO'],true))continue;
             $codes=$this->actividad->codigos((int)$snapshot['usuario_vendedor_id']);
             if(!$codes)throw new RuntimeException('Propietario sin códigos vendedor; sincronización abortada.',409);
             $changes=[];$invoice=null;
@@ -226,7 +229,7 @@ final class ClienteCiclosService
                 foreach($data[$type]??[] as $doc){
                     if(trim((string)$doc['codaux'])!==trim((string)$snapshot['codigo_auxiliar_softland'])||$doc['fecha']<$snapshot['inicio_gestion']||$doc['fecha']>$this->ahora()->format('Y-m-d')||strtoupper(trim((string)$doc['estado']))==='A'||(float)$doc['neto']<=0)continue;
                     $key=$doc['numero'].'|'.$doc['vendedor'];if(isset($seen[$key]))continue;$seen[$key]=true;
-                    $own=in_array(trim((string)$doc['vendedor']),$codes,true);$changes[$own?$ownKey:$otherKey]++;
+                    $own=$this->actividad->clasificarCodigo((string)$doc['vendedor'],$codes,$shared)!=='OTRO';$changes[$own?$ownKey:$otherKey]++;
                     if($own){$changes[$lastKey]=max($changes[$lastKey]??'',$doc['fecha']);
                         if($type==='facturas'&&($invoice===null||[$doc['fecha'],(int)$doc['numero']]<[$invoice['fecha'],(int)$invoice['numero']]))$invoice=$doc;}
                 }
@@ -240,7 +243,7 @@ final class ClienteCiclosService
                 $c=$this->cambio($c,$changes,'ACTIVIDAD_SINCRONIZADA');
                 $released=false;
                 if($invoice){$this->cambio($c,['estado'=>'CONVERTIDO','factura_conversion_folio'=>(string)$invoice['numero'],'factura_conversion_fecha'=>$invoice['fecha'],'factura_conversion_cod_vendedor'=>$invoice['vendedor'],'conversion_detectada_en'=>$this->fecha()],'CONVERTIDO_POR_FACTURA');}
-                elseif($release&&($c['extension_usada']?$c['vence_extension']:$c['vence_inicial'])<$this->ahora()->format('Y-m-d')){$this->liberarInterno($c,$c['extension_usada']?'PLAZO_EXTENSION_VENCIDO':'PLAZO_INICIAL_VENCIDO','Plazo comercial vencido sin Factura propia válida.');$released=true;}
+                elseif($release&&($c['extension_usada']?$c['vence_extension']:$c['vence_inicial'])<$this->ahora()->format('Y-m-d')){$this->liberarInterno($c,$c['extension_usada']?'PLAZO_EXTENSION_VENCIDO':'PLAZO_INICIAL_VENCIDO','Plazo comercial vencido sin Factura propia o compartida válida.');$released=true;}
                 return ['sincronizado'=>true,'convertido'=>$invoice!==null,'liberado'=>$released];
             });
             $results[]=$info+$applied;

@@ -7,7 +7,17 @@ require_once __DIR__ . '/ClienteCiclosService.php';
 final class ClienteSolicitudesService
 {
     private const ESTADOS = ['BORRADOR','PENDIENTE','EN_REVISION','OBSERVADA','COMPLETADA','ANULADA','RECHAZADA'];
-    private const CAMPOS = ['codigo_vendedor'=>30,'rut_original'=>20,'razon_social'=>120,'contacto_nombre'=>100,
+    private const TIPOS_PRECIO = ['Santiago','Provincia'];
+    private const FICHA_DERIVADA = "f.tipo='FICHA' AND f.solicitud_origen_id=s.id AND f.ciclo_comercial_id=s.ciclo_comercial_id";
+    private const SOLICITUD_OPERATIVA = "NOT (s.tipo='PROSPECTO' AND EXISTS (
+        SELECT 1 FROM cliente_ciclo_comercial ciclo WHERE ciclo.id=s.ciclo_comercial_id
+          AND ciclo.usuario_vendedor_id=s.usuario_vendedor_id AND ciclo.estado='CONVERTIDO'
+          AND EXISTS (SELECT 1 FROM cliente_solicitud f WHERE " . self::FICHA_DERIVADA . " AND f.estado='COMPLETADA')
+    ))";
+    private const TIENE_FICHA_DERIVADA = "CASE WHEN s.tipo='PROSPECTO' THEN EXISTS (
+        SELECT 1 FROM cliente_solicitud f WHERE " . self::FICHA_DERIVADA . " AND f.estado<>'ANULADA'
+    ) ELSE 0 END AS tiene_ficha_derivada";
+    private const CAMPOS = ['codigo_vendedor'=>30,'rut_original'=>20,'razon_social'=>120,'tipo_precio'=>20,'contacto_nombre'=>100,
         'contacto_email'=>150,'telefono'=>30,'productos_interes'=>800,'observacion_vendedor'=>1000];
     public const FICHA = [
         'trabaja_con'=>['Trabaja con',30,true,['SOLO FACTURA','O/C FACTURA','OC Y GUIA','O/C GUIA Y HES']],
@@ -19,7 +29,7 @@ final class ClienteSolicitudesService
         'nombre_fantasia'=>['Nombre fantasía',120,false], 'direccion_comercial'=>['Dirección comercial',255,true],
         'ciudad'=>['Ciudad',100,true], 'comuna'=>['Comuna',100,true], 'direccion_despacho'=>['Dirección de despacho',255,true],
         'telefono_empresa'=>['Teléfono empresa',30,false], 'linea_productos'=>['Línea de productos',800,true],
-        'tipo_precio'=>['Precio',20,true,['Santiago','Provincia']],
+        'tipo_precio'=>['Precio',20,true,self::TIPOS_PRECIO],
         'encargado_compras'=>['Nombre encargado de compras',100,true], 'telefono_compras'=>['Teléfono compras',30,false],
         'email_compras'=>['Correo compras',150,true,'email'], 'contacto_finanzas'=>['Contacto Finanzas / Pagos',100,true],
         'telefono_finanzas'=>['Teléfono finanzas',30,false], 'email_finanzas'=>['Correo finanzas',150,true,'email'],
@@ -90,7 +100,7 @@ final class ClienteSolicitudesService
         $this->access($user, $global ? 'gestion' : 'ventas');
         $suffix = $lock && $this->db->mysql()->getAttribute(PDO::ATTR_DRIVER_NAME) === 'mysql' ? ' FOR UPDATE' : '';
         $params = [$id];
-        $sql = 'SELECT * FROM cliente_solicitud WHERE id=?';
+        $sql = 'SELECT s.*, '.self::TIENE_FICHA_DERIVADA.' FROM cliente_solicitud s WHERE s.id=?';
         if (!$global) { $sql .= ' AND usuario_vendedor_id=?'; $params[] = $this->id($user); }
         $row = $this->rows($sql . $suffix, $params)[0] ?? null;
         if (!$row) throw new RuntimeException('Solicitud no encontrada.', 404);
@@ -141,12 +151,14 @@ final class ClienteSolicitudesService
     {
         $data = [];
         foreach (self::CAMPOS as $field => $max) {
+            if ($tipo === 'FICHA' && $field === 'tipo_precio') continue;
             if (isset($body[$field]) && !is_scalar($body[$field])) throw new RuntimeException('Campo inválido: ' . $field, 422);
             $value = trim((string)($body[$field] ?? ''));
             if (mb_strlen($value) > $max) throw new RuntimeException('Campo demasiado largo: ' . $field, 422);
             $required = $tipo === 'FICHA' ? in_array($field,['codigo_vendedor','rut_original','razon_social'],true) : $field !== 'observacion_vendedor';
             if ($send && $required && $value === '') throw new RuntimeException('Campo obligatorio: ' . $field, 422);
-            $data[$field] = $value;
+            if ($field === 'tipo_precio' && $value !== '' && !in_array($value, self::TIPOS_PRECIO, true)) throw new RuntimeException('Opción inválida: Precio', 422);
+            $data[$field] = $field === 'tipo_precio' && $value === '' ? null : $value;
         }
         $codes = $this->rows('SELECT cod_vendedor FROM usuario_vendedor WHERE usuario_id=? AND cod_vendedor=?', [$this->id($user),$data['codigo_vendedor']]);
         if (!$codes) throw new RuntimeException('El código vendedor no pertenece al usuario autenticado.', 403);
@@ -253,7 +265,8 @@ final class ClienteSolicitudesService
                 if (array_intersect_key($input,self::INTERNOS)) throw new RuntimeException('Los campos internos solo pueden ser modificados por Cobranza.',403);
                 $defaults = [];
                 if ($origin) $defaults += ['encargado_compras'=>$origin['contacto_nombre'],'email_compras'=>$origin['contacto_email'],
-                    'telefono_compras'=>$origin['telefono'],'telefono_empresa'=>$origin['telefono'],'linea_productos'=>$origin['productos_interes']];
+                    'telefono_compras'=>$origin['telefono'],'telefono_empresa'=>$origin['telefono'],'linea_productos'=>$origin['productos_interes'],
+                    'tipo_precio'=>$origin['tipo_precio']];
                 $ficha = $this->fichaData(array_replace($old['ficha'] ?? $defaults,$input),$send,false,$old['ficha'] ?? []);
                 $body['contacto_nombre']=$ficha['encargado_compras'];$body['contacto_email']=$ficha['email_compras'];
                 $body['telefono']=$ficha['telefono_compras'] ?: $ficha['telefono_empresa'];$body['productos_interes']=$ficha['linea_productos'];
@@ -402,6 +415,8 @@ final class ClienteSolicitudesService
         $row['puede_apelar']=$row['estado']==='RECHAZADA'&&empty($row['rechazo_definitivo'])&&empty($row['apelada_en'])&&$until!==null&&$now<=$until;
         $row['apelacion_en_tramite']=$row['estado']==='EN_REVISION'&&($row['apelacion_resultado']??null)==='PENDIENTE'&&!empty($row['apelada_en']);
         $row['apelacion_dias_restantes']=$until?(int)$now->setTime(0,0)->diff($until->setTime(0,0))->format('%r%a'):null;
+        $row['pendiente_ficha']=$row['tipo']==='PROSPECTO'&&($row['ciclo']['estado']??null)==='CONVERTIDO'&&empty($row['tiene_ficha_derivada']);
+        unset($row['tiene_ficha_derivada']);
         return $row;
     }
     private function comentario(array $body,bool $required=true): string
@@ -549,7 +564,7 @@ final class ClienteSolicitudesService
     private function listRequests(array $user, array $query, bool $global): array
     {
         $this->access($user,$global ? 'gestion' : 'ventas');
-        $where = ['1=1']; $params = [];
+        $where = [self::SOLICITUD_OPERATIVA]; $params = [];
         if (!empty($query['tipo'])) { $where[] = 's.tipo=?'; $params[] = $this->tipo($query['tipo']); }
         if (!$global) { $where[] = 's.usuario_vendedor_id=?'; $params[] = $this->id($user); }
         if ($global && !empty($query['vendedor'])) { $where[] = 's.usuario_vendedor_id=?'; $params[] = (int)$query['vendedor']; }
@@ -575,7 +590,7 @@ final class ClienteSolicitudesService
         $select = implode(',',array_map(static fn($f)=>'c.'.$f.' AS ciclo_'.$f,$fields));
         $order = ($query['orden']??'')==='vigencia' ? "CASE WHEN c.estado IN ('EN_GESTION','EXTENDIDO') AND ($end) IS NOT NULL THEN 0 ELSE 1 END,($end)," : '';
         $rows = $this->rows('SELECT s.id,s.correlativo,s.tipo,s.estado,s.creado_en,s.usuario_vendedor_id,s.vendedor_nombre,s.codigo_vendedor,s.razon_social,s.rut_original,s.solicitud_origen_id,s.ciclo_comercial_id,s.apelada_en,s.apelacion_resultado,s.apelable_hasta,s.rechazo_definitivo,s.solicitud_anterior_id,
-            origen.correlativo AS origen_correlativo,referencia.correlativo AS ciclo_origen_correlativo,'.$select.$from.'
+            origen.correlativo AS origen_correlativo,referencia.correlativo AS ciclo_origen_correlativo,'.self::TIENE_FICHA_DERIVADA.','.$select.$from.'
             LEFT JOIN cliente_solicitud origen ON origen.id=s.solicitud_origen_id
             LEFT JOIN cliente_solicitud referencia ON referencia.id=c.solicitud_origen_id
             WHERE '.$condition.' ORDER BY '.$order.'s.creado_en DESC,s.id DESC LIMIT 50 OFFSET '.(($page-1)*50),$params);
@@ -709,9 +724,9 @@ final class ClienteSolicitudesService
             $global = ($query['ambito'] ?? '') === 'gestion';
             $this->access($user,$global ? 'gestion' : 'ventas');
             $params = $global ? [] : [$this->id($user)];
-            $where = $global ? '1=1' : 'usuario_vendedor_id=?';
-            if (!empty($query['tipo'])) { $where .= ' AND tipo=?'; $params[] = $this->tipo($query['tipo']); }
-            return ['ok'=>true,'resumen'=>$this->rows('SELECT estado,COUNT(*) AS total FROM cliente_solicitud WHERE ' . $where . ' GROUP BY estado',$params)];
+            $where = self::SOLICITUD_OPERATIVA . ($global ? '' : ' AND s.usuario_vendedor_id=?');
+            if (!empty($query['tipo'])) { $where .= ' AND s.tipo=?'; $params[] = $this->tipo($query['tipo']); }
+            return ['ok'=>true,'resumen'=>$this->rows('SELECT s.estado,COUNT(*) AS total FROM cliente_solicitud s WHERE ' . $where . ' GROUP BY s.estado',$params)];
         }
         if ($path === '/prospectos' && $method === 'POST') return $this->save($user,$body,0,!empty($body['enviar']));
         if ($path === '/fichas' && $method === 'POST') return $this->save($user,$body,0,!empty($body['enviar']),'FICHA');

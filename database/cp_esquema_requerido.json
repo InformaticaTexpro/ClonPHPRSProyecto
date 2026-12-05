@@ -13,6 +13,7 @@
       "rut_original": "VARCHAR(20) NOT NULL DEFAULT ''",
       "rut_normalizado": "VARCHAR(12) NOT NULL DEFAULT ''",
       "razon_social": "VARCHAR(120) NOT NULL DEFAULT ''",
+      "tipo_precio": "VARCHAR(20) NULL",
       "contacto_nombre": "VARCHAR(100) NOT NULL DEFAULT ''",
       "contacto_email": "VARCHAR(150) NOT NULL DEFAULT ''",
       "telefono": "VARCHAR(30) NOT NULL DEFAULT ''",
