@@ -51,6 +51,7 @@ class Database
 }
 class AnalyticsService
 {
+    public function fuenteVentaComercial(string $sql, bool $corporativo = true): string { return $sql; }
     public array $clientCalls = [];
     public int $sourceCalls = 0;
     public function __construct(private Database $db) {}

@@ -69,9 +69,9 @@ final class VentasService
             "SELECT
                 SUM(m.TotLinea) AS totalVentasCobrado,
                 SUM(m.CantFacturada * ISNULL(t.PrecioVta, 0)) AS totalVentasLista
-             FROM [PRODIN].[softland].[iw_gsaen] enc
-             INNER JOIN [PRODIN].[softland].[iw_gmovi] m ON m.NroInt = enc.NroInt AND m.Tipo = enc.Tipo
-             INNER JOIN [PRODIN].[softland].[iw_tprod] t ON t.CodProd = m.CodProd
+             FROM {$this->analytics->fuenteVentaComercial('[PRODIN].[softland].[iw_gsaen]')} enc
+             INNER JOIN {$this->analytics->fuenteVentaComercial('[PRODIN].[softland].[iw_gmovi]')} m ON m.NroInt = enc.NroInt AND m.Tipo = enc.Tipo
+             INNER JOIN {$this->analytics->fuenteVentaComercial('[PRODIN].[softland].[iw_tprod]')} t ON t.CodProd = m.CodProd
              LEFT JOIN [PRODIN].[softland].[cwtcvcl] cvl ON cvl.CodAux = enc.CodAux
              WHERE enc.Tipo IN ('F','N','D')
                AND enc.Estado <> 'A'
@@ -104,8 +104,8 @@ final class VentasService
         $softland = $this->asSoftlandPool();
         $stmt = $softland->prepare(
             "SELECT SUM(m.TotLinea) AS total_ventas
-             FROM [PRODIN].[softland].[iw_gmovi] m
-             INNER JOIN [PRODIN].[softland].[iw_gsaen] enc
+             FROM {$this->analytics->fuenteVentaComercial('[PRODIN].[softland].[iw_gmovi]')} m
+             INNER JOIN {$this->analytics->fuenteVentaComercial('[PRODIN].[softland].[iw_gsaen]')} enc
                ON enc.NroInt = m.NroInt AND enc.Tipo = m.Tipo
              WHERE enc.Tipo IN ('F','N','D')
                AND enc.Estado <> 'A'

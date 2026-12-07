@@ -241,10 +241,11 @@ final class AuthService
             $menusDirectos = array_values(array_filter($menusDirectos, $otrosMenus));
             $allMenus = array_values(array_filter($allMenus, $otrosMenus));
         }
-        if ($isAdmin && !in_array('facturacion_devoluciones', array_column($menus, 'codigo'), true)) {
-            foreach ($allMenus as $menu) {
-                if ($menu['codigo'] === 'facturacion_devoluciones') $menus[] = $menu;
-            }
+        if ($isAdmin) {
+            // Módulos cuyas rutas autorizan también por is_admin.
+            $administrativeMenus = ['facturacion_devoluciones', 'rrhh_ventas_diferidas'];
+            $menus = self::unique_menus(array_merge($menus, array_filter($allMenus,
+                static fn(array $menu): bool => in_array($menu['codigo'], $administrativeMenus, true))));
         }
 
         return compact('menus', 'menusDirectos', 'perfiles', 'allMenus');

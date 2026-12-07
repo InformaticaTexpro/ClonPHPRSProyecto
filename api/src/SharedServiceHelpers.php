@@ -213,8 +213,13 @@ trait SharedServiceHelpers
 
     protected function commercialAmountSql(string $typeExpression, string $amountExpression): string
     {
+        // Las líneas netas de un reconocimiento usan un NroInt virtual negativo.
+        // Solo el ajuste sin producto puede llevar un importe negativo dentro de una factura.
+        $net = preg_match('/^\w+\.TotLinea$/D',$amountExpression) && preg_match('/^(\w+)\.Tipo$/D',$typeExpression,$alias)
+            ? "WHEN $typeExpression = 'F' AND {$alias[1]}.NroInt < 0 THEN COALESCE($amountExpression, 0)" : '';
         return "CASE
             WHEN $typeExpression = 'N' THEN -ABS(COALESCE($amountExpression, 0))
+            $net
             WHEN $typeExpression IN ('F', 'D') THEN ABS(COALESCE($amountExpression, 0))
             ELSE 0
         END";

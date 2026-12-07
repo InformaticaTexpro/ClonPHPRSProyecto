@@ -2,6 +2,7 @@
 declare(strict_types=1);
 require_once __DIR__ . '/ConcursoReglasMeta.php';
 require_once __DIR__ . '/ClienteClasificacionEfectivaService.php';
+require_once __DIR__ . '/VentaDiferidaAtribucion.php';
 
 final class AnalyticsService
 {
@@ -15,8 +16,79 @@ final class AnalyticsService
     public function concursoOverrideDiagnosticos(): array { return $this->concursoDiagnosticosOverride; }
     public function concursoOverrideTrazabilidad(): array { return $this->concursoTrazabilidadOverride; }
 
-    public function __construct(private Database $db, private ?ClienteClasificacionOverrideService $overridesCartera = null)
+    public function __construct(
+        private Database $db,
+        private ?ClienteClasificacionOverrideService $overridesCartera = null,
+        private ?VentaDiferidaAtribucion $ventasDiferidas = null
+    )
     {
+    }
+
+    public function fuenteVentaComercial(string $sql, bool $corporativo = true): string
+    {
+        return $this->ventasDiferidas?->sql($sql,$corporativo) ?? $sql;
+    }
+
+    public function fuenteHistoriaComercial(string $sql): string
+    {
+        return $this->ventasDiferidas?->historia($sql) ?? $sql;
+    }
+
+    public function asignacionesComerciales(array $rows, ?string $desde, string $hasta, ?array $codes = null): array
+    {
+        return $this->ventasDiferidas?->asignaciones($rows,$desde,$hasta,$codes) ?? $rows;
+    }
+
+    public function ventaDiferidaDocumento(array $doc): ?array
+    {
+        return $this->ventasDiferidas?->documento((int)$doc['NroInt'],$doc['tipo']);
+    }
+
+    public function ventaDiferidaClasificacion(array $doc, int $userId): ?array
+    {
+        return $this->ventasDiferidas?->clasificacion($doc,$userId,$this->clasificarFacturaDiferida(...));
+    }
+
+    public function clasificarFacturaDiferida(array $doc, array $compartidos): array
+    {
+        $fecha = new DateTimeImmutable($doc['fecha_original']);
+        $codaux = $doc['codaux'];
+        $primera = $this->firstPurchasesByRut([$codaux])[$codaux] ?? null;
+        $stmt = $this->softland()->prepare("SELECT MAX(CONVERT(varchar(10), h.Fecha, 23))
+            FROM {$this->fuenteHistoriaComercial('[PRODIN].[softland].[iw_gsaen]')} h
+            WHERE h.Tipo='F' AND h.Estado<>'A' AND h.CodAux=? AND h.Fecha<?");
+        $stmt->execute([$codaux,$doc['fecha_original']]);
+        $anterior = $stmt->fetchColumn();
+        if (isset($doc['clasificaciones_json'])) {
+            $participants = array_keys(json_decode($doc['clasificaciones_json'],true,512,JSON_THROW_ON_ERROR));
+            if (!$participants) return [];
+            $in = implode(',',array_fill(0,count($participants),'?'));
+            $users = $this->db->fetchAll("SELECT id,nombre,area FROM usuario WHERE id IN ($in)",$participants);
+        } else {
+            $codes = array_values(array_unique([$doc['vendedor_codigo'],...$compartidos]));
+            $in = implode(',',array_fill(0,count($codes),'?'));
+            $users = $this->db->fetchAll("SELECT DISTINCT u.id,u.nombre,u.area,TRIM(v.cod_vendedor) AS codigo
+                FROM usuario u JOIN usuario_vendedor v ON v.usuario_id=u.id WHERE u.is_active=1 AND TRIM(v.cod_vendedor) IN ($in)",$codes);
+            if (!in_array($doc['vendedor_codigo'],array_column($users,'codigo'),true)) {
+                throw new RuntimeException('El vendedor original no tiene una cuenta activa asociada.',422);
+            }
+        }
+        $default = (int)ConcursoReglasMeta::load()['clientesRecuperados']['diasMinimosSinCompra'];
+        $out = [];
+        foreach ($users as $user) {
+            $first = !empty($primera['FechaPrimeraRut']) ? new DateTimeImmutable($primera['FechaPrimeraRut']) : null;
+            $previous = $anterior ? new DateTimeImmutable($anterior) : null;
+            $record = ['usuario_id'=>(int)$user['id'],'vendedor'=>$user['nombre'],'ultima_compra'=>$anterior ?: null];
+            foreach (['cartera'=>$this->carteraDaysForArea($user['area'])['recuperacion'],
+                'concurso'=>$this->concursoRecoveredDaysForArea($user['area'],$default)] as $channel=>$days) {
+                $event = $this->clasificarClienteCartera($first,$previous,$fecha,$fecha,$fecha,$days);
+                $isFirstDocument = (int)($primera['NroInt'] ?? 0) === (int)$doc['nroint'];
+                $record[$channel] = $event['nuevo'] && $isFirstDocument ? 'nuevos' : ($event['recuperado'] ? 'recuperados' : 'ninguno');
+                $record['dias'] = $event['diasInactividad'];
+            }
+            $out[$user['id']] = $record;
+        }
+        return $out;
     }
 
     /** Lectura en bloque para Administración; reutiliza la hidratación comercial compartida. */
@@ -35,12 +107,18 @@ final class AnalyticsService
         $catalog = $this->fetchCategoriaCatalogo();
         $codes = array_column($relations, 'codigoAsociado');
         $assignments = [];
+        $deferredKeys = [];
         foreach (range((int)substr($desdePeriodo, 5), (int)substr($hastaPeriodo, 5)) as $month) {
             foreach ($this->fetchSharedAssignments($codes, $month, 2026) as $assignment) {
                 $assignment['mes'] = $month;
                 $assignment['origenClave'] = $this->sharedCodeKey($assignment['codVendedorOrigen']);
                 $assignment['destinoClave'] = $this->sharedCodeKey($assignment['codVendedorDestino']);
                 $assignment['documentoClave'] = $month . '|' . $assignment['origenClave'] . '|' . $this->sharedFolioKey($assignment['folio']);
+                if (isset($assignment['nroint_diferido'])) {
+                    $identity = $assignment['tipoDocumento'] . '|' . $assignment['nroint_diferido'];
+                    $assignment['documentoClave'] .= '|' . $identity;
+                    $deferredKeys[$identity] = true;
+                }
                 $assignments[] = $assignment;
             }
         }
@@ -70,9 +148,9 @@ final class AnalyticsService
                     LTRIM(RTRIM(COALESCE(t.CtaVentas, ''))) AS cuentaCategoria,
                     $saGroup AS grupoPrefijoSA, MIN(LTRIM(RTRIM(m.CodProd))) AS codigoProductoClasificacion,
                     SUM(CONVERT(decimal(38,6), $amount)) AS original $productSelect
-             FROM [PRODIN].[softland].[iw_gsaen] h
-             INNER JOIN [PRODIN].[softland].[iw_gmovi] m ON m.NroInt = h.NroInt AND m.Tipo = h.Tipo
-             INNER JOIN [PRODIN].[softland].[iw_tprod] t ON t.CodProd = m.CodProd
+             FROM {$this->fuenteVentaComercial('[PRODIN].[softland].[iw_gsaen]',false)} h
+             INNER JOIN {$this->fuenteVentaComercial('[PRODIN].[softland].[iw_gmovi]',false)} m ON m.NroInt = h.NroInt AND m.Tipo = h.Tipo
+             INNER JOIN {$this->fuenteVentaComercial('[PRODIN].[softland].[iw_tprod]',false)} t ON t.CodProd = m.CodProd
              WHERE h.Fecha >= ? AND h.Fecha < ? AND h.Tipo IN ('F','N','D') AND h.Estado <> 'A'
              GROUP BY h.NroInt, h.Tipo, h.Folio, h.Fecha, h.CodAux, h.CodVendedor, t.CtaVentas, $saGroup $productGroup
              ORDER BY h.Fecha, h.NroInt, h.Tipo, t.CtaVentas $productGroup"
@@ -82,6 +160,8 @@ final class AnalyticsService
         while ($row = $stmt->fetch(PDO::FETCH_ASSOC)) {
             $row['mes'] = (int)substr($row['fecha'], 5, 2);
             $row['documentoClave'] = $row['mes'] . '|' . $this->sharedCodeKey($row['codigoVendedor']) . '|' . $this->sharedFolioKey($row['folio']);
+            $identity = $row['tipo'] . '|' . $row['documentoId'];
+            if (isset($deferredKeys[$identity])) $row['documentoClave'] .= '|' . $identity;
             if (!$productos) {
                 $rows[] = $row;
                 continue;
@@ -352,7 +432,7 @@ final class AnalyticsService
             $stmt = $this->softland()->prepare("SELECT TOP 1 LTRIM(RTRIM(h.CodAux)) AS CodAuxPrimero,
                 CONVERT(varchar(10), h.Fecha, 23) AS FechaPrimeraRut,
                 LTRIM(RTRIM(h.CodVendedor)) AS Vendedor, h.NroInt, h.Folio
-                FROM [PRODIN].[softland].[iw_gsaen] h
+                FROM {$this->fuenteHistoriaComercial('[PRODIN].[softland].[iw_gsaen]')} h
                 WHERE h.CodAux IN ($placeholders) AND h.Tipo = 'F' AND h.Estado <> 'A'
                 ORDER BY h.Fecha, h.NroInt, h.Folio, h.CodAux, h.CodVendedor");
             $stmt->execute(array_map('strval', array_values($clientCodes)));
@@ -364,6 +444,7 @@ final class AnalyticsService
         }
         $values = implode(',', array_fill(0, count($clientCodes), '(?)'));
         $ctes = self::newClientHistoryCtes("SELECT CONVERT(varchar(80), CodAux) AS CodAux FROM (VALUES $values) c(CodAux)");
+        $ctes = $this->fuenteHistoriaComercial($ctes);
         $stmt = $this->softland()->prepare("WITH $ctes
             SELECT ca.CodAux, ca.Identidad, CONVERT(varchar(10), p.Fecha, 23) AS FechaPrimeraRut,
                 p.CodAux AS CodAuxPrimero, p.Vendedor, p.NroInt, p.Folio
@@ -398,7 +479,7 @@ final class AnalyticsService
         if (!$owners) return ['resumen' => [], 'clientes' => []];
         $overrides = $this->overridesCartera?->listar(['periodo' => sprintf('2026-%02d', $mes), 'activo' => 1]) ?? [];
 
-        $candidateSql = "SELECT DISTINCT CodAux FROM [PRODIN].[softland].[iw_gsaen]
+        $candidateSql = "SELECT DISTINCT CodAux FROM {$this->fuenteVentaComercial('[PRODIN].[softland].[iw_gsaen]',false)} ventas
             WHERE Tipo = 'F' AND Estado <> 'A' AND Fecha >= ? AND Fecha < ?";
         $candidateParams = [$desde, $hasta];
         $detailScope = $clientCode === null ? null : $this->concursoDetailClientScope($clientCode);
@@ -411,7 +492,7 @@ final class AnalyticsService
             SELECT LTRIM(RTRIM(h.CodAux)) AS clienteCodigo, MIN(CONVERT(varchar(10), h.Fecha, 23)) AS primera,
                 MAX(CASE WHEN h.Fecha < ? THEN CONVERT(varchar(10), h.Fecha, 23) END) AS ultimaPrevia,
                 MAX(RTRIM(COALESCE(cli.NomAux, h.NomAux, h.CodAux))) AS cliente
-            FROM [PRODIN].[softland].[iw_gsaen] h INNER JOIN Candidatos c ON c.CodAux = h.CodAux
+            FROM {$this->fuenteHistoriaComercial('[PRODIN].[softland].[iw_gsaen]')} h INNER JOIN Candidatos c ON c.CodAux = h.CodAux
             LEFT JOIN [PRODIN].[softland].[cwtauxi] cli ON cli.CodAux = h.CodAux
             WHERE h.Tipo = 'F' AND h.Estado <> 'A' AND h.Fecha < ?
             GROUP BY LTRIM(RTRIM(h.CodAux))");
@@ -436,8 +517,13 @@ final class AnalyticsService
         $shared = [];
         $sharedPeriodFilter = $detailScope === null ? '' : ' AND fecha >= ?';
         $sharedParams = $detailScope === null ? [$hasta] : [$hasta, $desde];
-        foreach ($this->db->fetchAll("SELECT folio, fecha, porcentaje, cod_vendedor_principal AS origen,
-            cod_vendedor_compartido AS destino FROM factura_compartida WHERE rol = 'compartido' AND fecha < ? $sharedPeriodFilter", $sharedParams) as $row) {
+        $sharedRows = $this->db->fetchAll("SELECT folio, fecha, porcentaje, cod_vendedor_principal AS codVendedorOrigen,
+            cod_vendedor_compartido AS codVendedorDestino FROM factura_compartida WHERE rol = 'compartido' AND fecha < ? $sharedPeriodFilter", $sharedParams);
+        foreach ($this->asignacionesComerciales($sharedRows,$detailScope === null ? null : $desde,$hasta) as $row) {
+            if (($row['tipoDocumento'] ?? 'F') !== 'F') continue;
+            // Los dobles históricos devuelven los alias anteriores.
+            $row['origen'] = $row['codVendedorOrigen'] ?? $row['origen'];
+            $row['destino'] = $row['codVendedorDestino'] ?? $row['destino'];
             $key = substr((string)$row['fecha'], 0, 7) . '|' . $this->sharedCodeKey($row['origen']) . '|' . $this->sharedFolioKey($row['folio']);
             $shared[$key][] = $row;
         }
@@ -457,24 +543,44 @@ final class AnalyticsService
             SELECT LTRIM(RTRIM(h.CodAux)) AS clienteCodigo, LTRIM(RTRIM(h.CodVendedor)) AS codigoVendedor,
                 h.NroInt, h.Tipo AS tipo, h.Folio AS folio, CONVERT(varchar(10), h.Fecha, 23) AS fecha,
                 SUM($expression) AS original
-            FROM [PRODIN].[softland].[iw_gsaen] h
+            FROM {$this->fuenteVentaComercial('[PRODIN].[softland].[iw_gsaen]',false)} h
             INNER JOIN Candidatos c ON c.CodAux = h.CodAux
-            INNER JOIN [PRODIN].[softland].[iw_gmovi] m ON m.NroInt = h.NroInt AND m.Tipo = h.Tipo
-            INNER JOIN [PRODIN].[softland].[iw_tprod] t ON t.CodProd = m.CodProd
+            INNER JOIN {$this->fuenteVentaComercial('[PRODIN].[softland].[iw_gmovi]',false)} m ON m.NroInt = h.NroInt AND m.Tipo = h.Tipo
+            INNER JOIN {$this->fuenteVentaComercial('[PRODIN].[softland].[iw_tprod]',false)} t ON t.CodProd = m.CodProd
             WHERE h.Tipo = 'F' AND h.Estado <> 'A' AND h.Fecha >= ? AND h.Fecha < ? $filterVendor
             GROUP BY h.CodAux, h.CodVendedor, h.NroInt, h.Tipo, h.Folio, CONVERT(varchar(10), h.Fecha, 23)");
         $documentParams = array_merge($candidateParams, [$desde, $hasta]);
         $documentParams = array_merge($documentParams, $detailCodes);
         $stmt->execute($documentParams);
-        $monthly = $qualificationDocs = [];
+        $monthly = $qualificationDocs = $deferred = [];
         while ($doc = $stmt->fetch(PDO::FETCH_ASSOC)) {
             $client = trim((string)$doc['clienteCodigo']);
             if ($client === '') continue;
             $code = $this->sharedCodeKey($doc['codigoVendedor']);
             $key = substr($doc['fecha'], 0, 7) . '|' . $code . '|' . $this->sharedFolioKey($doc['folio']);
             $shares = $shared[$key] ?? [];
+            $recognized = $this->ventaDiferidaDocumento($doc);
             foreach ($this->clientDocumentAttributions($doc, $owners, $types, $shares) as $id => $attribution) {
                 ['type' => $type, 'factor' => $factor, 'labels' => $labels, 'amount' => $amount] = $attribution;
+                if ($recognized !== null) {
+                    $saved = $this->ventaDiferidaClasificacion($recognized,$id);
+                    $kind = $saved['concurso'] ?? 'ninguno';
+                    if ($kind === 'ninguno' || $amount <= 0) continue;
+                    $rules = $kind === 'nuevos' ? $newRules : $recoveredRules;
+                    $qualifying = $shares ? (float)$doc['original'] : $amount;
+                    $deferred[] = ['usuarioId'=>$id,'clienteCodigo'=>$client,'cliente'=>$clients[$client]['cliente'],
+                        'categoria'=>$kind,'ultimaCompra'=>$saved['ultima_compra'],'dias'=>$saved['dias'],
+                        'ventaMes'=>$amount,'ventaCalificadora'=>$qualifying,'cantidadFolios'=>1,'primeraMes'=>$doc['fecha'],
+                        'fechaOriginal'=>$recognized['fecha_original'],'califica'=>$qualifying >= $rules['ventaMinima'],
+                        'puntosBase'=>(float)$rules['puntos'],'puntos'=>0.0,'motivo'=>$qualifying < $rules['ventaMinima']
+                            ? 'VENTA < $'.number_format($rules['ventaMinima'],0,',','.') : '',
+                        'pointWeight'=>$factor,'hasSharedSale'=>(bool)$shares,'hasTypeC'=>$type === 'C',
+                        'folios'=>[['tipo'=>$doc['tipo'],'folio'=>$doc['folio'],'fecha'=>$doc['fecha'],
+                            'fechaOriginal'=>$recognized['fecha_original'],'codigoVendedor'=>$doc['codigoVendedor'],
+                            'original'=>(float)$doc['original'],'atribuida'=>$amount,'porcentaje'=>$factor*100,
+                            'atribucion'=>array_keys($labels) ?: ['DIRECTA']]]];
+                    continue;
+                }
                 // Solo una factura F constituye venta para nuevo/recuperado.
                 $purchase = $doc['tipo'] !== 'N' && $amount > 0;
                 $monthly[$id][$client] ??= ['ventaMes' => 0.0, 'ventaCalificadora' => 0.0, 'cantidadFolios' => 0, 'primeraMes' => null, 'folios' => [],
@@ -507,6 +613,7 @@ final class AnalyticsService
         foreach ($monthly as $id => $entries) foreach ($entries as $client => $entry) {
             $firstRut = $firstsByRut[$client] ?? null;
             if (!$firstRut || $firstRut['FechaPrimeraRut'] < $desde || $firstRut['FechaPrimeraRut'] >= $hasta) continue;
+            if ($this->ventasDiferidas?->documento((int)$firstRut['NroInt'],'F') !== null) continue;
             $identity = $firstRut['Identidad'];
             $firstSharedParticipation = $qualificationDocs[$id][$firstRut['CodAuxPrimero']]['F|' . $firstRut['NroInt']] ?? null;
             if ($firstSharedParticipation === null || (!isset($newAssignments[$id][$identity]) && !$firstSharedParticipation)) continue;
@@ -553,7 +660,7 @@ final class AnalyticsService
                 'califica' => $qualifies, 'puntosBase' => $basePoints, 'puntos' => 0.0,
                 'motivo' => $entry['ventaCalificadora'] < $minimum ? 'VENTA < $' . number_format($minimum, 0, ',', '.') : ''];
         }
-        $classified = $this->concursoAplicarClasificacionEfectiva($classified, $monthly, $clients, $firstsByRut, $overrides, $mes, $clientCode, $newRules, $recoveredRules);
+        $classified = $this->concursoAplicarClasificacionEfectiva([...$classified,...$deferred], $monthly, $clients, $firstsByRut, $overrides, $mes, $clientCode, $newRules, $recoveredRules);
         // Distribuir solo después de retirar eventos excluidos y forzar categorías sobre ventas reales.
         foreach ($classified as $entry) {
             $id = $entry['usuarioId'];
@@ -810,6 +917,7 @@ final class AnalyticsService
             $dataEnd = $nextMonth;
         }
         $dataEndText = $dataEnd->format('Y-m-d');
+        $fechaEvento = $this->ventasDiferidas?->fechaNuevoCalendario($userId,$vendorCodes,$this->clasificarFacturaDiferida(...)) ?? 'FechaPrimera';
         $stmt = $pool->prepare(
             "WITH ClientesAsignados AS (
                 SELECT DISTINCT LTRIM(RTRIM(CodAux)) AS CodAux
@@ -818,18 +926,19 @@ final class AnalyticsService
              ),
              PrimeraCompra AS (
                 SELECT LTRIM(RTRIM(h.CodAux)) AS CodAux, MIN(CONVERT(date, h.Fecha)) AS FechaPrimera
-                FROM [PRODIN].[softland].[iw_gsaen] h
+                FROM {$this->fuenteHistoriaComercial('[PRODIN].[softland].[iw_gsaen]')} h
                 INNER JOIN ClientesAsignados ca ON ca.CodAux = LTRIM(RTRIM(h.CodAux))
                 WHERE h.Tipo = 'F' AND h.Estado <> 'A' AND h.Fecha < ?
                 GROUP BY LTRIM(RTRIM(h.CodAux))
              ),
+             PrimeraComercial AS (SELECT CodAux,$fechaEvento AS FechaPrimera FROM PrimeraCompra),
              VentasMensuales AS (
                 SELECT ca.CodAux,
                        YEAR(h.Fecha) AS Anio,
                        MONTH(h.Fecha) AS Mes,
                        SUM(m.TotLinea * ($participationExpression)) AS Monto
-                FROM [PRODIN].[softland].[iw_gsaen] h
-                INNER JOIN [PRODIN].[softland].[iw_gmovi] m
+                FROM {$this->fuenteVentaComercial('[PRODIN].[softland].[iw_gsaen]',false)} h
+                INNER JOIN {$this->fuenteVentaComercial('[PRODIN].[softland].[iw_gmovi]',false)} m
                    ON m.NroInt = h.NroInt AND m.Tipo = h.Tipo
                 INNER JOIN ClientesAsignados ca ON ca.CodAux = LTRIM(RTRIM(h.CodAux))
                 WHERE h.Tipo = 'F'
@@ -842,7 +951,7 @@ final class AnalyticsService
                     MONTH(pc.FechaPrimera) AS Mes,
                     COUNT(*) AS Cantidad,
                     COALESCE(SUM(vm.Monto), 0) AS Monto
-             FROM PrimeraCompra pc
+             FROM PrimeraComercial pc
              LEFT JOIN VentasMensuales vm
                 ON vm.CodAux = pc.CodAux
                AND vm.Anio = YEAR(pc.FechaPrimera)
@@ -1257,9 +1366,9 @@ final class AnalyticsService
                 LTRIM(RTRIM(enc.CodVendedor)) AS codVendedor,
                 LTRIM(RTRIM(t.CtaVentas)) AS ctaVentas,
                 SUM(m.TotLinea) AS totalVentas
-             FROM [PRODIN].[softland].[iw_gsaen] enc
-             INNER JOIN [PRODIN].[softland].[iw_gmovi] m ON m.NroInt = enc.NroInt AND m.Tipo = enc.Tipo
-             INNER JOIN [PRODIN].[softland].[iw_tprod] t ON t.CodProd = m.CodProd
+             FROM {$this->fuenteVentaComercial('[PRODIN].[softland].[iw_gsaen]',true)} enc
+             INNER JOIN {$this->fuenteVentaComercial('[PRODIN].[softland].[iw_gmovi]',true)} m ON m.NroInt = enc.NroInt AND m.Tipo = enc.Tipo
+             INNER JOIN {$this->fuenteVentaComercial('[PRODIN].[softland].[iw_tprod]',true)} t ON t.CodProd = m.CodProd
              WHERE LTRIM(RTRIM(enc.CodVendedor)) IN ($placeholders)
                AND enc.Estado <> 'A'
                AND enc.Tipo IN ('F','N','D')
@@ -1435,8 +1544,8 @@ final class AnalyticsService
                 enc.Tipo AS tipo,
                 COUNT(DISTINCT CONCAT(LTRIM(RTRIM(enc.Tipo)), '-', CAST(enc.Folio AS VARCHAR(50)))) AS folios,
                 SUM(m.TotLinea) AS total
-             FROM [PRODIN].[softland].[iw_gsaen] enc
-             INNER JOIN [PRODIN].[softland].[iw_gmovi] m ON m.NroInt = enc.NroInt AND m.Tipo = enc.Tipo
+             FROM {$this->fuenteVentaComercial('[PRODIN].[softland].[iw_gsaen]',true)} enc
+             INNER JOIN {$this->fuenteVentaComercial('[PRODIN].[softland].[iw_gmovi]',true)} m ON m.NroInt = enc.NroInt AND m.Tipo = enc.Tipo
              WHERE enc.CodVendedor IN ($placeholders)
                AND enc.Estado <> 'A'
                AND MONTH(enc.Fecha) = ?
@@ -1562,6 +1671,8 @@ final class AnalyticsService
              ORDER BY fc.fecha DESC, fc.folio DESC, fc.id DESC",
             array_merge($codes, $codes, $rango ?? [$mes, $anio])
         );
+        $assignments = $this->asignacionesComerciales($assignments,$rango[0] ?? $this->monthStart($anio,$mes),
+            $rango[1] ?? (new DateTimeImmutable($this->monthStart($anio,$mes)))->modify('+1 month')->format('Y-m-d'),$codes);
         if (!$assignments) {
             return [];
         }
@@ -1597,10 +1708,10 @@ final class AnalyticsService
                 MIN(h.Tipo) AS tipoDocumento,
                 SUM(CONVERT(decimal(38, 6), $saleExpression)) AS ventaDocumento,
                 SUM(CONVERT(decimal(38, 6), $realExpression)) AS ventaRealDocumento
-             FROM [PRODIN].[softland].[iw_gsaen] h
-             INNER JOIN [PRODIN].[softland].[iw_gmovi] m
+             FROM {$this->fuenteVentaComercial('[PRODIN].[softland].[iw_gsaen]',false)} h
+             INNER JOIN {$this->fuenteVentaComercial('[PRODIN].[softland].[iw_gmovi]',false)} m
                 ON m.NroInt = h.NroInt AND m.Tipo = h.Tipo
-             INNER JOIN [PRODIN].[softland].[iw_tprod] t
+             INNER JOIN {$this->fuenteVentaComercial('[PRODIN].[softland].[iw_tprod]',false)} t
                 ON t.CodProd = m.CodProd
              WHERE h.Tipo IN ('F', 'N', 'D')
                AND h.Estado <> 'A'
@@ -1622,6 +1733,10 @@ final class AnalyticsService
         }
 
         foreach ($assignments as &$assignment) {
+            if (isset($assignment['nroint_diferido'])) {
+                $assignment['monto_real_asignado'] = $assignment['monto_asignado'];
+                continue;
+            }
             $key = $this->sharedCodeKey($assignment['codVendedorOrigen'] ?? '') . '|' . $this->sharedFolioKey($assignment['folio'] ?? '');
             $document = $documents[$key] ?? null;
             if ($document === null) {
@@ -1671,10 +1786,10 @@ final class AnalyticsService
                 CONVERT(varchar(50), h.Folio) AS folio,
                 LTRIM(RTRIM(COALESCE(t.CtaVentas, ''))) AS cuentaCategoria,
                 SUM(CONVERT(decimal(38, 6), $saleExpression)) AS ventaProducto
-             FROM [PRODIN].[softland].[iw_gsaen] h
-             INNER JOIN [PRODIN].[softland].[iw_gmovi] m
+             FROM {$this->fuenteVentaComercial('[PRODIN].[softland].[iw_gsaen]',true)} h
+             INNER JOIN {$this->fuenteVentaComercial('[PRODIN].[softland].[iw_gmovi]',true)} m
                 ON m.NroInt = h.NroInt AND m.Tipo = h.Tipo
-             INNER JOIN [PRODIN].[softland].[iw_tprod] t
+             INNER JOIN {$this->fuenteVentaComercial('[PRODIN].[softland].[iw_tprod]',true)} t
                 ON t.CodProd = m.CodProd
              WHERE h.Tipo IN ('F', 'N', 'D')
                AND h.Estado <> 'A'
@@ -1764,10 +1879,10 @@ final class AnalyticsService
                 h.CodVendedor AS codigoVendedor,
                 LTRIM(RTRIM(COALESCE(t.CtaVentas, ''))) AS cuentaCategoria,
                 SUM(CONVERT(decimal(38, 6), $saleExpression)) AS total
-             FROM [PRODIN].[softland].[iw_gsaen] h
-             INNER JOIN [PRODIN].[softland].[iw_gmovi] m
+             FROM {$this->fuenteVentaComercial('[PRODIN].[softland].[iw_gsaen]',false)} h
+             INNER JOIN {$this->fuenteVentaComercial('[PRODIN].[softland].[iw_gmovi]',false)} m
                 ON m.NroInt = h.NroInt AND m.Tipo = h.Tipo
-             INNER JOIN [PRODIN].[softland].[iw_tprod] t
+             INNER JOIN {$this->fuenteVentaComercial('[PRODIN].[softland].[iw_tprod]',false)} t
                 ON t.CodProd = m.CodProd
              WHERE LTRIM(RTRIM(h.CodVendedor)) IN ($placeholders)
                AND h.Tipo IN ('F', 'N', 'D')
@@ -2154,7 +2269,7 @@ final class AnalyticsService
         $realExpression = $this->commercialAmountSql('enc.Tipo', 'm.CantFacturada * ISNULL(t.PrecioVta, 0)');
         $sql = sprintf(
             "SELECT LTRIM(RTRIM(enc.CodVendedor)) AS codigoVendedor,
-                    SUM(%s) AS venta,
+                    SUM(CONVERT(decimal(38, 6), %s)) AS venta,
                     SUM(%s) AS ventaReal
              FROM [PRODIN].[softland].[iw_gsaen] enc
              INNER JOIN [PRODIN].[softland].[iw_gmovi] m
@@ -2172,7 +2287,7 @@ final class AnalyticsService
             $realExpression,
             implode(',', array_fill(0, count($vendCodes), '?'))
         );
-        $stmt = $pool->prepare($sql);
+        $stmt = $pool->prepare($this->fuenteVentaComercial($sql));
         $stmt->execute(array_merge($vendCodes, [$mes, $anio]));
         $rows = $this->applySharedSalesToVendorRows(
             $stmt->fetchAll(PDO::FETCH_ASSOC),
@@ -2185,7 +2300,14 @@ final class AnalyticsService
         $lista = array_sum(array_column($rows, 'ventaReal'));
 
         $metaMes = (float)$meta['meta_mes'];
-        $progreso = $metaMes > 0 ? (int)round(($ventas / $metaMes) * 100) : 0;
+        $ventaMeta = $ventas;
+        if ($metaMes > 0 && $this->ventasDiferidas !== null && in_array('1',array_map($this->sharedCodeKey(...),$vendCodes),true)) {
+            $personal = $pool->prepare($this->fuenteVentaComercial($sql,false));
+            $personal->execute(array_merge($vendCodes,[$mes,$anio]));
+            $ventaMeta = array_sum(array_column($this->applySharedSalesToVendorRows($personal->fetchAll(PDO::FETCH_ASSOC),
+                $mes,$anio,$vendCodes,$this->vendorCodeTypeMapFromUserId($userId)),'venta'));
+        }
+        $progreso = $metaMes > 0 ? (int)round(($ventaMeta / $metaMes) * 100) : 0;
 
         $result = [
             'ok' => true,
@@ -2279,8 +2401,8 @@ final class AnalyticsService
             "SELECT MONTH(enc.Fecha) AS mes,
                     LTRIM(RTRIM(enc.CodVendedor)) AS codigoVendedor,
                     SUM(%s) AS venta
-             FROM [PRODIN].[softland].[iw_gsaen] enc
-             INNER JOIN [PRODIN].[softland].[iw_gmovi] m ON m.NroInt = enc.NroInt AND m.Tipo = enc.Tipo
+             FROM {$this->fuenteVentaComercial('[PRODIN].[softland].[iw_gsaen]',true)} enc
+             INNER JOIN {$this->fuenteVentaComercial('[PRODIN].[softland].[iw_gmovi]',true)} m ON m.NroInt = enc.NroInt AND m.Tipo = enc.Tipo
              WHERE enc.CodVendedor IN (%s)
                AND YEAR(enc.Fecha) = ?
                AND enc.Tipo IN ('F', 'N', 'D')
@@ -2340,9 +2462,9 @@ final class AnalyticsService
                 COUNT(DISTINCT enc.Folio) AS totalFolios,
                 SUM(%s) AS totalVentasCobrado,
                 SUM(%s) AS ventaRealLista
-             FROM [PRODIN].[softland].[iw_gsaen] enc
-             INNER JOIN [PRODIN].[softland].[iw_gmovi] m ON m.NroInt = enc.NroInt AND m.Tipo = enc.Tipo
-             INNER JOIN [PRODIN].[softland].[iw_tprod] t ON t.CodProd = m.CodProd
+             FROM {$this->fuenteVentaComercial('[PRODIN].[softland].[iw_gsaen]',true)} enc
+             INNER JOIN {$this->fuenteVentaComercial('[PRODIN].[softland].[iw_gmovi]',true)} m ON m.NroInt = enc.NroInt AND m.Tipo = enc.Tipo
+             INNER JOIN {$this->fuenteVentaComercial('[PRODIN].[softland].[iw_tprod]',true)} t ON t.CodProd = m.CodProd
              WHERE enc.CodVendedor IN (%s)
                AND enc.Tipo IN ('F', 'N', 'D')
                AND enc.Estado <> 'A'
@@ -2593,6 +2715,7 @@ final class AnalyticsService
         $realExpression = $this->commercialAmountSql('enc.Tipo', 'm.CantFacturada * ISNULL(t.PrecioVta, 0)');
         $sql = sprintf(
             "SELECT
+                enc.NroInt,
                 enc.Folio,
                 CONVERT(varchar(10), enc.Fecha, 120) AS fecha_formato,
                 RTRIM(enc.CodAux) AS CodAux,
@@ -2607,15 +2730,15 @@ final class AnalyticsService
                 enc.Tipo,
                 SUM(%s) AS monto,
                 SUM(%s) AS venta_lista_folio
-             FROM [PRODIN].[softland].[iw_gsaen] enc
-             INNER JOIN [PRODIN].[softland].[iw_gmovi] m ON m.NroInt = enc.NroInt AND m.Tipo = enc.Tipo
-             LEFT JOIN [PRODIN].[softland].[iw_tprod] t ON t.CodProd = m.CodProd
+             FROM {$this->fuenteVentaComercial('[PRODIN].[softland].[iw_gsaen]',true)} enc
+             INNER JOIN {$this->fuenteVentaComercial('[PRODIN].[softland].[iw_gmovi]',true)} m ON m.NroInt = enc.NroInt AND m.Tipo = enc.Tipo
+             LEFT JOIN {$this->fuenteVentaComercial('[PRODIN].[softland].[iw_tprod]',true)} t ON t.CodProd = m.CodProd
              LEFT JOIN [PRODIN].[softland].[cwtauxi] c ON c.CodAux = enc.CodAux
              WHERE enc.CodVendedor IN (%s)
                 AND enc.Tipo IN ('F', 'N', 'D')
                 AND enc.Estado <> 'A'
                 AND MONTH(enc.Fecha) = ? AND YEAR(enc.Fecha) = ?
-             GROUP BY enc.Folio, enc.Fecha, enc.CodAux, CONVERT(varchar(max), enc.NomAux), CONVERT(varchar(max), c.NomAux), enc.CodVendedor, enc.Tipo
+             GROUP BY enc.NroInt, enc.Folio, enc.Fecha, enc.CodAux, CONVERT(varchar(max), enc.NomAux), CONVERT(varchar(max), c.NomAux), enc.CodVendedor, enc.Tipo
              ORDER BY enc.Fecha DESC, enc.Folio DESC",
             $saleExpression,
             $realExpression,
@@ -2631,6 +2754,7 @@ final class AnalyticsService
             $factor = $this->vendorCodeParticipationFactor($type);
             $monto = $this->asFloat($row['monto'] ?? 0) * $factor;
             $lista = $this->asFloat($row['venta_lista_folio'] ?? 0) * $factor;
+            $deferred = $this->ventasDiferidas?->documento((int)($row['NroInt'] ?? 0),(string)($row['Tipo'] ?? ''));
             $ventas[] = [
                 'Folio' => (int)($row['Folio'] ?? 0),
                 'fecha_formato' => (string)($row['fecha_formato'] ?? ''),
@@ -2645,7 +2769,11 @@ final class AnalyticsService
                 'TotLineaReal' => (int)round($lista),
                 'pct_descuento' => $this->discountPercent($lista, $monto),
                 'es_compartido' => false,
-            ];
+            ] + ($deferred ? [
+                'NroInt'=>abs((int)$row['NroInt']),'fecha_original'=>$deferred['fecha_original'],
+                'vendedor_original'=>$deferred['vendedor_codigo'],
+                'reconocimiento_diferido'=>$this->sharedCodeKey($code) !== '1',
+            ] : []);
         }
 
         if ($includeCompartidas) {
@@ -3200,6 +3328,8 @@ final class AnalyticsService
         $clientCodes = array_values(array_filter(array_map(static function (array $row): string {
             return trim((string)($row['CodAux'] ?? ''));
         }, $clients)));
+        [$docsOriginales,$eventosDiferidos] = $this->ventasDiferidas?->periodoCartera($desde->format('Y-m'),$userId,$vendCodes,$this->clasificarFacturaDiferida(...)) ?? [[],[]];
+        $clientCodes = array_values(array_unique([...$clientCodes,...array_column($eventosDiferidos,'codaux')]));
         if (!$clientCodes) {
             $empty = [
                 'ok' => true,
@@ -3247,7 +3377,7 @@ final class AnalyticsService
                     MAX(NULLIF(LTRIM(RTRIM(CONVERT(varchar(max), a.FonAux1))), '')) AS FONAux1,
                     MAX(NULLIF(LTRIM(RTRIM(CONVERT(varchar(max), a.FonAux2))), '')) AS FonAux2,
                     MAX(NULLIF(LTRIM(RTRIM(CONVERT(varchar(max), a.EMail))), '')) AS EMail
-             FROM [PRODIN].[softland].[iw_gsaen] h
+             FROM {$this->fuenteHistoriaComercial('[PRODIN].[softland].[iw_gsaen]')} h
              INNER JOIN [PRODIN].[softland].[cwtauxi] a ON a.CodAux = h.CodAux
              WHERE h.CodAux IN ($inPurchases)
                AND h.Tipo = 'F'
@@ -3327,7 +3457,7 @@ final class AnalyticsService
                     MAX(NULLIF(LTRIM(RTRIM(CONVERT(varchar(max), a.FonAux1))), '')) AS FONAux1,
                     MAX(NULLIF(LTRIM(RTRIM(CONVERT(varchar(max), a.FonAux2))), '')) AS FonAux2,
                     MAX(NULLIF(LTRIM(RTRIM(CONVERT(varchar(max), a.EMail))), '')) AS EMail
-                FROM [PRODIN].[softland].[iw_gsaen] h
+                FROM {$this->fuenteHistoriaComercial('[PRODIN].[softland].[iw_gsaen]')} h
                 LEFT JOIN [PRODIN].[softland].[cwtauxi] a ON a.CodAux = h.CodAux
                 WHERE h.Tipo = 'F'
                   AND h.Estado <> 'A'
@@ -3361,7 +3491,7 @@ final class AnalyticsService
                 FROM ComprasActuales ca
                 OUTER APPLY (
                     SELECT TOP 1 CAST(hPrev.Fecha AS date) AS FechaCompraAnterior
-                    FROM [PRODIN].[softland].[iw_gsaen] hPrev
+                    FROM {$this->fuenteHistoriaComercial('[PRODIN].[softland].[iw_gsaen]')} hPrev
                     WHERE LTRIM(RTRIM(hPrev.CodAux)) = ca.CodCliente
                       AND hPrev.Tipo = 'F'
                       AND hPrev.Estado <> 'A'
@@ -3396,6 +3526,7 @@ final class AnalyticsService
 
         $recuperados = [];
         while ($row = $recoveredStmt->fetch(PDO::FETCH_ASSOC)) {
+            if ($this->ventasDiferidas?->documento((int)($row['NroInt'] ?? 0),'F') !== null) continue;
             $fechaCompra = !empty($row['FechaCompra']) ? new DateTimeImmutable((string)$row['FechaCompra']) : null;
             $fechaAnterior = !empty($row['FechaCompraAnterior']) ? new DateTimeImmutable((string)$row['FechaCompraAnterior']) : null;
             $diasSinComprar = is_numeric($row['DiasSinComprar'] ?? null) ? (int)$row['DiasSinComprar'] : null;
@@ -3423,6 +3554,9 @@ final class AnalyticsService
             ];
         }
 
+        if ($this->ventasDiferidas !== null) {
+            [$rows,$recuperados] = $this->aplicarDiferidasCartera($rows,$recuperados,$docsOriginales,$eventosDiferidos,$diasRecuperacion,$areaUsuario);
+        }
         $recuperadosPorCliente = array_fill_keys(array_map(
             static fn(array $r): string => trim((string)($r['CodAux'] ?? '')),
             $recuperados
@@ -3467,6 +3601,50 @@ final class AnalyticsService
         }
 
         return $result;
+    }
+
+    private function aplicarDiferidasCartera(array $rows, array $recuperados, array $originales, array $eventos, int $dias, string $area): array
+    {
+        $originalesPorCodigo = [];
+        foreach ($originales as $doc) $originalesPorCodigo[$doc['codaux'].'|'.$doc['fecha_original']] = true;
+        $base = array_column($rows,null,'CodAux');
+        foreach ($base as &$row) {
+            if (isset($originalesPorCodigo[$row['CodAux'].'|'.$row['FechaPrimeraCompra']])) $row['EsNuevo'] = 0;
+        }
+        unset($row);
+        if (!$eventos) return [array_values($base),$recuperados];
+
+        $ids = array_column($eventos,'nroint');
+        $in = implode(',',array_fill(0,count($ids),'?'));
+        $stmt = $this->softland()->prepare("SELECT NroInt FROM [PRODIN].[softland].[iw_gsaen]
+            WHERE Tipo='F' AND Estado<>'A' AND NroInt IN ($in)");
+        $stmt->execute($ids);
+        $vigentes = array_fill_keys(array_column($stmt->fetchAll(PDO::FETCH_ASSOC),'NroInt'),true);
+        $recuperados = array_column($recuperados,null,'CodAux');
+        foreach ($eventos as $doc) {
+            if (!isset($vigentes[$doc['nroint']])) continue;
+            $code = $doc['codaux'];
+            $fecha = VentaDiferidaAtribucion::fechaReconocimiento($doc);
+            $saved = $doc['clasificacion'];
+            $base[$code] ??= ['CodAux'=>$code,'NomAux'=>$doc['cliente'],'FONAUX1'=>'','FonAux2'=>'','EMail'=>'',
+                'FechaUltimaCompra'=>$doc['fecha_original'],'FechaPrimeraCompra'=>null,'FechaUltimaCompraPrevia'=>null,
+                'DiasInactividadPrevia'=>null,'EsNuevo'=>0,'EsRecuperado'=>0];
+            $base[$code]['FechaUltimaCompraVendedor'] = max((string)($base[$code]['FechaUltimaCompraVendedor'] ?? ''),$fecha);
+            $base[$code]['FechaMinMesActual'] ??= $fecha;
+            $base[$code]['EsActivoMesActual'] = $base[$code]['EsActivo'] = 1;
+            $base[$code]['EsInactivo'] = 0;
+            if ($saved['cartera'] === 'nuevos') {
+                $base[$code]['EsNuevo'] = 1;
+                $base[$code]['FechaPrimeraCompra'] = $doc['fecha_original'];
+                continue;
+            }
+            $recuperados[$code] = array_replace($base[$code],['CodCliente'=>$code,'CodVendedor'=>$doc['vendedor_codigo'],
+                'Folio'=>(string)$doc['folio'],'NroInt'=>(string)$doc['nroint'],'FechaCompra'=>$fecha,'FechaOriginal'=>$doc['fecha_original'],
+                'FechaCompraAnterior'=>$saved['ultima_compra'],'FechaUltimaCompraPrevia'=>$saved['ultima_compra'],
+                'DiasInactividadPrevia'=>$saved['dias'],'DiasSinComprar'=>$saved['dias'],'DiasRecuperacion'=>$dias,
+                'Area'=>$area,'EsRecuperado'=>1,'Recuperado'=>true]);
+        }
+        return [array_values($base),array_values($recuperados)];
     }
 
     public function compartirLista(array $payload, array $query): array
@@ -3744,12 +3922,12 @@ final class AnalyticsService
                 SELECT
                   ? AS CodVendedor,
                   (SELECT COUNT(DISTINCT CodAux)
-                   FROM [PRODIN].[softland].[iw_gsaen]
+                   FROM {$this->fuenteVentaComercial('[PRODIN].[softland].[iw_gsaen]',false)} ventas_hist
                    WHERE CodVendedor = ?
                      AND Tipo IN ('F','N','D')
                      AND Estado <> 'A') AS TotalClientesHist,
                   (SELECT COUNT(DISTINCT CodAux)
-                   FROM [PRODIN].[softland].[iw_gsaen]
+                   FROM {$this->fuenteVentaComercial('[PRODIN].[softland].[iw_gsaen]',false)} ventas_periodo
                    WHERE CodVendedor = ?
                      AND Tipo IN ('F','N','D')
                      AND Estado <> 'A'

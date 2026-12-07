@@ -5,6 +5,7 @@ require_once __DIR__ . '/CobranzaOverridesService.php';
 require_once __DIR__ . '/AdquisicionesService.php';
 require_once __DIR__ . '/ClienteSolicitudesService.php';
 require_once __DIR__ . '/DevolucionesService.php';
+require_once __DIR__ . '/VentaDiferidaService.php';
 
 final class ApiApplication
 {
@@ -21,7 +22,7 @@ final class ApiApplication
         $authService = new AuthService($database);
         $recoveryService = new RecoveryService($database);
         $clienteOverrides = new ClienteClasificacionOverrideService($database);
-        $analyticsService = new AnalyticsService($database, $clienteOverrides);
+        $analyticsService = new AnalyticsService($database, $clienteOverrides, new VentaDiferidaAtribucion($database));
         $gerenciaService = new GerenciaService($database, $analyticsService);
         $cobranzaService = new CobranzaService($database, $analyticsService, $clienteOverrides);
         $cobranzaOverrides = new CobranzaOverridesService($database, $analyticsService, $clienteOverrides);
@@ -51,6 +52,7 @@ final class ApiApplication
             'sales' => $salesService,
             'admin' => $adminService,
             'rrhh' => $rrhhService,
+            'ventas_diferidas' => new VentaDiferidaService($database,$analyticsService),
             'alertas' => $alertasService,
             'mensajeria' => $mensajeriaService,
             'notificaciones' => $notificacionesService,
@@ -92,9 +94,9 @@ final class ApiApplication
 
         $method = strtoupper((string)($_SERVER['REQUEST_METHOD'] ?? 'GET'));
         $path = normalize_api_path((string)parse_url($_SERVER['REQUEST_URI'] ?? '/', PHP_URL_PATH));
-        $body = in_array($method, ['POST', 'PUT', 'PATCH', 'DELETE'], true) ? read_json_body() : [];
 
         try {
+            $body = in_array($method, ['POST', 'PUT', 'PATCH', 'DELETE'], true) ? read_json_body() : [];
             if ($method === 'GET' && $path === '/') {
                 json_response([
                     'ok' => true,

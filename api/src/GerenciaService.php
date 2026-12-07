@@ -234,9 +234,9 @@ final class GerenciaService
         $expression = $this->commercialAmountSql('enc.Tipo', 'm.TotLinea');
         $saleFilter = $selectedUser === null ? '' : ' AND LTRIM(RTRIM(enc.CodVendedor)) IN (' . implode(',', array_fill(0, count($owners), '?')) . ')';
         $rows = $this->softlandRows("SELECT LTRIM(RTRIM(enc.CodVendedor)) AS codigoVendedor, SUM($expression) AS venta
-            FROM [PRODIN].[softland].[iw_gsaen] enc
-            INNER JOIN [PRODIN].[softland].[iw_gmovi] m ON m.NroInt = enc.NroInt AND m.Tipo = enc.Tipo
-            INNER JOIN [PRODIN].[softland].[iw_tprod] t ON t.CodProd = m.CodProd
+            FROM {$this->analytics->fuenteVentaComercial('[PRODIN].[softland].[iw_gsaen]',false)} enc
+            INNER JOIN {$this->analytics->fuenteVentaComercial('[PRODIN].[softland].[iw_gmovi]',false)} m ON m.NroInt = enc.NroInt AND m.Tipo = enc.Tipo
+            INNER JOIN {$this->analytics->fuenteVentaComercial('[PRODIN].[softland].[iw_tprod]',false)} t ON t.CodProd = m.CodProd
             WHERE enc.Tipo IN ('F', 'N', 'D') AND enc.Estado <> 'A' AND enc.Fecha >= ? AND enc.Fecha < ?
             $saleFilter GROUP BY LTRIM(RTRIM(enc.CodVendedor))", array_merge([$desde, $hasta], $selectedUser === null ? [] : array_keys($owners)));
         $rows = $this->analytics->applySharedSalesToVendorRows($rows, $mes, 2026,
@@ -2239,8 +2239,8 @@ final class GerenciaService
                 RTRIM(enc.CodVendedor) AS codigoVendedor,
                 COALESCE(RTRIM(vend.VenDes), RTRIM(enc.CodVendedor)) AS descripcion,
                 ROUND(SUM($saleExpression), 0) AS neto
-            FROM [PRODIN].[softland].[iw_gsaen] enc
-            INNER JOIN [PRODIN].[softland].[iw_gmovi] mov
+            FROM {$this->analytics->fuenteVentaComercial('[PRODIN].[softland].[iw_gsaen]',true)} enc
+            INNER JOIN {$this->analytics->fuenteVentaComercial('[PRODIN].[softland].[iw_gmovi]',true)} mov
                 ON mov.NroInt = enc.NroInt AND mov.Tipo = enc.Tipo
             LEFT JOIN [PRODIN].[softland].[cwtvend] vend
                 ON LTRIM(RTRIM(vend.VenCod)) = LTRIM(RTRIM(enc.CodVendedor))

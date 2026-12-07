@@ -321,10 +321,10 @@ final class CobranzaService
             CONVERT(varchar(10), h.Fecha, 23) AS fecha,
             MAX(CONVERT(varchar(80), cli.RutAux)) AS rut,
             MAX(RTRIM(COALESCE(cli.NomAux, h.NomAux, h.CodAux))) AS cliente, SUM($amount) AS original
-            FROM [PRODIN].[softland].[iw_gsaen] h
+            FROM {$this->analytics->fuenteVentaComercial('[PRODIN].[softland].[iw_gsaen]',false)} h
             LEFT JOIN [PRODIN].[softland].[cwtauxi] cli ON cli.CodAux = h.CodAux
-            INNER JOIN [PRODIN].[softland].[iw_gmovi] m ON m.NroInt = h.NroInt AND m.Tipo = h.Tipo
-            INNER JOIN [PRODIN].[softland].[iw_tprod] t ON t.CodProd = m.CodProd
+            INNER JOIN {$this->analytics->fuenteVentaComercial('[PRODIN].[softland].[iw_gmovi]',false)} m ON m.NroInt = h.NroInt AND m.Tipo = h.Tipo
+            INNER JOIN {$this->analytics->fuenteVentaComercial('[PRODIN].[softland].[iw_tprod]',false)} t ON t.CodProd = m.CodProd
             WHERE h.Tipo IN ('F','N','D') AND h.Estado <> 'A' AND h.Fecha >= ? AND h.Fecha < ? $rutFilter
             GROUP BY h.CodAux, h.CodVendedor, h.NroInt, h.Tipo, h.Folio, CONVERT(varchar(10), h.Fecha, 23)
             ORDER BY fecha, h.NroInt, h.Folio", $params);
@@ -349,9 +349,12 @@ final class CobranzaService
         $shared = [];
         $shareStart = (new DateTimeImmutable($filters['desde']))->format('Y-m-01');
         $shareEnd = (new DateTimeImmutable($filters['hasta']))->modify('first day of next month')->format('Y-m-d');
-        foreach ($this->db->fetchAll("SELECT folio, fecha, porcentaje, cod_vendedor_principal AS origen,
+        $sharedRows = $this->db->fetchAll("SELECT folio, fecha, porcentaje, cod_vendedor_principal AS origen,
             cod_vendedor_compartido AS destino FROM factura_compartida
-            WHERE rol = 'compartido' AND fecha >= ? AND fecha < ?", [$shareStart, $shareEnd]) as $share) {
+            WHERE rol = 'compartido' AND fecha >= ? AND fecha < ?", [$shareStart, $shareEnd]);
+        foreach ($this->analytics->asignacionesComerciales($sharedRows,$shareStart,$shareEnd) as $share) {
+            $share['origen'] = $share['codVendedorOrigen'] ?? $share['origen'];
+            $share['destino'] = $share['codVendedorDestino'] ?? $share['destino'];
             $shared[$this->sharedKey(['fecha' => $share['fecha'], 'codigoVendedor' => $share['origen'], 'folio' => $share['folio']])][] = $share;
         }
         foreach ($documents as &$doc) {
@@ -386,7 +389,7 @@ final class CobranzaService
             $in = implode(',', array_fill(0, count($batch), '?'));
             $rows = $this->rows("WITH Compras AS (
                 SELECT LTRIM(RTRIM(h.CodAux)) AS CodAux, CONVERT(date, h.Fecha) AS FechaCompra
-                FROM [PRODIN].[softland].[iw_gsaen] h
+                FROM {$this->analytics->fuenteHistoriaComercial('[PRODIN].[softland].[iw_gsaen]')} h
                 WHERE h.CodAux IN ($in) AND h.Tipo = 'F' AND h.Estado <> 'A' AND h.Fecha < ?
                 GROUP BY h.CodAux, CONVERT(date, h.Fecha)
             ), Secuencia AS (
@@ -454,7 +457,36 @@ final class CobranzaService
         $new = $recovered = [];
         foreach ($documents as $doc) {
             $first = $firsts[$doc['clienteCodigo']] ?? null;
+            $diferida = $this->analytics->ventaDiferidaDocumento($doc);
+            if ($diferida !== null) {
+                $porClase = [];
+                foreach ($doc['atribuciones'] as $part) {
+                    if ($part['usuarioId'] === null) continue;
+                    $saved = $this->analytics->ventaDiferidaClasificacion($diferida,(int)$part['usuarioId']);
+                    if ($saved && $saved['cartera'] !== 'ninguno') {
+                        $porClase[$saved['cartera']]['partes'][] = $part;
+                        $porClase[$saved['cartera']]['clasificacion'] = $saved;
+                    }
+                }
+                foreach ($porClase as $kind=>$group) {
+                    $eventDoc = array_replace($doc,['atribuciones'=>$group['partes'],'fechaOriginal'=>$diferida['fecha_original']]);
+                    $id = ($kind === 'nuevos' ? ($first['Identidad'] ?? $doc['clienteCodigo']) : $doc['clienteCodigo'])
+                        .'|'.substr($doc['fecha'],0,7);
+                    if ($kind === 'nuevos') $destino =& $new;
+                    else $destino =& $recovered;
+                    $saved = $group['clasificacion'];
+                    $destino[$id] ??= $this->group($kind,$id,$eventDoc,['fechaOriginal'=>$diferida['fecha_original'],
+                        'codigoCaptacion'=>$doc['codigoVendedor'],'ultimaCompra'=>$saved['ultima_compra'],
+                        'diasInactividad'=>$saved['dias'],'reglas'=>array_map(fn($part) => [
+                            'vendedor'=>$part['nombre'],'dias'=>$this->analytics->carteraDaysForArea($part['area'])['recuperacion'],
+                        ],$group['partes'])]);
+                    $this->addDocument($destino[$id],$eventDoc);
+                    unset($destino);
+                }
+                continue;
+            }
             if ($first && $first['FechaPrimeraRut'] >= $filters['desde'] && $first['FechaPrimeraRut'] <= $filters['hasta']
+                && $this->analytics->ventaDiferidaDocumento(['NroInt'=>$first['NroInt'] ?? 0,'tipo'=>'F']) === null
                 && (empty($scope['eventOnly']) || substr($doc['fecha'], 0, 7) === substr($first['FechaPrimeraRut'], 0, 7))) {
                 $identity = $first['Identidad'];
                 if (!isset($new[$identity])) {
@@ -484,6 +516,7 @@ final class CobranzaService
                     'reglas' => $rules]);
         }
         foreach ($documents as $doc) {
+            if ($this->analytics->ventaDiferidaDocumento($doc) !== null) continue;
             $key = $doc['clienteCodigo'] . '|' . substr($doc['fecha'], 0, 7);
             if (isset($recovered[$key])) $this->addDocument($recovered[$key], $doc);
         }
@@ -494,6 +527,11 @@ final class CobranzaService
                 $group['cantidadFolios'] = count($group['folios']);
                 $groupOwners = [];
                 foreach (array_unique(array_merge($group['codigos'], [$group['codigoCliente']])) as $code) $groupOwners += $owners[$code] ?? [];
+                if (isset($group['fechaOriginal'])) {
+                    foreach ($group['participantes'] as $part) {
+                        if ($part['usuarioId'] !== null) $groupOwners[$part['usuarioId']] ??= $part;
+                    }
+                }
                 $group['propietarios'] = array_values($groupOwners);
             }
             unset($group);
