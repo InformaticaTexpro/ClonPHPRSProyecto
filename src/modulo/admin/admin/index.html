@@ -101,6 +101,7 @@
             <div class="admin-nav-group">
               <span class="admin-nav-group__label">VENTAS</span>
               <button class="admin-tab" data-tab="asignaciones" type="button">Asignación vendedores</button>
+              <button class="admin-tab" data-tab="supervision" type="button">Supervisión Comercial</button>
               <button class="admin-tab" data-tab="metas" type="button">Metas vendedores</button>
             </div>
             <div class="admin-nav-group">
@@ -149,6 +150,20 @@
           </div>
         </section>
 
+        <section class="admin-panel" data-panel="supervision" hidden>
+          <article class="panel-card" id="supervisionComercial">
+            <h2>Supervisión Comercial</h2>
+            <label for="supervisionJefe">Jefe Comercial</label>
+            <select id="supervisionJefe"><option value="">Seleccione...</option></select>
+            <p id="supervisionMensaje" role="status" aria-live="polite"></p>
+            <p id="supervisionResumen"></p>
+            <h3>Equipo actual</h3>
+            <div id="supervisionEquipo" class="table-scroll"></div>
+            <h3>Vendedores disponibles</h3>
+            <div id="supervisionDisponibles" class="table-scroll"></div>
+            <button id="supervisionGuardar" class="btn-primary" type="button" disabled>Guardar equipo</button>
+          </article>
+        </section>
         <section class="admin-panel is-active" data-panel="usuarios">
           <div class="panel-card">
             <div class="panel-card__header">
@@ -642,7 +657,8 @@
   <div class="toast-stack" id="toastStack" aria-live="polite" aria-atomic="true"></div>
 
 <script src="../../../assets/js/app-sidebar.js?v=1.1.1"></script>
-<script src="admin.js?v=1.0.0"></script>
+<script src="supervision.js"></script>
+<script src="admin.js?v=1.1.0"></script>
 <script src="vendedor-metas.js?v=1.0.0"></script>
 </body>
 </html>

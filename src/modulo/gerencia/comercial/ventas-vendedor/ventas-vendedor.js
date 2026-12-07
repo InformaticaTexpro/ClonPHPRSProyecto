@@ -1,6 +1,7 @@
 'use strict';
 
 (function () {
+  const jefatura = document.body.dataset.jefatura === 'ventas-vendedor';
   const API_BASE = '/api/gerencia/comercial';
   const MESES = ['Enero', 'Febrero', 'Marzo', 'Abril', 'Mayo', 'Junio', 'Julio', 'Agosto', 'Septiembre', 'Octubre', 'Noviembre', 'Diciembre'];
   const MESES_CORTOS = ['Ene', 'Feb', 'Mar', 'Abr', 'May', 'Jun', 'Jul', 'Ago', 'Sep', 'Oct', 'Nov', 'Dic'];
@@ -57,6 +58,10 @@
   }
 
   async function apiGet(path) {
+    if (jefatura) {
+      const body = await window.TexproJefaturaApi.request(path);
+      return body.data ?? body;
+    }
     const response = await fetch(`${API_BASE}${path}`, { headers: { Authorization: `Bearer ${token()}`, Accept: 'application/json' } });
     const body = await response.json().catch(() => ({}));
     if (!response.ok || body.ok === false) throw new Error(body.error || `Error HTTP ${response.status}`);
@@ -145,7 +150,9 @@
   async function cargarVendedores() {
     try {
       const data = await apiGet('/vendedores-principales');
-      $('vendedorFilter').innerHTML = '<option value="">Seleccione un vendedor</option>' + (data.vendedores || []).map(item => `<option value="${item.usuarioId}">${escapeHtml(item.nombre)} (${escapeHtml(item.codigoPrincipal)})</option>`).join('');
+      $('vendedorFilter').innerHTML = '<option value="">Seleccione un vendedor</option>' + (data.vendedores || []).map(item =>
+        `<option value="${Number(item.usuarioId)}">${escapeHtml(item.nombre)}${item.codigoPrincipal ? ` (${escapeHtml(item.codigoPrincipal)})` : ''}</option>`).join('');
+      if (jefatura && !data.vendedores?.length) limpiarResultados('Sin vendedores supervisados.');
     } catch (error) {
       limpiarResultados(error.message || 'No fue posible cargar los vendedores.');
     }
@@ -589,7 +596,12 @@
       },
     });
     guiasPendientesModal.bind();
-    cargarVendedores();
+    if (jefatura) {
+      setLoading(true);
+      cargarVendedores().finally(() => setLoading(false));
+    } else {
+      cargarVendedores();
+    }
     $('btnActualizar')?.addEventListener('click', actualizar);
     $('kpiMuestrasMes').addEventListener('click', abrirMuestras);
     $('muestrasModalCerrar').addEventListener('click', () => cerrarMuestras());
@@ -611,6 +623,10 @@
     });
     $('clientesNuevosCodigo')?.addEventListener('change', cargarClientesNuevosPorCodigo);
     ['vendedorFilter', 'monthFilter', 'yearFilter'].forEach(id => $(id)?.addEventListener('change', () => {
+      if (jefatura && id === 'vendedorFilter' && $(id).value) {
+        actualizar();
+        return;
+      }
       secuencia += 1;
       setLoading(false);
       limpiarResultados(id === 'vendedorFilter' && !$(id).value ? 'Seleccione un vendedor para consultar sus indicadores.' : 'Presione Actualizar para consultar la selección actual.');

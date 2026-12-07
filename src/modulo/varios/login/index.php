@@ -33,6 +33,7 @@ function resolve_login_route(array $user): string
         'venta' => '/src/modulo/ventas/dashboard/index.html',
         'vendedores' => '/src/modulo/ventas/dashboard/index.html',
         'comercial' => '/src/modulo/ventas/dashboard/index.html',
+        'jefatura_comercial' => '/src/modulo/jefatura-comercial/dashboard/index.html',
         'gerencia' => '/src/modulo/gerencia/dashboard-comercial/index.html',
         'produccion' => '/src/modulo/produccion/produccion/index.html',
         'bodega' => '/src/modulo/bodega/bodega/index.html',

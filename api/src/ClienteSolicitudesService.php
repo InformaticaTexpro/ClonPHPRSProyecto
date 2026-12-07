@@ -524,7 +524,7 @@ final class ClienteSolicitudesService
         if ($test) {
             $target = strtolower(trim((string)env('CLIENT_SOLICITUD_MAIL_TEST_RECIPIENT')));
             if ($target === '') throw new RuntimeException('CLIENT_SOLICITUD_MAIL_TEST_RECIPIENT no configurado.',422);
-            if ($target !== 'arivera@texpro.cl') throw new RuntimeException('Modo TEST permitido únicamente para arivera@texpro.cl.',422);
+            if (!in_array($target,['arivera@texpro.cl','reuniones@texpro.cl'],true)) throw new RuntimeException('Modo TEST permitido únicamente para destinatarios autorizados.',422);
             $recipients = [$target];
         }
         $name = $row['tipo'] === 'FICHA' ? 'Ficha Cliente' : 'Prospecto';

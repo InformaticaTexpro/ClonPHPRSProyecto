@@ -8,6 +8,7 @@ final class CobranzaService
 {
     use SharedServiceHelpers;
 
+    private const TEAM_BATCH_SIZE = 1500; // Conserva margen bajo el límite de 2100 parámetros de SQL Server.
     private ?array $relations = null;
 
     // Sin proveedor explícito conserva el cálculo automático para consumidores aislados antiguos.
@@ -248,14 +249,14 @@ final class CobranzaService
         return ['ok' => true, 'vendedores' => $this->vendors(), 'anios' => $years];
     }
 
-    private function filters(array $query): array
+    private function filters(array $query, int $minimumYear = 2000): array
     {
         $dates = [];
         foreach (['desde' => date('Y-m-01'), 'hasta' => date('Y-m-d')] as $name => $default) {
             $raw = $query[$name] ?? $default;
             $date = is_string($raw) && preg_match('/^\d{4}-\d{2}-\d{2}$/D', $raw)
                 ? DateTimeImmutable::createFromFormat('!Y-m-d', $raw) : false;
-            if (!$date || $date->format('Y-m-d') !== $raw || (int)$date->format('Y') < 2000) {
+            if (!$date || $date->format('Y-m-d') !== $raw || (int)$date->format('Y') < $minimumYear) {
                 throw new RuntimeException('Fecha ' . $name . ' inválida. Use AAAA-MM-DD.', 400);
             }
             $dates[$name] = $date;
@@ -294,6 +295,7 @@ final class CobranzaService
     private function documents(array $filters, array $scope = []): array
     {
         $amount = $this->commercialAmountSql('h.Tipo', 'm.TotLinea');
+        $cte = '';
         $rutFilter = '';
         $params = [$filters['desde'], $filters['fin']];
         if ($filters['identidad'] !== null) {
@@ -301,7 +303,29 @@ final class CobranzaService
             $rutFilter = " AND h.CodAux IN (SELECT r.CodAux FROM [PRODIN].[softland].[cwtauxi] r WHERE $identity = ?)";
             $params[] = $filters['identidad'];
         }
-        if (!empty($scope['codes'])) {
+        if (!empty($scope['team'])) {
+            $codes = $scope['codes'];
+            $in = implode(',', array_fill(0, count($codes), '?'));
+            $ownedIdentity = AnalyticsService::newClientIdentitySql('owned.RutAux', 'a.CodAux');
+            $aliasIdentity = AnalyticsService::newClientIdentitySql('alias.RutAux', 'alias.CodAux');
+            // Resolver la cartera y sus alias antes de recorrer los documentos del período.
+            $cte = "WITH CarteraEquipo AS (
+                SELECT DISTINCT a.CodAux
+                FROM [PRODIN].[softland].[cwtauxven] a
+                WHERE LTRIM(RTRIM(a.VenCod)) IN ($in) OR TRY_CONVERT(bigint, a.VenCod) IN ($in)
+            ), IdentidadesEquipo AS (
+                SELECT DISTINCT $ownedIdentity AS Identidad
+                FROM CarteraEquipo a
+                LEFT JOIN [PRODIN].[softland].[cwtauxi] owned ON owned.CodAux = a.CodAux
+            ), ClientesEquipo AS (
+                SELECT CodAux FROM CarteraEquipo
+                UNION
+                SELECT alias.CodAux FROM [PRODIN].[softland].[cwtauxi] alias
+                INNER JOIN IdentidadesEquipo i ON i.Identidad = $aliasIdentity
+            ) ";
+            $rutFilter .= ' AND h.CodAux IN (SELECT CodAux FROM ClientesEquipo)';
+            $params = [...$codes, ...array_map(static fn(string $code) => ctype_digit($code) ? (int)$code : null, $codes), ...$params];
+        } elseif (!empty($scope['codes'])) {
             $in = implode(',', array_fill(0, count($scope['codes']), '?'));
             $ownerMatch = 'a.CodAux = h.CodAux';
             if ($scope['kind'] === 'nuevos') {
@@ -316,7 +340,7 @@ final class CobranzaService
                     OR TRY_CONVERT(bigint, a.VenCod) IN ($in)))";
             array_push($params, ...$scope['codes'], ...array_map(static fn(string $code) => ctype_digit($code) ? (int)$code : null, $scope['codes']));
         }
-        return $this->rows("SELECT LTRIM(RTRIM(h.CodAux)) AS clienteCodigo,
+        return $this->rows("{$cte}SELECT LTRIM(RTRIM(h.CodAux)) AS clienteCodigo,
             LTRIM(RTRIM(h.CodVendedor)) AS codigoVendedor, h.NroInt, h.Tipo AS tipo, h.Folio AS folio,
             CONVERT(varchar(10), h.Fecha, 23) AS fecha,
             MAX(CONVERT(varchar(80), cli.RutAux)) AS rut,
@@ -336,12 +360,13 @@ final class CobranzaService
             . '|' . $this->analytics->sharedFolioKey($doc['folio']);
     }
 
-    private function hydrate(array $documents, array $filters): array
+    private function hydrate(array $documents, array $filters, array $team = []): array
     {
         $owners = $types = $users = [];
         foreach ($this->relations() as $relation) {
             $id = (int)$relation['usuarioId'];
             $code = $this->analytics->sharedCodeKey($relation['codigoAsociado']);
+            if (isset($team[$id]) && !isset($team[$id][$code])) continue;
             $owners[$code][$id] = true;
             $types[$id][$code] = $relation['tipo'];
             $users[$id] = ['usuarioId' => $id, 'nombre' => $relation['vendedor'], 'area' => $relation['area']];
@@ -382,22 +407,30 @@ final class CobranzaService
         return $documents;
     }
 
-    private function recoveryHistory(array $codes, array $filters): array
+    private function recoveryHistory(array $codes, array $filters, bool $forTeam = false): array
     {
         $result = [];
-        foreach (array_chunk($codes, 500) as $batch) {
+        $batchSize = $forTeam ? self::TEAM_BATCH_SIZE : 500;
+        $purchaseDay = 'CONVERT(date, h.Fecha)';
+        // Para LAG basta conservar la última compra anterior y todos los días del rango.
+        $selectedDay = $forTeam ? "MAX($purchaseDay)" : $purchaseDay;
+        $groupedDay = $forTeam ? "CASE WHEN h.Fecha < ? THEN NULL ELSE $purchaseDay END" : $purchaseDay;
+        foreach (array_chunk($codes, $batchSize) as $batch) {
             $in = implode(',', array_fill(0, count($batch), '?'));
+            $params = [...$batch, $filters['fin']];
+            if ($forTeam) $params[] = $filters['desde'];
+            $params[] = $filters['desde'];
             $rows = $this->rows("WITH Compras AS (
-                SELECT LTRIM(RTRIM(h.CodAux)) AS CodAux, CONVERT(date, h.Fecha) AS FechaCompra
+                SELECT LTRIM(RTRIM(h.CodAux)) AS CodAux, $selectedDay AS FechaCompra
                 FROM {$this->analytics->fuenteHistoriaComercial('[PRODIN].[softland].[iw_gsaen]')} h
                 WHERE h.CodAux IN ($in) AND h.Tipo = 'F' AND h.Estado <> 'A' AND h.Fecha < ?
-                GROUP BY h.CodAux, CONVERT(date, h.Fecha)
+                GROUP BY h.CodAux, $groupedDay
             ), Secuencia AS (
                 SELECT CodAux, FechaCompra, LAG(FechaCompra) OVER (PARTITION BY CodAux ORDER BY FechaCompra) AS FechaAnterior
                 FROM Compras
             ) SELECT CodAux, CONVERT(varchar(10), FechaCompra, 23) AS fecha,
                 CONVERT(varchar(10), FechaAnterior, 23) AS anterior FROM Secuencia WHERE FechaCompra >= ?",
-                array_merge($batch, [$filters['fin'], $filters['desde']]));
+                $params);
             foreach ($rows as $row) $result[$row['CodAux']][$row['fecha']] = $row['anterior'];
         }
         return $result;
@@ -425,14 +458,16 @@ final class CobranzaService
         }
     }
 
-    private function clientOwners(array $codes): array
+    private function clientOwners(array $codes, array $team = []): array
     {
         $byVendor = $owners = [];
         foreach ($this->relations() as $relation) {
-            $byVendor[$this->analytics->sharedCodeKey($relation['codigoAsociado'])][(int)$relation['usuarioId']] =
-                ['usuarioId' => (int)$relation['usuarioId'], 'nombre' => $relation['vendedor']];
+            $code = $this->analytics->sharedCodeKey($relation['codigoAsociado']);
+            $id = (int)$relation['usuarioId'];
+            if (isset($team[$id]) && !isset($team[$id][$code])) continue;
+            $byVendor[$code][$id] = ['usuarioId' => $id, 'nombre' => $relation['vendedor']];
         }
-        foreach (array_chunk($codes, 500) as $batch) {
+        foreach (array_chunk($codes, $team ? self::TEAM_BATCH_SIZE : 500) as $batch) {
             $in = implode(',', array_fill(0, count($batch), '?'));
             foreach ($this->rows("SELECT DISTINCT LTRIM(RTRIM(CodAux)) AS CodAux, LTRIM(RTRIM(VenCod)) AS VenCod
                 FROM [PRODIN].[softland].[cwtauxven] WHERE CodAux IN ($in)", $batch) as $row) {
@@ -444,16 +479,66 @@ final class CobranzaService
         return $owners;
     }
 
+    public function resumenClientesParaEquipo(array $periodo, array $equipo): array
+    {
+        $identities = ['nuevos'=>[], 'recuperados'=>[]];
+        foreach ($this->eventosClasificadosParaEquipo($periodo, $equipo) as [$kind, $identity]) {
+            $identities[$kind][$identity] = true;
+        }
+        return array_map('count',$identities);
+    }
+
+    public function eventosClasificadosParaEquipo(array $periodo, array $equipo): iterable
+    {
+        $team = [];
+        $codes = [];
+        foreach ($equipo as $id => $relations) {
+            foreach ($relations as $relation) {
+                $code = trim($relation['cod_vendedor']);
+                if ($code === '') continue;
+                $team[$id][$this->analytics->sharedCodeKey($code)] = true;
+                $codes[$code] = $code;
+            }
+        }
+        if (!$codes) return;
+        $events = $this->report($periodo, false, ['kind' => 'nuevos', 'codes' => array_values($codes), 'team' => $team]);
+        foreach (['nuevos', 'recuperados'] as $kind) {
+            foreach ($events[$kind] as $event) {
+                if (!array_intersect_key($team, array_column($event['propietarios'], null, 'usuarioId'))) continue;
+                $responsables = [];
+                $rules = array_column($event['reglas'] ?? [], 'usuarioId');
+                foreach ($event['folios'] as $doc) {
+                    if ($doc['fecha'] !== $event['fecha'] || $doc['tipo'] !== 'F') continue;
+                    if (isset($event['_primeraCompra']) && $event['_primeraCompra'] !== [(string)$doc['NroInt'], (string)$doc['folio']]) continue;
+                    $attributed = array_filter($doc['atribuciones'], static fn(array $part): bool => $part['ventaAsignada'] > 0);
+                    foreach ($attributed as $part) {
+                        $id = $part['usuarioId'];
+                        if (isset($team[$id]) && (!$rules || in_array($id, $rules, true))) $responsables[$id] = true;
+                    }
+                }
+                if (!$responsables) continue;
+                try {
+                    $identity = 'RUT:' . ClienteClasificacionOverrideService::normalizarRut($event['rut']);
+                } catch (RuntimeException) {
+                    $identity = 'COD:' . $event['codigoCliente'];
+                }
+                yield [$kind,$identity,$event,$responsables];
+            }
+        }
+    }
+
     private function report(array $query, bool $withContest = true, array $scope = []): array
     {
-        $filters = $this->filters($query);
+        $team = $scope['team'] ?? [];
+        $filters = $this->filters($query, $team ? 1 : 2000);
         $documents = $this->documents($filters, $scope);
         $codes = array_values(array_unique(array_map('strval', array_column($documents, 'clienteCodigo'))));
         $firsts = [];
-        foreach (array_chunk($codes, 500) as $batch) $firsts += $this->analytics->firstPurchasesByRut($batch);
-        $owners = $this->clientOwners(array_values(array_unique(array_merge($codes, array_column($firsts, 'CodAuxPrimero')))));
-        $history = $this->recoveryHistory($codes, $filters);
-        $documents = $this->hydrate($documents, $filters);
+        $batchSize = $team ? self::TEAM_BATCH_SIZE : 500;
+        foreach (array_chunk($codes, $batchSize) as $batch) $firsts += $this->analytics->firstPurchasesByRut($batch);
+        $owners = $this->clientOwners(array_values(array_unique(array_merge($codes, array_column($firsts, 'CodAuxPrimero')))), $team);
+        $history = $this->recoveryHistory($codes, $filters, (bool)$team);
+        $documents = $this->hydrate($documents, $filters, $team);
         $new = $recovered = [];
         foreach ($documents as $doc) {
             $first = $firsts[$doc['clienteCodigo']] ?? null;
@@ -495,6 +580,7 @@ final class CobranzaService
                     $new[$identity]['fecha'] = $first['FechaPrimeraRut'];
                     $new[$identity]['periodo'] = substr($first['FechaPrimeraRut'], 0, 7);
                     $new[$identity]['codigoCaptacion'] = $first['Vendedor'];
+                    if ($team) $new[$identity]['_primeraCompra'] = [(string)$first['NroInt'], (string)$first['Folio']];
                 }
                 $this->addDocument($new[$identity], $doc);
             }
@@ -504,9 +590,11 @@ final class CobranzaService
             $rules = [];
             // La regla de dias y su comparacion son las mismas de cartera/fallback existentes.
             foreach ($doc['atribuciones'] as $part) {
+                if ($team && !isset($team[$part['usuarioId']])) continue;
                 $days = $this->analytics->carteraDaysForArea($part['area'])['recuperacion'];
                 if (ConcursoVentasService::isRecoveredByDays($previous, $doc['fecha'], $days)) {
                     $rules[] = ['vendedor' => $part['nombre'], 'dias' => $days];
+                    if ($team) $rules[array_key_last($rules)]['usuarioId'] = $part['usuarioId'];
                 }
             }
             if (!$rules) continue;
@@ -537,7 +625,7 @@ final class CobranzaService
             unset($group);
         }
         unset($groups);
-        [$new, $recovered] = $this->aplicarOverridesClasificacion($new, $recovered, $filters);
+        [$new, $recovered] = $this->aplicarOverridesClasificacion($new, $recovered, $filters, $team);
         $contest = [];
         foreach (['nuevos' => &$new, 'recuperados' => &$recovered] as &$groups) {
             foreach ($groups as $key => &$group) {
@@ -567,7 +655,7 @@ final class CobranzaService
     }
 
     /** Capa posterior al motor histórico. Una consulta de overrides por rango, sin N+1. */
-    private function aplicarOverridesClasificacion(array $nuevos, array $recuperados, array $filters): array
+    private function aplicarOverridesClasificacion(array $nuevos, array $recuperados, array $filters, array $team = []): array
     {
         if ($this->overrides === null) return [$nuevos, $recuperados];
         $rows = $this->overrides->listar(['activo' => 1,
@@ -585,9 +673,11 @@ final class CobranzaService
             $pending[] = [$inclusion['categoria'], $row['periodo'] . '|' . $row['rut_normalizado'], $row];
         }
         // La propiedad sigue siendo cwtauxven, nunca los participantes compartidos.
-        $owners = $this->clientOwners(array_values(array_unique(array_column(array_column($pending, 2), 'codaux'))));
+        $owners = $this->clientOwners(array_values(array_unique(array_column(array_column($pending, 2), 'codaux'))), $team);
         foreach ($pending as [$kind, $key, $row]) {
-            $event = $this->eventoManualOverride($row, $kind, $owners[$row['codaux']] ?? []);
+            $clientOwners = $owners[$row['codaux']] ?? [];
+            if ($team && !array_intersect_key($team, $clientOwners)) continue;
+            $event = $this->eventoManualOverride($row, $kind, $clientOwners, $team);
             $effective[$kind]['override:' . $row['id']] = $event;
         }
         return [$effective['nuevos'], $effective['recuperados']];
@@ -617,7 +707,7 @@ final class CobranzaService
     }
 
     /** Reconstruye exclusivamente el documento validado y persistido; no inventa historial ni puntos. */
-    private function eventoManualOverride(array $row, string $kind, array $owners): array
+    private function eventoManualOverride(array $row, string $kind, array $owners, array $team = []): array
     {
         $evidence = ClienteClasificacionEfectivaService::evidencia($row);
         $vendor = $evidence['vendedorOrigen'];
@@ -630,7 +720,10 @@ final class CobranzaService
                 || (float)$part['porcentaje'] < 0 || (float)$part['porcentaje'] > 100) throw new RuntimeException('Participación manual inválida.', 409);
             $matches = [];
             foreach ($this->relations() as $relation) {
-                if ($this->analytics->sharedCodeKey($relation['codigoAsociado']) === $this->analytics->sharedCodeKey($part['codigo'])) $matches[(int)$relation['usuarioId']] = $relation;
+                $code = $this->analytics->sharedCodeKey($relation['codigoAsociado']);
+                $id = (int)$relation['usuarioId'];
+                if (isset($team[$id]) && !isset($team[$id][$code])) continue;
+                if ($code === $this->analytics->sharedCodeKey($part['codigo'])) $matches[$id] = $relation;
             }
             $relation = count($matches) === 1 ? reset($matches) : null;
             $parts[] = ['usuarioId' => $relation === null ? null : (int)$relation['usuarioId'], 'nombre' => $part['nombre'],

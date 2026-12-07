@@ -29,6 +29,13 @@
   let graficoEvolucion              = null;
   let graficoClientesDistribucion   = null;
   let usuarioSesion                 = null;
+
+  function apiCotizacionesDashboard() {
+    const area = String(usuarioSesion?.area ?? '').trim().toLowerCase().replace(/[^a-z]+/g, '_');
+    const esJefatura = area === 'jefatura_comercial' || (usuarioSesion?.perfiles ?? []).some(perfil =>
+      ['jefe_comercial','jefatura_comercial'].includes(perfil.codigo) && (perfil.activo ?? true));
+    return esJefatura ? `${API_COT}/dashboard` : API_COT;
+  }
   let cotizacionesResumen           = null;
   let cotizacionesPreviewActivo     = 'month';
   let guiasDespachoResumen          = null;
@@ -693,7 +700,7 @@
 
   async function cargarCotizacionesDashboard() {
     try {
-      const res = await fetch(`${API_COT}/resumen?${new URLSearchParams(getParams())}`, { headers:{ Authorization:`Bearer ${token()}` } });
+      const res = await fetch(`${apiCotizacionesDashboard()}/resumen?${new URLSearchParams(getParams())}`, { headers:{ Authorization:`Bearer ${token()}` } });
       const data = await res.json();
       if (!data.ok) throw new Error(data.error);
       cotizacionesResumen = data;
@@ -1056,7 +1063,7 @@
     modal.setAttribute('aria-hidden', 'false');
     tbody.innerHTML = '<tr class="tabla-empty"><td colspan="8">Cargando...</td></tr>';
     try {
-      const res = await fetch(`${API_COT}/detalle/${encodeURIComponent(cotNum)}`, { headers:{ Authorization:`Bearer ${token()}` } });
+      const res = await fetch(`${apiCotizacionesDashboard()}/detalle/${encodeURIComponent(cotNum)}`, { headers:{ Authorization:`Bearer ${token()}` } });
       const data = await res.json();
       if (!res.ok || !data.ok) throw new Error(data.error || 'No se pudo cargar el detalle');
       const cot = data.cotizacion || {};

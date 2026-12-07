@@ -142,13 +142,13 @@ final class SalesService
         ];
     }
 
-    public function getPdf(int $userId, int $id): array
+    public function getPdf(int $userId, int $id, bool $soloPropio = false): array
     {
         $row = $this->db->fetchOne('SELECT * FROM confirmaciones_ventas WHERE id = ? LIMIT 1', [$id]);
         if (!$row) {
             throw new RuntimeException('Confirmación no encontrada', 404);
         }
-        if (!(bool)($this->userInfo($userId)['is_admin'] ?? false) && (int)$row['usuario_id'] !== $userId) {
+        if ((int)$row['usuario_id'] !== $userId && ($soloPropio || !(bool)($this->userInfo($userId)['is_admin'] ?? false))) {
             throw new RuntimeException('Sin permiso para este archivo', 403);
         }
 

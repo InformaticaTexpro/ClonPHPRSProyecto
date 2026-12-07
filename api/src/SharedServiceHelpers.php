@@ -1,5 +1,6 @@
 <?php
 declare(strict_types=1);
+require_once __DIR__ . '/VentasPropiasAccess.php';
 
 trait SharedServiceHelpers
 {
@@ -75,6 +76,7 @@ trait SharedServiceHelpers
 
     protected function vendorRelationsFromUserId(int $userId): array
     {
+        if (($scope = VentasPropiasAccess::scope($userId)) !== null) return $scope;
         if (!array_key_exists($userId, $this->vendorRelationsByUserId)) {
             $this->vendorRelationsByUserId[$userId] = $this->db->fetchAll(
                 'SELECT cod_vendedor, tipo FROM usuario_vendedor WHERE usuario_id = ?',
@@ -83,6 +85,20 @@ trait SharedServiceHelpers
         }
 
         return $this->vendorRelationsByUserId[$userId];
+    }
+
+    /** Mantiene los códigos autorizados durante todo un informe compartido. */
+    public function conRelacionesComerciales(int $userId, array $relations, callable $report): array
+    {
+        if (!$relations) throw new RuntimeException('Vendedor sin códigos comerciales autorizados.', 403);
+        $previous = $this->vendorRelationsByUserId[$userId] ?? null;
+        $this->vendorRelationsByUserId[$userId] = $relations;
+        try {
+            return $report();
+        } finally {
+            if ($previous === null) unset($this->vendorRelationsByUserId[$userId]);
+            else $this->vendorRelationsByUserId[$userId] = $previous;
+        }
     }
 
     protected function vendorCodeTypeMap(array $relations): array

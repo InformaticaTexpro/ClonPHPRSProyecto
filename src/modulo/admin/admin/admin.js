@@ -2868,8 +2868,9 @@
           if (!confirmed) return;
           payload.confirmar = true;
         }
-        await apiFetch(`/usuarios/${state.drawer.id}`, { method: 'PUT', body: JSON.stringify(payload) });
-        await syncUserPrincipalProfile(state.drawer.id, primaryProfileCode, current?.perfiles || []);
+        const updated = await apiFetch(`/usuarios/${state.drawer.id}`, { method: 'PUT', body: JSON.stringify(payload) });
+        const existingProfiles = Array.isArray(updated?.data?.perfiles) ? updated.data.perfiles : [];
+        await syncUserPrincipalProfile(state.drawer.id, primaryProfileCode, existingProfiles);
         if (password) {
           await apiFetch(`/usuarios/${state.drawer.id}/password`, {
             method: 'PATCH',
@@ -3613,6 +3614,7 @@
             scrollToActiveAdminAnchor();
           }
           if (state.activeTab === 'perfiles') renderProfilePanel();
+          if (state.activeTab === 'supervision') window.cargarSupervisionComercial(apiFetch);
           if (state.activeTab === 'asignaciones') {
             renderVendorSelect();
             loadVendorRows(state.selectedVendorUserId || state.users[0]?.id || null);

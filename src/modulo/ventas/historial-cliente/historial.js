@@ -22,9 +22,19 @@
 
 (function () {
 
-  const API_CLIENTES  = '/api/ventas/clientes';
-  const API_HISTORIAL = '/api/ventas/historial-cliente';
-  const API_CLI_INFO  = '/api/ventas/cliente-info';
+  const jefatura = document.body.dataset.jefatura === 'historial';
+  const API_CLIENTES  = '/clientes';
+  const API_HISTORIAL = '/historial-cliente';
+  const API_CLI_INFO  = '/cliente-info';
+  async function consultar(path, query, signal) {
+    if (jefatura) return window.TexproJefaturaApi.request(path, {query, signal});
+    const response = await fetch('/api/ventas' + path + '?' + new URLSearchParams(query), {
+      headers: {Authorization: `Bearer ${token()}`}, signal
+    });
+    const data = await response.json();
+    if (!response.ok) throw Object.assign(new Error(data.error || `Error ${response.status}`), {status:response.status});
+    return data;
+  }
   const token = () => localStorage.getItem('token');
 
   const MESES_NOMBRE = ['Enero','Febrero','Marzo','Abril','Mayo','Junio',
@@ -371,10 +381,7 @@
     acAbortClientes   = new AbortController();
     const signal      = acAbortClientes.signal;
     try {
-      const res  = await fetch(`${API_CLIENTES}?q=${encodeURIComponent(queryActual)}`, {
-        headers: { Authorization: `Bearer ${token()}` }, signal
-      });
-      const data = await res.json();
+      const data = await consultar(API_CLIENTES, {q:queryActual}, signal);
       if (signal.aborted) return;
       const inputActual = document.getElementById('inputCliente')?.value.trim();
       if (inputActual !== queryActual) return;
@@ -408,6 +415,7 @@
 
   function seleccionarCliente(cod, nom, tel1 = '', emailAc = '') {
     if (acAbortClientes) { acAbortClientes.abort(); acAbortClientes = null; }
+    if (acAbortHistorial) { acAbortHistorial.abort(); acAbortHistorial = null; }
 
     clienteSeleccionado = {
       codAux:    cod,
@@ -440,10 +448,7 @@
     renderResumen(null, null, null);
 
     // Cargar datos completos del cliente y actualizar el resumen
-    fetch(`${API_CLI_INFO}?codAux=${encodeURIComponent(cod)}`, {
-      headers: { Authorization: `Bearer ${token()}` }
-    })
-      .then(r => r.json())
+    consultar(API_CLI_INFO, {codAux:cod})
       .then(data => {
         if (!clienteSeleccionado || clienteSeleccionado.codAux !== cod) return;
         if (data.ok && data.cliente) {
@@ -458,7 +463,15 @@
           }
         }
       })
-      .catch(err => console.warn('[cliente-info]', err));
+      .catch(err => {
+        if (err.status === 403 && clienteSeleccionado?.codAux === cod) {
+          limpiarFormulario();
+          setText('histEstadoErrorMsg',err.message);
+          mostrarEstado('error');
+        } else if (!jefatura) {
+          console.warn('[cliente-info]', err);
+        }
+      });
   }
 
   async function buscarHistorial() {
@@ -486,19 +499,8 @@
         hasta:  yearToHasta(yHasta)
       });
 
-      const res = await fetch(`${API_HISTORIAL}?${params}`, {
-        headers: { Authorization: `Bearer ${token()}` }, signal
-      });
-
+      const data = await consultar(API_HISTORIAL, params, signal);
       if (signal.aborted) return;
-
-      if (!res.ok) {
-        let errMsg = `Error ${res.status}`;
-        try { const d = await res.json(); if (d.error) errMsg = d.error; } catch { /* no-op */ }
-        throw new Error(errMsg);
-      }
-
-      const data = await res.json();
       if (!data.ok) throw new Error(data.error || 'Error al obtener historial');
 
       mostrarEstado(null);
@@ -522,17 +524,18 @@
 
     } catch (err) {
       if (err.name === 'AbortError') return;
-      console.error('[buscarHistorial]', err);
+      if (err.status === 403) limpiarFormulario();
+      if (!jefatura) console.error('[buscarHistorial]', err);
       mostrarEstado(null);
       const msgEl = document.getElementById('histEstadoErrorMsg');
       if (msgEl) msgEl.textContent = err.message || 'Error desconocido. Intenta nuevamente.';
       mostrarEstado('error');
     } finally {
-      if (btnBus) {
-        btnBus.disabled = false;
+      if (btnBus && (!signal.aborted || !clienteSeleccionado)) {
+        btnBus.disabled = !clienteSeleccionado;
         btnBus.innerHTML = `<svg xmlns="http://www.w3.org/2000/svg" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="11" cy="11" r="8"/><path d="m21 21-4.3-4.3"/></svg> Buscar`;
       }
-      acAbortHistorial = null;
+      if (acAbortHistorial?.signal === signal) acAbortHistorial = null;
     }
   }
 
@@ -664,6 +667,8 @@
     initYearSelects();
     hide('histResumen');
     hide('histResultados');
+    document.getElementById('histResumen')?.replaceChildren();
+    document.getElementById('histResultados')?.replaceChildren();
     mostrarEstado('inicial');
   }
 

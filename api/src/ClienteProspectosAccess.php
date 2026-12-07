@@ -1,12 +1,21 @@
 <?php
 declare(strict_types=1);
+require_once __DIR__ . '/VentasPropiasAccess.php';
 
 final class ClienteProspectosAccess
 {
+    public static function exigirModuloDisponible(array $user): void
+    {
+        if (VentasPropiasAccess::esJefatura($user)) {
+            throw new RuntimeException('Solicitudes C&P no está habilitado para Jefatura Comercial.', 403);
+        }
+    }
+
     public static function authorize(array $user, string $level): int
     {
         $id = (int)($user['sub'] ?? $user['id'] ?? 0);
         if ($id <= 0) throw new RuntimeException('Sesión requerida.', 401);
+        self::exigirModuloDisponible($user);
 
         if ($level === 'admin' || $level === 'gestion') {
             $profiles = array_map(static fn($profile) => strtolower((string)(is_array($profile) ? ($profile['codigo'] ?? '') : $profile)), $user['perfiles'] ?? []);

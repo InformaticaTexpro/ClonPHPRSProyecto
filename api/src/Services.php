@@ -1,5 +1,6 @@
 <?php
 declare(strict_types=1);
+require_once __DIR__ . '/VentasPropiasAccess.php';
 require_once __DIR__ . '/GraphMailService.php';
 require_once __DIR__ . '/DevolucionesAccess.php';
 
@@ -70,12 +71,12 @@ final class AuthService
 
         return [
             'ok' => true,
-            'user' => array_merge($user, [
+            'user' => VentasPropiasAccess::ajustarActor(array_merge($user, [
                 'vendedores' => $vendedores,
                 'perfiles' => $menusData['perfiles'],
                 'menus' => $menusData['menus'],
                 'menus_directos' => $menusData['menusDirectos'] ?? [],
-            ]),
+            ])),
             'allMenus' => $menusData['allMenus'],
         ];
     }
@@ -508,7 +509,7 @@ final class AuthService
 
     private function build_payload(array $user, array $vendedores, array $perfiles, array $menus, array $menusDirectos = []): array
     {
-        return [
+        return VentasPropiasAccess::ajustarActor([
             'id' => (int)$user['id'],
             'sub' => (int)$user['id'],
             'email' => (string)$user['email'],
@@ -519,7 +520,7 @@ final class AuthService
             'perfiles' => $perfiles,
             'menus' => $menus,
             'menus_directos' => $menusDirectos,
-        ];
+        ]);
     }
 }
 

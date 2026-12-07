@@ -784,6 +784,25 @@ final class GerenciaService
     private function ventasVendedor(array $query): array
     {
         $usuarioId = $this->validarVendedorPrincipal($query['vendedorId'] ?? null);
+        return $this->detalleComercialVendedor($usuarioId, '', $query);
+    }
+
+    // El punto de entrada valida el vendedor antes de invocar estos informes individuales.
+    public function detalleComercialVendedor(int $usuarioId, string $bloque, array $query): array
+    {
+        return match ($bloque) {
+            '' => $this->dashboardVendedorAutorizado($usuarioId, $query),
+            'muestras-detalle' => $this->muestrasDetalleAutorizado($usuarioId, $query),
+            'cotizaciones' => $this->cotizacionesVendedorAutorizado($usuarioId, $query),
+            'guias-pendientes' => $this->analytics->pendingGuidesDetailForUser($usuarioId,
+                $this->validarMes($query['mes'] ?? null), $this->validarAnio($query['anio'] ?? null)),
+            'clientes-nuevos' => $this->clientesNuevosVendedorAutorizado($usuarioId, $query),
+            default => throw new RuntimeException('Informe de vendedor no encontrado.', 404),
+        };
+    }
+
+    private function dashboardVendedorAutorizado(int $usuarioId, array $query): array
+    {
         $anio = $this->validarAnio($query['anio'] ?? null);
         $mes = $this->validarMes($query['mes'] ?? null);
         $dashboard = $this->analytics->dashboardForUser($usuarioId, ['anio' => $anio, 'mes' => $mes]);
@@ -1034,6 +1053,11 @@ final class GerenciaService
     private function muestrasDetalleVendedor(array $query): array
     {
         $usuarioId = $this->validarVendedorPrincipal($query['vendedorId'] ?? null);
+        return $this->detalleComercialVendedor($usuarioId, 'muestras-detalle', $query);
+    }
+
+    private function muestrasDetalleAutorizado(int $usuarioId, array $query): array
+    {
         $anio = $this->validarAnio($query['anio'] ?? null);
         $mes = $this->validarMes($query['mes'] ?? null);
         $codigos = $this->normalizeVendorCodes($this->getVendorCodes($usuarioId));
@@ -1070,6 +1094,11 @@ final class GerenciaService
     private function cotizacionesVendedor(array $query): array
     {
         $usuarioId = $this->validarVendedorPrincipal($query['vendedorId'] ?? null);
+        return $this->detalleComercialVendedor($usuarioId, 'cotizaciones', $query);
+    }
+
+    private function cotizacionesVendedorAutorizado(int $usuarioId, array $query): array
+    {
         $modo = trim((string)($query['modo'] ?? ''));
         if (!in_array($modo, ['historico', 'mensual'], true)) {
             throw new RuntimeException('Modo de cotizaciones no valido.', 400);
@@ -1102,6 +1131,11 @@ final class GerenciaService
     private function clientesNuevosVendedor(array $query): array
     {
         $usuarioId = $this->validarVendedorPrincipal($query['vendedorId'] ?? null);
+        return $this->detalleComercialVendedor($usuarioId, 'clientes-nuevos', $query);
+    }
+
+    private function clientesNuevosVendedorAutorizado(int $usuarioId, array $query): array
+    {
         $params = ['anio' => $this->validarAnio($query['anio'] ?? null)];
         $codigo = trim((string)($query['codVendedor'] ?? ''));
         if ($codigo !== '') {

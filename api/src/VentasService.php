@@ -160,14 +160,32 @@ final class VentasService
         ];
     }
 
-    private function clientes(array $payload, array $query): array
+    public function historialCarteraSupervisada(string $path,array $query,array $codes): array
+    {
+        if ($path === '/clientes') return $this->clientes([], $query, $codes);
+        $aux = trim((string)($query['codAux'] ?? ''));
+        if ($aux === '') throw new RuntimeException('Ingrese el código de cliente.',400);
+        if (!$this->canAccessCodAux($aux,$codes)) throw new RuntimeException('Cliente fuera de la cartera supervisada.',403);
+        return $path === '/cliente-info' ? $this->clienteInfo([], $query, $codes) : $this->historialCliente([], $query, $codes);
+    }
+
+    private function canAccessCodAux(string $aux,array $codes): bool
+    {
+        if (!$codes) return false;
+        $in = implode(',',array_fill(0,count($codes),'?'));
+        $stmt = $this->asSoftlandPool()->prepare("SELECT TOP 1 1 FROM [PRODIN].[softland].[cwtauxven] WHERE CodAux=? AND VenCod IN ($in)");
+        $stmt->execute([$aux,...$codes]);
+        return (bool)$stmt->fetchColumn();
+    }
+
+    private function clientes(array $payload, array $query, ?array $scope = null): array
     {
         $q = trim((string)($query['q'] ?? ''));
         if (mb_strlen($q) < 2) {
             return ['ok' => true, 'clientes' => []];
         }
 
-        $codigos = $this->vendorCodes($payload);
+        $codigos = $scope ?? $this->vendorCodes($payload);
         if (!$codigos) {
             return ['ok' => true, 'clientes' => []];
         }
@@ -192,14 +210,14 @@ final class VentasService
         return ['ok' => true, 'clientes' => $stmt->fetchAll(PDO::FETCH_ASSOC)];
     }
 
-    private function clienteInfo(array $payload, array $query): array
+    private function clienteInfo(array $payload, array $query, ?array $scope = null): array
     {
         $codAux = trim((string)($query['codAux'] ?? ''));
         if ($codAux === '') {
             throw new RuntimeException('Parámetro codAux requerido', 400);
         }
 
-        $codigos = $this->vendorCodes($payload);
+        $codigos = $scope ?? $this->vendorCodes($payload);
         if (!$codigos) {
             throw new RuntimeException('Sin permiso para este cliente', 403);
         }
@@ -233,7 +251,7 @@ final class VentasService
         return ['ok' => true, 'cliente' => $row];
     }
 
-    private function historialCliente(array $payload, array $query): array
+    private function historialCliente(array $payload, array $query, ?array $scope = null): array
     {
         $codAux = trim((string)($query['codAux'] ?? ''));
         $desde = trim((string)($query['desde'] ?? ''));
@@ -251,7 +269,7 @@ final class VentasService
             throw new RuntimeException('La fecha desde no puede ser mayor a hasta', 400);
         }
 
-        $codigos = $this->vendorCodes($payload);
+        $codigos = $scope ?? $this->vendorCodes($payload);
         if (!$codigos) {
             return ['ok' => true, 'historial' => []];
         }

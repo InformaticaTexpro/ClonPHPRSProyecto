@@ -1,0 +1,103 @@
+<!doctype html>
+<html lang="es">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Texpro - Dashboard Comercial</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Montserrat:wght@400;500;600;700&family=Open+Sans:wght@400;500;600&display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="../../../assets/styles/tokens.css">
+  <link rel="stylesheet" href="../../ventas/dashboard/dashboard.css">
+  <link rel="stylesheet" href="../jefatura.css">
+</head>
+<body data-jefatura="dashboard">
+  <aside class="sidebar" id="sidebar">
+    <div class="sidebar-header">
+      <img class="sidebar-logo" src="../../../assets/images/Isotipo-TEXPRO_fondo_blanco.png" alt="Texpro">
+      <span class="sidebar-brand">TEXPRO</span>
+      <button id="sidebarToggle" class="sidebar-toggle" type="button" aria-label="Colapsar menú">‹</button>
+    </div>
+    <nav class="sidebar-nav" id="sidebarNav" aria-label="Navegación principal"></nav>
+    <div class="sidebar-footer">
+      <div class="sidebar-user"><div class="user-avatar" id="userAvatar"></div><div class="user-info"><span class="user-name" id="userName"></span><span class="user-area" id="userArea"></span></div></div>
+      <button class="btn-logout" id="btnLogout" type="button" aria-label="Cerrar sesión"><span class="btn-logout-text">Cerrar sesión</span></button>
+    </div>
+  </aside>
+  <div class="main-wrapper" id="mainWrapper" aria-busy="true">
+    <header class="main-header"><div class="header-left"><button class="header-menu-btn" id="headerMenuBtn" type="button" aria-label="Abrir menú">☰</button><h1 class="header-title">Dashboard Comercial</h1></div></header>
+    <main class="main-content jc-main">
+      <form id="periodForm" class="jc-filters">
+        <label>Desde <input class="filtro-select" type="date" name="desde" required disabled></label>
+        <label>Hasta <input class="filtro-select" type="date" name="hasta" required disabled></label>
+        <button class="btn-buscar" type="submit" disabled>Actualizar</button>
+      </form>
+      <p id="jcStatus" role="status" aria-live="polite"></p>
+      <section id="teamMetrics" class="jc-metrics" aria-label="Indicadores del equipo"></section>
+      <section class="grafico-seccion" aria-labelledby="monthlyTitle">
+        <div class="grafico-card">
+          <div class="grafico-header">
+            <h2 class="grafico-titulo" id="monthlyTitle">Evolución mensual del equipo</h2>
+            <p class="grafico-descripcion">Venta atribuida y meta del equipo en el período seleccionado.</p>
+          </div>
+          <div class="grafico-wrapper">
+            <canvas id="monthlyChart" role="img" aria-labelledby="monthlyTitle"></canvas>
+            <p id="monthlyChartMessage" hidden></p>
+          </div>
+        </div>
+      </section>
+      <section class="jc-panel jc-compliance" aria-labelledby="teamTitle">
+        <header class="jc-compliance-header">
+          <h2 id="teamTitle">Cumplimiento por vendedor</h2>
+          <div class="jc-compliance-actions">
+            <div>
+              <button class="btn-buscar btn-buscar--ghost" type="button" id="showMonthly" aria-pressed="false" aria-disabled="true" aria-busy="false" aria-controls="teamTable" aria-describedby="monthlyHelp" disabled>Ver por meses</button>
+              <p id="monthlyHelp">Selecciona 12 meses calendario consecutivos desde el día 1. El último mes puede ser parcial.</p>
+            </div>
+            <button class="btn-buscar btn-buscar--ghost" type="button" id="exportCompliance" aria-busy="false" disabled>Exportar a Excel</button>
+          </div>
+        </header>
+        <div class="jc-table-scroll-top" id="teamScrollTop" tabindex="0" role="region" aria-label="Desplazamiento horizontal de la tabla" hidden><div></div></div>
+        <div id="teamTable"></div>
+      </section>
+      <div id="jcAnalytics" class="jc-analytics" aria-busy="false">
+        <section id="clientMetrics" class="jc-metrics" aria-label="Indicadores de clientes"></section>
+        <section class="jc-panel jc-classified" id="jcClassified" aria-labelledby="classifiedTitle" hidden>
+          <h2 id="classifiedTitle">Evolución de clientes nuevos y recuperados</h2>
+          <div class="grafico-wrapper"><canvas id="classifiedChart" role="img" aria-labelledby="classifiedTitle"></canvas></div>
+          <div class="jc-classified-options" role="group" aria-label="Clasificación">
+            <button type="button" data-classification="nuevos" aria-pressed="true">Clientes nuevos</button>
+            <button type="button" data-classification="recuperados" aria-pressed="false">Clientes recuperados</button>
+          </div>
+          <nav id="classifiedBreadcrumb" aria-label="Navegación de clientes clasificados"></nav>
+          <p id="classifiedStatus" class="jc-classified-status" role="status"></p>
+          <div id="classifiedDetail" aria-busy="false"></div>
+        </section>
+        <div class="jc-top-grid">
+        <section class="jc-panel" aria-labelledby="topClientsTitle">
+          <h2 id="topClientsTitle">Top 10 clientes</h2>
+          <div id="topClients"></div>
+        </section>
+        <section class="jc-panel" aria-labelledby="topProductsTitle">
+          <h2 id="topProductsTitle">Top 10 productos</h2>
+          <div id="topProducts"></div>
+        </section>
+        </div>
+      </div>
+    </main>
+    <div class="jc-loading-overlay" id="jcLoadingOverlay" aria-hidden="false">
+      <div class="jc-loading-card" role="status">
+        <div class="jc-loading-spinner" aria-hidden="true"></div>
+        <strong>Cargando datos comerciales...</strong>
+        <span>Estamos preparando la información del equipo supervisado.</span>
+      </div>
+    </div>
+  </div>
+  <script src="../../../assets/js/app-sidebar.js"></script>
+  <script src="../../../assets/js/inactividad.js?v=3.0.0"></script>
+  <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.7/dist/chart.umd.min.js"></script>
+  <script src="../api.js"></script>
+  <script src="../clientes-clasificados.js"></script>
+  <script src="../jefatura.js"></script>
+</body>
+</html>

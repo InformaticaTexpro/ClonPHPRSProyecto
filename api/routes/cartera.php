@@ -11,7 +11,8 @@ return static function (
     /** @var AnalyticsService $analyticsService */
     $analyticsService = $services['analytics'];
     if ($method === 'GET' && $path === '/') {
-        json_response($analyticsService->cartera(require_auth_payload(), $query));
+        // Cartera alimenta los indicadores del Dashboard Ventas.
+        json_response($analyticsService->cartera(VentasPropiasAccess::autorizar(require_current_user(false), [VentasPropiasAccess::DASHBOARD]), $query));
     }
     return false;
 };

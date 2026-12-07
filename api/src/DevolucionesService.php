@@ -3,6 +3,7 @@ declare(strict_types=1);
 
 require_once __DIR__ . '/DevolucionesSoftlandService.php';
 require_once __DIR__ . '/DevolucionesAccess.php';
+require_once __DIR__ . '/VentasPropiasAccess.php';
 
 final class DevolucionesService
 {
@@ -125,6 +126,9 @@ final class DevolucionesService
 
     private function area(array $actor, string $area): bool
     {
+        if ($area === 'ventas' && VentasPropiasAccess::esJefatura($actor)) {
+            return VentasPropiasAccess::ventasHabilitadas($actor, [VentasPropiasAccess::DEVOLUCIONES]);
+        }
         if ($area === 'administracion' && !empty($actor['is_admin'])) return true;
         foreach ($actor['perfiles'] ?? [] as $perfil) {
             if (strtolower((string)($perfil['codigo'] ?? '')) === $area) return true;
@@ -142,8 +146,11 @@ final class DevolucionesService
     private function vendedor(array $actor, ?string $codigo, ?int $asignado = null): bool
     {
         if (!$this->area($actor, 'ventas')) return false;
-        if ($asignado !== null) return $asignado === $this->usuario($actor);
-        foreach ($actor['vendedores'] ?? [] as $vendedor) {
+        $jefatura = VentasPropiasAccess::esJefatura($actor);
+        if ($asignado !== null && $asignado !== $this->usuario($actor)) return false;
+        if ($asignado !== null && !$jefatura) return true;
+        $vendedores = $jefatura ? VentasPropiasAccess::relacionesPropias($actor) : ($actor['vendedores'] ?? []);
+        foreach ($vendedores as $vendedor) {
             if ($codigo !== null && strcasecmp(trim((string)($vendedor['cod_vendedor'] ?? '')), $codigo) === 0) return true;
         }
         return false;
@@ -1071,11 +1078,16 @@ final class DevolucionesService
         $visibles = [];
         $params = [];
         if ($scope === 'ventas' || ($scope === null && $this->area($actor, 'ventas'))) {
-            $visibles[] = '(EXISTS (SELECT 1 FROM usuario_vendedor v WHERE v.usuario_id=? AND TRIM(v.cod_vendedor)=d.codigo_vendedor)
-                OR EXISTS (SELECT 1 FROM devolucion_respaldo r WHERE r.devolucion_id=d.id
-                    AND (r.vendedor_usuario_id=? OR r.respondido_por_usuario_id=?)))';
-            $usuario = $this->usuario($actor);
-            $params = [$usuario, $usuario, $usuario];
+            if (VentasPropiasAccess::esJefatura($actor)) {
+                $params = array_values(array_unique(array_map('trim', array_column(VentasPropiasAccess::relacionesPropias($actor),'cod_vendedor'))));
+                $visibles[] = 'd.codigo_vendedor IN (' . implode(',',array_fill(0,count($params),'?')) . ')';
+            } else {
+                $visibles[] = '(EXISTS (SELECT 1 FROM usuario_vendedor v WHERE v.usuario_id=? AND TRIM(v.cod_vendedor)=d.codigo_vendedor)
+                    OR EXISTS (SELECT 1 FROM devolucion_respaldo r WHERE r.devolucion_id=d.id
+                        AND (r.vendedor_usuario_id=? OR r.respondido_por_usuario_id=?)))';
+                $usuario = $this->usuario($actor);
+                $params = [$usuario, $usuario, $usuario];
+            }
         }
         if ($scope === 'bodega' || ($scope === null && $this->area($actor, 'bodega'))) {
             $visibles[] = "(d.estado_comercial IN ('AUTORIZADA','RESUELTA') OR (d.estado_comercial='CERRADA'

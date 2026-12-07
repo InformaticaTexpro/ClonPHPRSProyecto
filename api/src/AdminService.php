@@ -1,5 +1,6 @@
 <?php
 declare(strict_types=1);
+require_once __DIR__ . '/JefaturaComercialScopeService.php';
 
 final class AdminService
 {
@@ -2707,6 +2708,15 @@ final class AdminService
 
     public function route(array $payload, string $method, string $path, array $query, array $body): array
     {
+        if ($method === 'GET' && $path === '/jefatura-comercial/contexto') {
+            $this->assertAdmin($payload);
+            return ['ok'=>true]+(new JefaturaComercialScopeService($this->db))->adminContext();
+        }
+        if ($method === 'PUT' && preg_match('#^/jefatura-comercial/(\d+)/supervision$#',$path,$m)) {
+            $this->assertAdmin($payload);
+            return ['ok'=>true]+(new JefaturaComercialScopeService($this->db))->replaceTeam((int)$m[1],
+                $body['vendedor_usuario_ids']??null,(int)($payload['sub']??$payload['id']??0));
+        }
         if ($method === 'GET' && $path === '/usuarios') return $this->usuarios($payload);
         if ($method === 'GET' && preg_match('#^/usuarios/(\d+)$#', $path, $m)) return $this->usuario($payload, (int)$m[1]);
         if ($method === 'POST' && $path === '/usuarios') return $this->crearUsuario($payload, $body);

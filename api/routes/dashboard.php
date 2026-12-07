@@ -16,7 +16,20 @@ return static function (
     $concursoVentasService = $services['concurso_ventas'];
     /** @var GerenciaService $gerenciaService */
     $gerenciaService = $services['gerencia'];
-    $payload = require_auth_payload();
+    // Dashboard y Ventas Asignadas comparten las lecturas de ventas del mes y recibidas.
+    $permisos = match (true) {
+        $method === 'GET' && in_array($path, ['/ventas-mes','/compartidos'], true) => [VentasPropiasAccess::DASHBOARD,VentasPropiasAccess::ASIGNADAS],
+        $method === 'GET' && in_array($path, ['/vendedores-todos','/asignados','/compartir/lista'], true),
+        $method === 'POST' && $path === '/compartir',
+        in_array($method, ['PUT','DELETE'], true) && preg_match('#^/compartir/\d+$#D', $path) => [VentasPropiasAccess::ASIGNADAS],
+        $method === 'GET' && (in_array($path, ['/resumen','/evolucion','/vendedores','/ventas-compartidas-resumen',
+            '/ventas-compartidas-entregadas-resumen','/guias-despacho','/categorias-vendedor','/clientes-resumen',
+            '/concurso-puntaje','/concurso-ranking','/concurso-detalle','/concurso-detalle/mi-base/detalle',
+            '/concurso-detalle/clientes','/concurso-detalle/productos'], true) || preg_match('#^/guias-despacho/detalle/\d+$#D', $path))
+            => [VentasPropiasAccess::DASHBOARD],
+        default => [],
+    };
+    $payload = VentasPropiasAccess::autorizar(require_current_user(false), $permisos);
 
     if ($method === 'GET' && $path === '/resumen') {
         json_response($analyticsService->resumen($payload, $query));

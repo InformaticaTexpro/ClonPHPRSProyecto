@@ -6,6 +6,7 @@ require_once __DIR__ . '/AdquisicionesService.php';
 require_once __DIR__ . '/ClienteSolicitudesService.php';
 require_once __DIR__ . '/DevolucionesService.php';
 require_once __DIR__ . '/VentaDiferidaService.php';
+require_once __DIR__ . '/JefaturaComercialService.php';
 
 final class ApiApplication
 {
@@ -67,6 +68,9 @@ final class ApiApplication
             'cobranza_overrides' => $cobranzaOverrides,
             'adquisiciones' => $adquisicionesService,
             'ventas' => $ventasService,
+            'jefatura_comercial' => new JefaturaComercialService(
+                new JefaturaComercialScopeService($database), $analyticsService, $ventasService, $gerenciaService, $cobranzaService
+            ),
             'indicadores' => $indicadoresService,
         ];
 
@@ -77,6 +81,7 @@ final class ApiApplication
             '/admin' => require dirname(__DIR__) . '/routes/admin.php',
             '/dashboard' => require dirname(__DIR__) . '/routes/dashboard.php',
             '/ventas' => require dirname(__DIR__) . '/routes/ventas.php',
+            '/jefatura-comercial' => require dirname(__DIR__) . '/routes/jefatura-comercial.php',
             '/rrhh' => require dirname(__DIR__) . '/routes/rrhh.php',
             '/alertas' => require dirname(__DIR__) . '/routes/alertas.php',
             '/mensajeria' => require dirname(__DIR__) . '/routes/mensajeria.php',
@@ -142,6 +147,12 @@ final class ApiApplication
 
             $exposeError = in_array(strtolower((string)env('NODE_ENV', 'development')), ['development', 'dev', 'local'], true)
                 || strtolower((string)env('APP_DEBUG', 'false')) === 'true';
+            if ($status >= 500 && ($path === '/jefatura-comercial' || str_starts_with($path, '/jefatura-comercial/'))) {
+                if (!($e instanceof ErrorException)) {
+                    error_log(sprintf('Jefatura Comercial %s: %s en %s:%d', $path, $e->getMessage(), basename($e->getFile()), $e->getLine()));
+                }
+                $exposeError = false;
+            }
 
             json_response([
                 'ok' => false,

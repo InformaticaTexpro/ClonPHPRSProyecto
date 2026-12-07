@@ -20,6 +20,8 @@
   const SIDEBAR_COLLAPSED_KEY = 'texproSidebarCollapsed';
 
   const NO_ACCESS_URL = '/src/modulo/varios/sin-acceso/index.html';
+  const VENTAS_DASHBOARD_URL = '/src/modulo/ventas/dashboard/index.html';
+  const VENTAS_SOLICITUDES_CP_URL = '/src/modulo/ventas/clientes-prospectos/index.html';
   const GERENCIA_VENDOR_SALES_URL = '/src/modulo/gerencia/comercial/ventas-vendedor/index.html';
   const GERENCIA_SAMPLE_CONTROL_URL = '/src/modulo/gerencia/comercial/control-muestras/index.html';
   const GERENCIA_SALES_CONTEST_URL = '/src/modulo/gerencia/comercial/concurso-ventas/2026/index.html';
@@ -414,9 +416,22 @@
       .filter(menu => (FEATURE_FLAGS.alertas ? true : menu.codigo !== 'alertas'));
   }
 
-  function construirCatalogo(allMenus) {
+  function construirCatalogo(allMenus, esJefatura) {
     const catalogo = normalizarMenus(allMenus);
     const map = new Map(catalogo.map(menu => [menu.url, menu]));
+
+    if (esJefatura && !catalogo.some(menu => normalizarTexto(menu.grupo).toLowerCase() === 'ventas')) {
+      map.set(VENTAS_DASHBOARD_URL, {
+        id: 'catalogo-ventas', codigo: 'ventas_dashboard', nombre: 'Dashboard',
+        url: VENTAS_DASHBOARD_URL, icono: 'chart', grupo: 'Ventas', orden: 2,
+      });
+    }
+    if (esJefatura && !map.has(VENTAS_SOLICITUDES_CP_URL) && !catalogo.some(menu => menu.codigo === 'ventas_clientes_prospectos')) {
+      map.set(VENTAS_SOLICITUDES_CP_URL, {
+        id: 'catalogo-solicitudes-cp', codigo: 'ventas_clientes_prospectos', nombre: 'Solicitudes C&P',
+        url: VENTAS_SOLICITUDES_CP_URL, icono: 'handshake', grupo: 'Ventas', orden: 5,
+      });
+    }
 
     if (!map.has(normalizarUrl(GENERAL_ITEM.url))) {
       map.set(normalizarUrl(GENERAL_ITEM.url), {
@@ -558,7 +573,14 @@
   }
 
   function crearIndicePermisos(usuario) {
-    const permitidos = normalizarMenus(usuario?.menus);
+    const perfiles = Array.isArray(usuario?.perfiles) ? usuario.perfiles : [];
+    const area = normalizarTexto(usuario?.area).toLowerCase().replace(/[^a-z]+/g, '_');
+    const esJefatura = area === 'jefatura_comercial' || perfiles.some(perfil =>
+      ['jefe_comercial','jefatura_comercial'].includes(perfil?.codigo) && (perfil.activo ?? true));
+    const menusEfectivos = esJefatura
+      ? [...(usuario?.menus || []), ...(usuario?.menus_directos || [])].filter(menu => Boolean(menu?.activo ?? true) && String(menu?.activo) !== '0')
+      : usuario?.menus;
+    const permitidos = normalizarMenus(menusEfectivos);
     const ids = new Set();
     const codigos = new Set();
     const urls = new Set();
@@ -569,16 +591,36 @@
       if (menu.url) urls.add(menu.url);
     });
 
-    const perfiles = Array.isArray(usuario?.perfiles) ? usuario.perfiles : [];
-    const esAdministracion = Number(usuario?.is_admin) === 1 || perfiles.some(perfil => (
+    const tieneCodigoPrincipal = (usuario?.vendedores || []).some(row =>
+      String(row.cod_vendedor ?? '').trim() && String(row.tipo ?? '').trim().toUpperCase() === 'P');
+    const bloquearVentas = esJefatura && (!tieneCodigoPrincipal || !permitidos.some(menu => esMenuVentas(menu) && !esMenuSolicitudesCP(menu)));
+    const esAdmin = Number(usuario?.is_admin) === 1;
+    const esAdministracion = esAdmin || perfiles.some(perfil => (
       ['administracion', 'admin'].includes(normalizarTexto(perfil?.codigo ?? perfil).toLowerCase())
     ));
     if (esAdministracion) codigos.add('cobranza_clientes_prospectos');
+    if (esAdmin) {
+      codigos.add('jefatura_comercial');
+      codigos.add('jefatura_comercial_ventas_vendedor');
+      codigos.add('jefatura_comercial_historial');
+    }
 
-    return { ids, codigos, urls };
+    return { ids, codigos, urls, esJefatura, bloquearVentas };
+  }
+
+  function esMenuVentas(menu) {
+    return menu?.url?.startsWith('/src/modulo/ventas/') || normalizarTexto(menu?.grupo).toLowerCase() === 'ventas'
+      || menu?.codigo?.startsWith('ventas_') || ['ventas','historial_cliente'].includes(menu?.codigo);
+  }
+
+  function esMenuSolicitudesCP(menu) {
+    return ['ventas_clientes_prospectos','cobranza_clientes_prospectos'].includes(menu?.codigo)
+      || /^\/src\/modulo\/(?:ventas|cobranza)\/clientes-prospectos(?:\/index\.html)?$/.test(menu?.url ?? '');
   }
 
   function tienePermiso(menu, indice) {
+    if (indice.esJefatura && esMenuSolicitudesCP(menu)) return false;
+    if (indice.bloquearVentas && esMenuVentas(menu)) return false;
     return indice.ids.has(String(menu.id))
       || (menu.codigo && indice.codigos.has(menu.codigo))
       || (menu.permisoCodigo && indice.codigos.has(menu.permisoCodigo))
@@ -652,6 +694,14 @@
     if (!actual || actual === NO_ACCESS_URL) return;
 
     const menuActual = menuPorRuta(catalogo, actual);
+    if (indicePermisos.esJefatura && (esMenuSolicitudesCP(menuActual) || esMenuSolicitudesCP({url:actual}))) {
+      window.location.href = urlSinAcceso(menuActual || {nombre:'Solicitudes C&P'}, actual);
+      return;
+    }
+    if (indicePermisos.bloquearVentas && (actual.startsWith('/src/modulo/ventas/') || esMenuVentas(menuActual))) {
+      window.location.href = urlSinAcceso(menuActual || {nombre:'Ventas'}, actual);
+      return;
+    }
     if (!menuActual) return;
 
     if (menuActual.extra) return;
@@ -2042,7 +2092,8 @@
     const nav = document.getElementById('sidebarNav');
     if (!nav) return;
 
-    const grupos = agruparMenus(catalogo);
+    const grupos = agruparMenus(catalogo.filter(menu =>
+      menu.grupo !== 'Jefatura Comercial' || tienePermiso(menu, indicePermisos)));
     const activo = grupos.find(grupoActivo);
     const html = grupos.length ? `
       <span class="nav-section-title">MENÚ</span>
@@ -2052,7 +2103,7 @@
     menuRenderizado = html;
     nav.innerHTML = html;
 
-    nav.querySelectorAll('.nav-module-btn').forEach(btn => {
+    nav.querySelectorAll('button.nav-module-btn').forEach(btn => {
       btn.addEventListener('click', () => {
         const modulo = btn.closest('.nav-module');
         const sidebar = getSidebarElement();
@@ -3044,8 +3095,8 @@
       return null;
     }
 
-    const catalogo = construirCatalogo(extraerCatalogo(data));
     const indicePermisos = crearIndicePermisos(usuario);
+    const catalogo = construirCatalogo(extraerCatalogo(data), indicePermisos.esJefatura);
     validarAccesoPaginaActual(catalogo, usuario, indicePermisos);
     renderUsuarioSidebarConEstado(usuario);
     renderSidebar(catalogo, indicePermisos);
