@@ -96,7 +96,14 @@ $checks = <<<'JS'
     }
     test(!q('#sidebarNav a[href="'+path+'"]').classList.contains('is-locked'),'Menú de admin efectivo en sidebar');
     test(document.documentElement.scrollWidth === window.innerWidth,'Documento sin desborde horizontal');
-    test(q('#contenedor-ventas').clientWidth <= q('.vd-panel:last-child').clientWidth,'Tabla contenida en su panel');
+    test(q('#contenedor-ventas').clientWidth <= q('.vd .tabla-card:last-child').clientWidth,'Tabla contenida en su panel');
+    const header = q('.main-header .header-title');
+    const headerStyle = getComputedStyle(header);
+    test(q('.main-header').querySelectorAll('h1').length===1 && header.textContent==='Ventas Diferidas'
+      && document.title==='Ventas Diferidas | TEXPRO' && headerStyle.fontSize==='16.8px'
+      && headerStyle.fontWeight==='700' && headerStyle.lineHeight==='21px','Un solo título con tipografía del header global');
+    test(q('#contenido-ventas .tabla-card .tabla-header .tabla-titulo') && q('#contenedor-ventas .dash-tabla')
+      && q('#buscar .filtro-select') && q('#buscar .btn-buscar--ghost'),'Componentes compartidos del dashboard');
     test(matchMedia('(max-width: 600px)').matches === (q('#buscar button').offsetTop > q('#buscar input').offsetTop + q('#buscar input').offsetHeight - 1),'Búsqueda apilada solo en móvil');
     test(requests[0].headers.Authorization === 'Bearer sesion-local' && requests[0].credentials === 'same-origin','Bearer y cookie del mismo origen');
     q('#buscar input').value = '123';
@@ -121,6 +128,9 @@ $checks = <<<'JS'
     const body = JSON.parse(requests.filter(item => item.method==='POST').at(-1).body);
     test(body.nroint===456 && body.folio===123 && body.motivo==='Demostración local' && !('creado_por' in body),'POST de la factura seleccionada');
     test(q('#registrar').hidden && q('#ventas .vd-badge').textContent==='Pendiente' && q('#ventas').textContent.includes('Demostración local'),'Registro confirmado y bandeja actualizada');
+    const tableWrap = q('#contenedor-ventas');
+    test(getComputedStyle(tableWrap).overflowX==='auto' && (window.innerWidth>600 || tableWrap.scrollWidth>tableWrap.clientWidth)
+      && document.documentElement.scrollWidth===window.innerWidth,'Desplazamiento horizontal limitado a la tabla');
     q('#ventas button').click();
     const selector = q('#ventas input[type="month"]');
     test(selector && selector.value==='2026-12' && selector.min==='2026-09' && selector.max==='2026-12'

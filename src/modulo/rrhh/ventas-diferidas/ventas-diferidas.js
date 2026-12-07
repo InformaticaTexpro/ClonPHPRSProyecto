@@ -109,19 +109,19 @@ function nombrePeriodo(mes) {
 }
 
 function accionActivar(celda, row, mesActual) {
-  const boton = Object.assign(document.createElement('button'), {type:'button',textContent:'Activar'});
+  const boton = Object.assign(document.createElement('button'), {type:'button',className:'btn-buscar btn-buscar--ghost',textContent:'Activar'});
   boton.addEventListener('click', () => {
     const form = document.createElement('form');
     form.className = 'vd-activacion';
     const label = document.createElement('label');
     label.textContent = 'Mes de reconocimiento';
     const mes = Object.assign(document.createElement('input'), {
-      type:'month', name:'periodo_reconocimiento', required:true, pattern:'[0-9]{4}-(0[1-9]|1[0-2])',
+      type:'month', className:'filtro-select', name:'periodo_reconocimiento', required:true, pattern:'[0-9]{4}-(0[1-9]|1[0-2])',
       min:row.fecha_original.slice(0,7), max:mesActual, value:mesActual
     });
     label.append(mes);
-    const confirmar = Object.assign(document.createElement('button'), {type:'submit',textContent:'Confirmar activación'});
-    const cancelar = Object.assign(document.createElement('button'), {type:'button',textContent:'Cancelar'});
+    const confirmar = Object.assign(document.createElement('button'), {type:'submit',className:'btn-buscar',textContent:'Confirmar activación'});
+    const cancelar = Object.assign(document.createElement('button'), {type:'button',className:'btn-buscar btn-buscar--ghost',textContent:'Cancelar'});
     cancelar.addEventListener('click', () => {
       celda.replaceChildren(boton);
       boton.focus();
@@ -186,11 +186,11 @@ function renderizarVentas(data) {
     ]) tr.insertCell().textContent = value;
     const estado = tr.insertCell();
     const distintivo = document.createElement('span');
-    distintivo.className = 'vd-badge';
+    distintivo.className = 'tabla-badge vd-badge';
     distintivo.dataset.estado = row.estado;
     distintivo.textContent = etiquetasEstado[row.estado] || row.estado;
     estado.append(distintivo);
-    if (clases.length) estado.append(Object.assign(document.createElement('div'), {className:'vd-clasificacion', textContent:clases.join('\n')}));
+    if (clases.length) estado.append(Object.assign(document.createElement('div'), {className:'tabla-subtitulo', textContent:clases.join('\n')}));
     tr.insertCell().textContent = `${row.creado_en}\n${row.registrado_por_nombre || row.creado_por}\n${row.motivo}`;
     const action = tr.insertCell();
     if (activadas) {
@@ -207,9 +207,10 @@ function renderizarVentas(data) {
     }
   }
   if (!data.ventas.length) {
-    const empty = ventas.insertRow().insertCell();
+    const row = ventas.insertRow();
+    row.className = 'tabla-empty';
+    const empty = row.insertCell();
     empty.colSpan = 7;
-    empty.className = 'vd-vacio';
     empty.textContent = `Sin ventas ${estadosVenta[filtro].toLowerCase()}.`;
   }
 }
