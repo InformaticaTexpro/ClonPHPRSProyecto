@@ -147,9 +147,11 @@ foreach (['2026-10'=>1,'2026-11'=>2,'2026-12'=>2] as $periodo=>$groups) {
     foreach ($result['registros'] as $record) $values[$record['categoria']]=$record['ventas_mensuales'][$periodo];
     $expected=$periodo==='2026-10'?['QUIMICOS'=>800,'ACCESORIOS'=>0,'TRAT_AGUA'=>0,'AEROSOLES'=>0]:['QUIMICOS'=>100,'ACCESORIOS'=>700,'TRAT_AGUA'=>0,'AEROSOLES'=>0];
     $check($values===$expected, 'Cálculo vivo respeta el período incluso en octubre: '.$periodo);
+    $lot=$service->calcularDetalleLote($periodo,[1]);
     foreach (['QUIMICOS','ACCESORIOS','TRAT_AGUA','AEROSOLES','OTROS'] as $category) {
         $detail=$service->calcular(1,$category,(int)substr($periodo,5),$periodo,$periodo);
         $check($detail['total']===($values[$category]??0), 'Detalle exclusivo por período '.$periodo.' '.$category);
+        if ($category!=='OTROS') $check($lot[1][$category]===$detail,'Documentos SA- y totales idénticos en lote: '.$periodo.' '.$category);
     }
 }
 $range=$service->calcular(null,null,null,'2026-10','2026-12');

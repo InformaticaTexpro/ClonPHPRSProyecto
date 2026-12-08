@@ -184,6 +184,42 @@ final class ConcursoPromediosService
     {
         $period = self::periodo($desde, $hasta);
         $source = $this->analytics->concursoPromediosFuente($detailMonth === null ? $desde : sprintf('2026-%02d', $detailMonth), $detailMonth === null ? $hasta : sprintf('2026-%02d', $detailMonth), $detailUser !== null);
+        [$vendors, $cents, $documents] = $this->atribuir($source, $desde, $detailUser, $detailCategory,
+            $detailUser === null ? [] : [$detailUser => true]);
+        if ($detailUser !== null) return ['documentos' => $documents[$detailUser] ?? [], 'total' => ($cents[$detailUser][$detailCategory][$detailMonth] ?? 0) / 100];
+        $records = [];
+        foreach ($vendors as $id => $vendor) {
+            foreach (self::CATEGORIAS as $category) {
+                $months = $cents[$id][$category] ?? [];
+                $monthly = [];
+                foreach ($period['meses'] as $month) $monthly[$month] = ($months[(int)substr($month, 5)] ?? 0) / 100;
+                $records[] = $vendor + ['categoria' => $category, 'ventas_mensuales' => $monthly,
+                    'promedio_base' => max(0.0, round(array_sum($monthly) / $period['cantidad_meses'], 2))];
+            }
+        }
+        return ['registros' => $records, 'vendedores' => count($vendors), 'periodo' => $period];
+    }
+
+    public function calcularDetalleLote(string $periodo, array $usuarios): array
+    {
+        self::periodo($periodo, $periodo);
+        $ids = array_fill_keys($usuarios, true);
+        $source = $this->analytics->concursoPromediosFuente($periodo, $periodo, true);
+        [$vendors, $cents, $documents] = $this->atribuir($source, $periodo, null, null, $ids);
+        $result = [];
+        $month = (int)substr($periodo, 5);
+        foreach ($ids as $id => $_) {
+            if (!isset($vendors[$id])) throw new RuntimeException('Vendedor no encontrado.', 404);
+            foreach (self::CATEGORIAS as $category) {
+                $result[$id][$category] = ['documentos' => $documents[$id][$category] ?? [],
+                    'total' => ($cents[$id][$category][$month] ?? 0) / 100];
+            }
+        }
+        return $result;
+    }
+
+    private function atribuir(array $source, string $desde, ?int $detailUser, ?string $detailCategory, array $usuariosConDetalle): array
+    {
         $vendors = $owners = $sharedOwners = $types = [];
         foreach ($source['relaciones'] as $relation) {
             $id = (int)$relation['usuarioId'];
@@ -239,7 +275,7 @@ final class ConcursoPromediosService
                 $amountCents = (int)round((float)$row['original'] * $factor * 100);
                 $month = (int)$row['mes'];
                 $cents[$id][$category][$month] = ($cents[$id][$category][$month] ?? 0) + $amountCents;
-                if ($detailUser !== null) {
+                if (isset($usuariosConDetalle[$id])) {
                     $labels = [];
                     if (isset($attribution[$key][$id]['origen'])) $labels[] = 'COMPARTIDA · ORIGEN';
                     if (isset($attribution[$key][$id]['recibida'])) $labels[] = 'COMPARTIDA · RECIBIDA';
@@ -248,7 +284,7 @@ final class ConcursoPromediosService
                     foreach ($row['productos'] as $product) {
                         $accumulated += $product['original'] * $factor;
                         $next = (int)round($accumulated * 100);
-                        $documents[] = ['tipo' => $row['tipo'], 'folio' => $row['folio'], 'fecha' => $row['fecha'],
+                        $document = ['tipo' => $row['tipo'], 'folio' => $row['folio'], 'fecha' => $row['fecha'],
                         'cliente' => trim((string)$row['cliente']) ?: $row['clienteCodigo'], 'clienteCodigo' => $row['clienteCodigo'], 'codigoVendedor' => $row['codigoVendedor'],
                         'categoria' => $categoryName, 'categoriaOriginal' => $categoryName, 'categoriaConcurso' => $category,
                         'original' => $product['original'], 'porcentaje' => $factor * 100,
@@ -256,23 +292,14 @@ final class ConcursoPromediosService
                         'producto' => $product['producto'], 'cantidad' => $product['cantidad'],
                         'tipoAtribucion' => $labels ?: ['DIRECTA'], 'tipoCodigo' => $this->vendorCodeType($row['codigoVendedor'], $types[$id]),
                         'atribuida' => ($next - $allocated) / 100];
+                        if ($detailUser === null) $documents[$id][$category][] = $document;
+                        else $documents[$id][] = $document;
                         $allocated = $next;
                     }
                 }
             }
         }
-        if ($detailUser !== null) return ['documentos' => $documents, 'total' => ($cents[$detailUser][$detailCategory][$detailMonth] ?? 0) / 100];
-        $records = [];
-        foreach ($vendors as $id => $vendor) {
-            foreach (self::CATEGORIAS as $category) {
-                $months = $cents[$id][$category] ?? [];
-                $monthly = [];
-                foreach ($period['meses'] as $month) $monthly[$month] = ($months[(int)substr($month, 5)] ?? 0) / 100;
-                $records[] = $vendor + ['categoria' => $category, 'ventas_mensuales' => $monthly,
-                    'promedio_base' => max(0.0, round(array_sum($monthly) / $period['cantidad_meses'], 2))];
-            }
-        }
-        return ['registros' => $records, 'vendedores' => count($vendors), 'periodo' => $period];
+        return [$vendors, $cents, $documents];
     }
 
     private function guardar(int $id, array $body): array

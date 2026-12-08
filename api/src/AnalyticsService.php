@@ -599,7 +599,8 @@ final class AnalyticsService
                 $entry['hasSharedSale'] = $entry['hasSharedSale'] || count($shares) > 0;
                 $entry['hasTypeC'] = $entry['hasTypeC'] || $type === 'C';
                 if ($purchase && ($entry['primeraMes'] === null || $doc['fecha'] < $entry['primeraMes'])) $entry['primeraMes'] = $doc['fecha'];
-                if ($detailUser !== null && $detailUser === $id && $amount != 0.0 && ($clientCode !== null || $includeFolios)) $entry['folios'][] = [
+                if ($amount != 0.0 && (($allDetails && $includeFolios)
+                    || ($detailUser === $id && ($clientCode !== null || $includeFolios)))) $entry['folios'][] = [
                     'tipo' => $doc['tipo'], 'folio' => $doc['folio'], 'fecha' => $doc['fecha'], 'codigoVendedor' => $doc['codigoVendedor'],
                     'original' => (float)$doc['original'], 'porcentaje' => $factor * 100, 'atribuida' => $amount,
                     'atribucion' => array_keys($labels) ?: ['DIRECTA']];

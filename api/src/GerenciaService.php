@@ -208,7 +208,7 @@ final class GerenciaService
         return $current;
     }
 
-    private function concursoResumenMes(array $query, ?int $selectedUser = null, ?array $frozenBase = null, ?array $relations = null): array
+    private function concursoResumenMes(array $query, ?int $selectedUser = null, ?array $frozenBase = null, ?array $relations = null, bool $detalleCierre = false): array
     {
         if ((string)($query['anio'] ?? '') !== '2026' || !preg_match('/^(?:[1-9]|1[0-2])$/', (string)($query['mes'] ?? ''))) {
             throw new RuntimeException('Seleccione un mes válido del año 2026.', 400);
@@ -265,19 +265,31 @@ final class GerenciaService
                 $vendors[$id]['desgloseVenta']['compartidaCedida'] += (float)$row['ventaCompartidaEntregada'];
             }
         }
-        $clients = $this->analytics->concursoClientes($relations, $mes, $selectedUser, null, $selectedUser !== null);
+        $clients = $this->analytics->concursoClientes($relations, $mes, $selectedUser, null, $selectedUser !== null || $detalleCierre, $detalleCierre);
+        $clientsByUser = [];
+        foreach ($clients['clientes'] as $client) {
+            unset($client['ventaCalificadoraMes']); // Campo del detalle analítico que no forma parte del cierre.
+            $clientsByUser[$client['usuarioId']][$client['categoria']][] = $client;
+        }
         $periodo = sprintf('2026-%02d', $mes);
         $monthly = [];
         $productDetails = [];
         $calculator = new ConcursoPromediosService($this->db, $this->analytics);
-        if ($selectedUser === null) {
+        if ($detalleCierre) {
+            foreach ($calculator->calcularDetalleLote($periodo, array_keys($vendors)) as $id => $categories) {
+                foreach ($categories as $category => $detail) {
+                    $monthly[$id][$category] = (float)$detail['total'];
+                    $productDetails[$id][$category] = $detail['documentos'];
+                }
+            }
+        } elseif ($selectedUser === null) {
             $sales = $calculator->calcular(null, null, null, $periodo, $periodo);
             foreach ($sales['registros'] as $row) $monthly[(int)$row['usuario_id']][$row['categoria']] = (float)$row['ventas_mensuales'][$periodo];
         } else {
             foreach (ConcursoBaseOficialStore::CATEGORIAS as $category) {
                 $detail = $calculator->calcular($selectedUser, $category, $mes, $periodo, $periodo);
                 $monthly[$selectedUser][$category] = (float)$detail['total'];
-                $productDetails[$category] = $detail['documentos'];
+                $productDetails[$selectedUser][$category] = $detail['documentos'];
             }
         }
         $bases = [];
@@ -288,9 +300,8 @@ final class GerenciaService
         foreach ($vendors as &$vendor) {
             $vendor += self::evaluarMetaConcurso($vendor['meta'], $vendor['venta'], $reglasMeta);
             $vendor += $clients['resumen'][$vendor['usuarioId']];
-            if ($selectedUser !== null) {
-                $vendor['clientes'] = ['nuevos' => [], 'recuperados' => []];
-                foreach ($clients['clientes'] as $client) $vendor['clientes'][$client['categoria']][] = $client;
+            if ($selectedUser !== null || $detalleCierre) {
+                $vendor['clientes'] = ($clientsByUser[$vendor['usuarioId']] ?? []) + ['nuevos' => [], 'recuperados' => []];
             }
             $id = $vendor['usuarioId'];
             $categories = [];
@@ -303,7 +314,7 @@ final class GerenciaService
                 $difference = $hasBase ? $sale - $average : null;
                 $categories[] = ['categoria' => $category, 'promedioBase' => $average, 'ventaMes' => $sale,
                     'superacion' => $difference, 'puntos' => $hasBase ? self::puntosProductosConcurso($difference, $reglasMeta) : null];
-                if ($selectedUser !== null) $categories[array_key_last($categories)]['documentos'] = $productDetails[$category];
+                if ($selectedUser !== null || $detalleCierre) $categories[array_key_last($categories)]['documentos'] = $productDetails[$id][$category];
             }
             $categorySales = array_sum(array_column($categories, 'ventaMes'));
             $otrosSale = round($vendor['venta'] - $categorySales, 2);
@@ -383,7 +394,7 @@ final class GerenciaService
             $baseById = [];
             foreach ($baseParaMes['vendedores'] as $vendor) $baseById[$vendor['usuarioId']] = $vendor;
             $relations = $this->concursoRelaciones($baseParaMes['vendedores']);
-            $summary = $this->concursoResumenMes(['anio' => '2026', 'mes' => (string)$month], null, $baseParaMes, $relations);
+            $summary = $this->concursoResumenMes(['anio' => '2026', 'mes' => (string)$month], null, $baseParaMes, $relations, true);
             if (!$summary['items']) throw new RuntimeException('No hay vendedores para cerrar.', 409);
             if ($summary['puntosParciales'] === null || $summary['versionBase'] !== $base['version']) {
                 throw new RuntimeException('Base oficial incompleta o modificada durante el cálculo.', 409);
@@ -399,7 +410,7 @@ final class GerenciaService
                 if ($item['productosPuntos'] === null || $item['totalMes'] === null) {
                     throw new RuntimeException('Productos o Total Mes incompletos.', 409);
                 }
-                $item = $this->concursoCongelarVendedor($item, $vendorBase, $month, $relations);
+                $item = $this->concursoCongelarVendedor($item, $vendorBase, $month, $relations, true);
                 $vendors[] = $item;
             }
             if ($baseStore->load() !== $base) {
@@ -422,15 +433,16 @@ final class GerenciaService
         });
     }
 
-    private function concursoCongelarVendedor(array $item, array $vendorBase, int $month, array $relations): array
+    private function concursoCongelarVendedor(array $item, array $vendorBase, int $month, array $relations, bool $detalleCierre = false): array
     {
         $id = $item['usuarioId'];
         if (!empty($vendorBase['baseInicialCero'])) $item['baseInicialCero'] = true;
         $period = sprintf('2026-%02d', $month);
-        $calculator = new ConcursoPromediosService($this->db, $this->analytics);
+        if ($detalleCierre && !isset($item['clientes'])) throw new RuntimeException('Detalle mensual de clientes incompleto.', 409);
         $clientResult = isset($item['clientes']) ? ['clientes' => array_merge(...array_values($item['clientes']))]
             : $this->analytics->concursoClientes($relations, $month, $id, null, true);
         $manualProofs = method_exists($this->analytics, 'concursoOverrideTrazabilidad') ? $this->analytics->concursoOverrideTrazabilidad() : [];
+        unset($item['clientes']);
         $item['clientes'] = ['nuevos' => [], 'recuperados' => []];
         foreach ($clientResult['clientes'] as $client) {
             $kind = $client['categoria'];
@@ -448,12 +460,14 @@ final class GerenciaService
             if (abs(self::concursoPromedioBaseNormalizado($values['promedioBase']) - (float)$category['promedioBase']) > .011) {
                 throw new RuntimeException('La Base Oficial cambió durante el cálculo.', 409);
             }
-            $category['baseMeses'] = array_map('floatval', $values['meses']);
+            if ($detalleCierre && !isset($category['documentos'])) throw new RuntimeException('Detalle mensual de productos incompleto.', 409);
             $detail = isset($category['documentos']) ? ['total' => array_sum(array_column($category['documentos'], 'atribuida')), 'documentos' => $category['documentos']]
-                : $calculator->calcular($id, $name, $month, $period, $period);
+                : (new ConcursoPromediosService($this->db, $this->analytics))->calcular($id, $name, $month, $period, $period);
             if (abs((float)$detail['total'] - (float)$category['ventaMes']) > .011) {
                 throw new RuntimeException('El detalle de productos no coincide con la venta mensual.', 409);
             }
+            unset($category['documentos']);
+            $category['baseMeses'] = array_map('floatval', $values['meses']);
             $category['documentos'] = $detail['documentos'];
         }
         unset($category);

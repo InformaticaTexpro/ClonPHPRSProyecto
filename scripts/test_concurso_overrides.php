@@ -101,6 +101,17 @@ $eq($over['clientes'][0]['dias'],5,'Conserva días reales, no inventa antigüeda
 $eq($over['clientes'][0]['folios'][0]['atribuida'],324017.0,'Conserva atribución real');
 $eq($run(['new'=>true])['clientes'][0]['categoria'],'recuperados','Inclusión Recuperado prevalece sobre Nuevo');
 foreach ([1,2] as $id) $eq($run(['previous'=>'2026-09-30','shared'=>true],true,$id)['clientes'][0]['puntos'],1.5,'Inclusión compartida conserva distribución normal');
+[, $batchAnalytics,$batchRelations] = $context(['previous'=>'2026-09-30','shared'=>true]);
+$batch = $batchAnalytics->concursoClientes($batchRelations,10,null,null,true,true);
+foreach ([1,2] as $id) {
+    [, $individualAnalytics,$individualRelations] = $context(['previous'=>'2026-09-30','shared'=>true]);
+    $individual = $individualAnalytics->concursoClientes($individualRelations,10,$id,null,true);
+    $items = array_filter($batch['clientes'],static fn(array $row): bool => $row['usuarioId']===$id);
+    $eq(array_values(array_map(static fn(array $row): array => array_diff_key($row,['ventaCalificadoraMes'=>true]),$items)),
+        $individual['clientes'],'Lote conserva folios, override y distribución P/C');
+    $eq($batchAnalytics->concursoOverrideTrazabilidad()[$id]['recuperados']['84807201']['overrideId'],(int)$include['id'],
+        'Trazabilidad del override conserva a ambos participantes');
+}
 $json=json_encode($over);
 foreach (['AUDITORIA PRIVADA','overrideId','_clasificacionEfectiva','creado_por','TEST_CONCURSO'] as $private) $eq(str_contains($json,$private),false,'Privacidad vendedor: '.$private);
 
