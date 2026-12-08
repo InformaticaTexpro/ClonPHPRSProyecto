@@ -142,6 +142,21 @@ final class GerenciaService
         return max(0.0, (float)$value);
     }
 
+    private function concursoRelaciones(array $participantes): array
+    {
+        $ids = array_fill_keys(array_column($participantes, 'usuarioId'), true);
+        return array_values(array_filter($this->loadVendorRelations(), static fn(array $relation): bool =>
+            isset($ids[$relation['usuarioId']])));
+    }
+
+    private function concursoBaseParaMes(int $month): array
+    {
+        $store = new ConcursoBaseOficialStore();
+        $base = $store->load();
+        if ($base === null) throw new RuntimeException('BASE OFICIAL NO DISPONIBLE.', 409);
+        return $store->paraMes($base, $month);
+    }
+
     private function concursoCumplimiento(array $query): array
     {
         $current = $this->concursoResumenMes($query);
@@ -193,7 +208,7 @@ final class GerenciaService
         return $current;
     }
 
-    private function concursoResumenMes(array $query, ?int $selectedUser = null, ?array $frozenBase = null): array
+    private function concursoResumenMes(array $query, ?int $selectedUser = null, ?array $frozenBase = null, ?array $relations = null): array
     {
         if ((string)($query['anio'] ?? '') !== '2026' || !preg_match('/^(?:[1-9]|1[0-2])$/', (string)($query['mes'] ?? ''))) {
             throw new RuntimeException('Seleccione un mes válido del año 2026.', 400);
@@ -206,7 +221,8 @@ final class GerenciaService
         $reglasMeta = ConcursoReglasMeta::load();
         $desde = sprintf('2026-%02d-01', $mes);
         $hasta = (new DateTimeImmutable($desde))->modify('+1 month')->format('Y-m-d');
-        $relations = $this->loadVendorRelations();
+        $base = $frozenBase ?? $this->concursoBaseParaMes($mes);
+        $relations ??= $this->concursoRelaciones($base['vendedores']);
         $vendors = $owners = [];
         foreach ($relations as $r) {
             $id = $r['usuarioId'];
@@ -264,15 +280,6 @@ final class GerenciaService
                 $productDetails[$category] = $detail['documentos'];
             }
         }
-        $base = null;
-        $baseError = 'BASE OFICIAL NO DISPONIBLE';
-        try {
-            $base = $frozenBase ?? (new ConcursoBaseOficialStore())->load();
-            if ($base !== null) $baseError = '';
-        } catch (RuntimeException $e) {
-            if (!str_starts_with($e->getMessage(), 'BASE OFICIAL INVÁLIDA')) throw $e;
-            $baseError = 'BASE OFICIAL INVÁLIDA';
-        }
         $bases = [];
         foreach ($base['vendedores'] ?? [] as $vendorBase) foreach ($vendorBase['categorias'] as $category => $values) {
             $bases[$vendorBase['usuarioId']][$category] = self::concursoPromedioBaseNormalizado($values['promedioBase']);
@@ -302,7 +309,7 @@ final class GerenciaService
             $otrosSale = round($vendor['venta'] - $categorySales, 2);
             $categories[] = ['categoria' => 'OTROS', 'promedioBase' => null, 'ventaMes' => $otrosSale,
                 'superacion' => null, 'puntos' => 0, 'informativo' => true, 'estado' => 'NO_PUNTUA'];
-            $vendor['productosEstadoBase'] = $available ? 'DISPONIBLE' : ($baseError ?: ($bases[$id] ?? false ? 'BASE INCOMPLETA' : 'BASE NO DISPONIBLE'));
+            $vendor['productosEstadoBase'] = $available ? 'DISPONIBLE' : 'BASE INCOMPLETA';
             $vendor['productos'] = $categories;
             $vendor['productosPuntos'] = $available ? array_sum(array_column(array_filter($categories,
                 static fn(array $category): bool => empty($category['informativo'])), 'puntos')) : null;
@@ -369,11 +376,14 @@ final class GerenciaService
                     throw new RuntimeException("Debe cerrar $name 2026 antes de cerrar este mes.", 409);
                 }
             }
-            $base = (new ConcursoBaseOficialStore())->load();
+            $baseStore = new ConcursoBaseOficialStore();
+            $base = $baseStore->load();
             if ($base === null) throw new RuntimeException('BASE OFICIAL NO DISPONIBLE: no se puede cerrar el mes.', 409);
+            $baseParaMes = $baseStore->paraMes($base, $month);
             $baseById = [];
-            foreach ($base['vendedores'] as $vendor) $baseById[$vendor['usuarioId']] = $vendor;
-            $summary = $this->concursoResumenMes(['anio' => '2026', 'mes' => (string)$month]);
+            foreach ($baseParaMes['vendedores'] as $vendor) $baseById[$vendor['usuarioId']] = $vendor;
+            $relations = $this->concursoRelaciones($baseParaMes['vendedores']);
+            $summary = $this->concursoResumenMes(['anio' => '2026', 'mes' => (string)$month], null, $baseParaMes, $relations);
             if (!$summary['items']) throw new RuntimeException('No hay vendedores para cerrar.', 409);
             if ($summary['puntosParciales'] === null || $summary['versionBase'] !== $base['version']) {
                 throw new RuntimeException('Base oficial incompleta o modificada durante el cálculo.', 409);
@@ -389,10 +399,10 @@ final class GerenciaService
                 if ($item['productosPuntos'] === null || $item['totalMes'] === null) {
                     throw new RuntimeException('Productos o Total Mes incompletos.', 409);
                 }
-                $item = $this->concursoCongelarVendedor($item, $vendorBase, $month);
+                $item = $this->concursoCongelarVendedor($item, $vendorBase, $month, $relations);
                 $vendors[] = $item;
             }
-            if ((new ConcursoBaseOficialStore())->load() !== $base) {
+            if ($baseStore->load() !== $base) {
                 throw new RuntimeException('La Base Oficial cambió durante el cierre.', 409);
             }
             $data = ['schemaVersion' => 1, 'anioConcurso' => 2026, 'periodo' => $period,
@@ -404,15 +414,18 @@ final class GerenciaService
                 'parametros' => ['schemaVersion' => $summary['reglasMeta']['schemaVersion'],
                     'version' => $summary['reglasMeta']['version']],
                 'snapshot' => ['vendedores' => $vendors]];
+            if (isset($baseParaMes['incorporacionesVersion'])) {
+                $data['baseOficial']['incorporacionesVersion'] = $baseParaMes['incorporacionesVersion'];
+            }
             $saved = $store->save($data, $month);
             return ['ok' => true, 'estadoMes' => 'CERRADO', 'versionCierre' => $saved['version'], 'fechaCierre' => $saved['fechaCierre']];
         });
     }
 
-    private function concursoCongelarVendedor(array $item, array $vendorBase, int $month): array
+    private function concursoCongelarVendedor(array $item, array $vendorBase, int $month, array $relations): array
     {
         $id = $item['usuarioId'];
-        $relations = $this->loadVendorRelations();
+        if (!empty($vendorBase['baseInicialCero'])) $item['baseInicialCero'] = true;
         $period = sprintf('2026-%02d', $month);
         $calculator = new ConcursoPromediosService($this->db, $this->analytics);
         $clientResult = isset($item['clientes']) ? ['clientes' => array_merge(...array_values($item['clientes']))]
@@ -512,17 +525,21 @@ final class GerenciaService
             }
             $ids = array_values(array_unique(array_map(static fn(mixed $id): int => Security::validate_id($id), $ids)));
             $correctBase = ($body['corregirBase'] ?? false) === true;
-            $official = $correctBase ? (new ConcursoBaseOficialStore())->load() : null;
+            $baseStore = new ConcursoBaseOficialStore();
+            $official = $correctBase ? $baseStore->load() : null;
             if ($correctBase && ($official === null || $official['periodoDesde'] !== $saved['baseOficial']['periodoDesde']
                 || $official['periodoHasta'] !== $saved['baseOficial']['periodoHasta'])) {
                 throw new RuntimeException('La corrección de base requiere el mismo período de respaldo que el cierre.', 409);
             }
+            if ($official !== null) $official = $baseStore->paraMes($official, $month);
             $updated = $comparison = [];
+            $relations = $this->concursoRelaciones($saved['snapshot']['vendedores']);
             foreach ($ids as $id) {
                 $previous = null;
                 foreach ($saved['snapshot']['vendedores'] as $vendor) if ($vendor['usuarioId'] === $id) { $previous = $vendor; break; }
                 if ($previous === null) throw new RuntimeException('Vendedor fuera del cierre.', 400);
                 $vendorBase = ['usuarioId' => $id, 'categorias' => []];
+                if (!empty($previous['baseInicialCero'])) $vendorBase['baseInicialCero'] = true;
                 foreach ($previous['productos'] as $category) $vendorBase['categorias'][$category['categoria']] = [
                     'promedioBase' => $category['promedioBase'], 'meses' => $category['baseMeses']];
                 if ($correctBase) {
@@ -531,11 +548,11 @@ final class GerenciaService
                     if ($vendorBase === null) throw new RuntimeException('Vendedor sin Base Oficial vigente.', 409);
                 }
                 $base = $saved['baseOficial'] + ['vendedores' => [$vendorBase]];
-                $summary = $this->concursoResumenMes(['anio' => '2026', 'mes' => (string)$month], $id, $base);
+                $summary = $this->concursoResumenMes(['anio' => '2026', 'mes' => (string)$month], $id, $base, $relations);
                 if (count($summary['items']) !== 1 || $summary['items'][0]['totalMes'] === null) {
                     throw new RuntimeException('No se pudo recalcular al vendedor seleccionado.', 409);
                 }
-                $updated[$id] = $this->concursoCongelarVendedor($summary['items'][0], $vendorBase, $month);
+                $updated[$id] = $this->concursoCongelarVendedor($summary['items'][0], $vendorBase, $month, $relations);
                 $comparison[] = ['usuarioId' => $id, 'vendedor' => $previous['vendedor'], 'anterior' => $previous, 'recalculado' => $updated[$id]];
             }
             $token = Security::jwt_encode(['purpose' => 'concurso-revision-2026', 'usuario' => $actor['usuarioId'], 'mes' => $month,
@@ -586,13 +603,11 @@ final class GerenciaService
                 + (isset($query['periodoBase']) ? ['periodo' => $query['periodoBase']] : []));
         }
         $mes = (int)$query['mes'];
-        if ($category === 'OTROS' && $detail === 'base') {
-            return ['ok' => true, 'meses' => [], 'fuenteBase' => 'INFORMATIVO'];
-        }
         if ($mes >= 10) {
             $saved = (new ConcursoCierreStore())->load($mes);
             if (($saved['estado'] ?? null) === 'CERRADO') {
                 foreach ($saved['snapshot']['vendedores'] as $vendor) if ($vendor['usuarioId'] === $id) {
+                    if ($category === 'OTROS' && $detail === 'base') return ['ok' => true, 'meses' => [], 'fuenteBase' => 'INFORMATIVO'];
                     if ($category === 'OTROS') return ['ok' => true, 'documentos' => [],
                         'total' => round($vendor['venta'] - array_sum(array_column($vendor['productos'], 'ventaMes')), 2)];
                     foreach ($vendor['productos'] as $product) if ($product['categoria'] === $category) {
@@ -602,15 +617,17 @@ final class GerenciaService
                         return $this->concursoBaseProductosRespuesta($id, $category, $query, [
                             'ok' => true, 'meses' => $months, 'promedioBase' => self::concursoPromedioBaseNormalizado($product['promedioBase']),
                             'baseManual' => (self::BASES_MANUALES_CONCURSO[$id] ?? null) === ($vendor['codigoPrincipal'] ?? ''),
-                            'fuenteBase' => 'JSON', 'versionBase' => $saved['baseOficial']['version']]);
+                            'fuenteBase' => 'JSON', 'versionBase' => $saved['baseOficial']['version']]
+                            + array_intersect_key($vendor, ['baseInicialCero' => true]));
                     }
                 }
                 throw new RuntimeException('Vendedor no encontrado en el snapshot oficial.', 404);
             }
         }
-        if (!in_array($id, array_column($this->loadVendorRelations(), 'usuarioId'), true)) throw new RuntimeException('Vendedor no encontrado.', 404);
+        $base = $this->concursoBaseParaMes($mes);
+        if (!in_array($id, array_column($this->concursoRelaciones($base['vendedores']), 'usuarioId'), true)) throw new RuntimeException('Vendedor no encontrado.', 404);
+        if ($category === 'OTROS' && $detail === 'base') return ['ok' => true, 'meses' => [], 'fuenteBase' => 'INFORMATIVO'];
         if ($detail === 'base') {
-            $base = (new ConcursoBaseOficialStore())->load();
             $vendorBase = null;
             foreach ($base['vendedores'] ?? [] as $row) if ($row['usuarioId'] === $id) { $vendorBase = $row; break; }
             $values = $vendorBase['categorias'][$category] ?? null;
@@ -620,7 +637,8 @@ final class GerenciaService
             return $this->concursoBaseProductosRespuesta($id, $category, $query, [
                 'ok' => true, 'meses' => $months, 'promedioBase' => self::concursoPromedioBaseNormalizado($values['promedioBase']),
                 'baseManual' => (self::BASES_MANUALES_CONCURSO[$id] ?? null) === ($vendorBase['codigoPrincipal'] ?? ''),
-                'fuenteBase' => 'JSON', 'versionBase' => $base['version']]);
+                'fuenteBase' => 'JSON', 'versionBase' => $base['version']]
+                + array_intersect_key($vendorBase, ['baseInicialCero' => true]));
         }
         $periodo = sprintf('2026-%02d', $mes);
         $result = (new ConcursoPromediosService($this->db, $this->analytics))->calcular($id, $category, $mes, $periodo, $periodo);
@@ -634,6 +652,10 @@ final class GerenciaService
         $period = ConcursoPromediosService::periodo($query['periodoBase'], $query['periodoBase'])['periodo_desde'];
         $months = array_column($official['meses'], 'venta', 'periodo');
         if (!array_key_exists($period, $months)) throw new RuntimeException('Mes fuera del período de la base oficial.', 400);
+        if (!empty($official['baseInicialCero'])) {
+            return ['ok' => true, 'periodo' => $period, 'baseManual' => false, 'baseInicialCero' => true,
+                'documentos' => [], 'total' => 0.0, 'importeOficial' => 0.0, 'coincide' => true];
+        }
         // Misma fuente y atribución que Administración; los importes oficiales solo se leen.
         $result = (new ConcursoPromediosService($this->db, $this->analytics))->calcular($id, $category, (int)substr($period, 5), $period, $period);
         return ['ok' => true, 'periodo' => $period, 'baseManual' => false, 'documentos' => $result['documentos'],
@@ -662,7 +684,8 @@ final class GerenciaService
                 throw new RuntimeException('Vendedor no encontrado en el snapshot oficial.', 404);
             }
         }
-        $relations = $this->loadVendorRelations();
+        $base = $this->concursoBaseParaMes($mes);
+        $relations = $this->concursoRelaciones($base['vendedores']);
         if (!in_array($id, array_column($relations, 'usuarioId'), true)) throw new RuntimeException('Vendedor no encontrado.', 404);
         $result = $this->analytics->concursoClientes($relations, (int)$query['mes'], $id, $client);
         $items = array_values(array_filter($result['clientes'], static fn(array $row): bool => $row['categoria'] === $kind));
