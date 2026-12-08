@@ -118,7 +118,7 @@ foreach (ConcursoBaseOficialStore::CATEGORIAS as $category) {
     $item['productos'][]=['categoria'=>$category,'promedioBase'=>0.0,'ventaMes'=>0.0,'superacion'=>0.0,'puntos'=>0,'documentos'=>[]];
     $vendorBase['categorias'][$category]=['promedioBase'=>0.0,'meses'=>['2026-09'=>0.0]];
 }
-$frozen=(new ReflectionMethod(GerenciaService::class,'concursoCongelarVendedor'))->invoke($gerencia,$item,$vendorBase,10);
+$frozen=(new ReflectionMethod(GerenciaService::class,'concursoCongelarVendedor'))->invoke($gerencia,$item,$vendorBase,10,$relations);
 $eq($frozen['clientes']['recuperados'][0]['dias'],5,'Congelar mantiene días reales');
 $eq($frozen['clientes']['recuperados'][0]['_clasificacionEfectiva']['overrideId'],(int)$include['id'],'Prueba de inclusión solo en congelación');
 $snapshot=['schemaVersion'=>1,'anioConcurso'=>2026,'periodo'=>'2026-10','estado'=>'CERRADO','version'=>1,'fechaCierre'=>'TEST',

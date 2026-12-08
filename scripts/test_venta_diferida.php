@@ -9,6 +9,7 @@ $cierreDir = sys_get_temp_dir() . '/venta-diferida-' . bin2hex(random_bytes(8));
 $_ENV['CONCURSO_CIERRES_DIR'] = $cierreDir;
 register_shutdown_function(static function () use ($cierreDir): void {
     if (is_file($cierreDir.'/2026-10.json')) unlink($cierreDir.'/2026-10.json');
+    if (is_file($cierreDir.'/2026-11.json')) unlink($cierreDir.'/2026-11.json');
     if (is_file($cierreDir.'/.cierres.lock')) unlink($cierreDir.'/.cierres.lock');
     if (is_dir($cierreDir)) rmdir($cierreDir);
 });
@@ -722,4 +723,124 @@ $verifyNc('La siguiente factura diferida también puede heredar el evento Nuevo'
 
 $ncFailures = count(array_filter($casosNc,static fn(bool $passed): bool => !$passed));
 printf("%d casos NC, %d PASS, %d FAIL.\n",count($casosNc),count($casosNc)-$ncFailures,$ncFailures);
+
+$enrollmentChecks = $integracion;
+$octReal = __DIR__.'/../api/storage/concurso-ventas-2026/cierres/2026-10.json';
+$octHash = hash_file('sha256',$octReal);
+$baseFile = __DIR__.'/../api/storage/concurso-ventas-2026/base-oficial.json';
+$baseHash = hash_file('sha256',$baseFile);
+$baseStore = new ConcursoBaseOficialStore();
+$historicalBase = $baseStore->load();
+$extended = $baseStore->paraMes($historicalBase,11);
+$check($baseStore->paraMes($historicalBase,10)===$historicalBase && $extended['version']===$historicalBase['version']
+    && array_slice($extended['vendedores'],0,count($historicalBase['vendedores']))===$historicalBase['vendedores'],
+    'Alta por mes conserva todas las bases históricas y la versión');
+$check(in_array(40,array_column($historicalBase['vendedores'],'usuarioId'),true),'Mario continúa en la base histórica');
+
+$contestData = $backdated;
+$contestData->exec("INSERT INTO usuario VALUES (60,'654','MARIANA BAUTE H','PRODUCTOS_QUIMICOS','mariana@example.test',1),
+    (61,'653','KATERINE RODRIGUEZ','PRODUCTOS_QUIMICOS','katerine@example.test',1),
+    (40,'650','MARIO ALVAREZ','PRODUCTOS_QUIMICOS','mario@example.test',0);
+    INSERT INTO usuario_vendedor VALUES (60,'654','P'),(61,'653','P'),(40,'650','P');
+    INSERT INTO vendedor_meta (usuario_id,fecha,tipo_periodo,meta,activo) VALUES
+    (60,'2026-01-01','anual',10000000,1),(61,'2026-01-01','anual',10000000,1);
+    INSERT INTO cwtauxi VALUES ('MN','Nuevo M',''),('MR','Recuperado M',''),('KN','Nuevo K',''),('KR','Recuperado K','');
+    INSERT INTO cwtauxven VALUES ('MN','654'),('MR','654'),('KN','653'),('KR','653')");
+foreach ([[60,'654','MN','MR'],[61,'653','KN','KR']] as [$id,$code,$new,$recovered]) {
+    $contestData->factura($id*10,'2025-01-05',$code,$recovered,1000000);
+    $contestData->factura($id*10+1,'2026-11-05',$code,$new,18000000);
+    $contestData->factura($id*10+2,'2026-11-06',$code,$recovered,10000000);
+}
+$contestDb = new Database($contestData);
+$contestAnalytics = new AnalyticsService($contestDb,null,new VentaDiferidaAtribucion($contestDb));
+$gerencia = new GerenciaService($contestDb,$contestAnalytics);
+$summary = new ReflectionMethod(GerenciaService::class,'concursoResumenMes');
+$period = static fn(int $month): array => ['anio'=>2026,'mes'=>$month];
+$sinVendedorFuturo = $summary->invoke($gerencia,$period(11));
+$futureId = 999;
+$contestData->exec("INSERT INTO usuario VALUES (999,'699','Vendedor futuro fixture','PRODUCTOS_QUIMICOS','futuro@example.test',1);
+    INSERT INTO usuario_vendedor VALUES (999,'699','P');
+    INSERT INTO vendedor_meta (usuario_id,fecha,tipo_periodo,meta,activo) VALUES (999,'2026-01-01','anual',10000000,1);
+    INSERT INTO cwtauxi VALUES ('FUT','Cliente futuro','');
+    INSERT INTO cwtauxven VALUES ('FUT','699')");
+foreach ([10,11,12] as $month) $contestData->factura(9000+$month,sprintf('2026-%02d-15',$month),'699','FUT',99000000);
+$gerencia = new GerenciaService($contestDb,$contestAnalytics);
+$opening = static fn(int $month) => array_column($summary->invoke($gerencia,$period($month))['items'],null,'usuarioId');
+$octRows = $opening(10);
+$decRows = $opening(12);
+$check(!array_intersect([60,61],array_keys($octRows)) && count(array_intersect([60,61],array_keys($decRows)))===2,
+    'Octubre dinámico excluye altas y diciembre las incluye');
+$novRows = $opening(11);
+$check(isset($octRows[7],$novRows[7],$decRows[7]),'Histórico activo participa en octubre, noviembre y diciembre');
+$check(!isset($octRows[$futureId]) && !isset($novRows[$futureId]) && !isset($decRows[$futureId]),
+    'Vendedor futuro activo queda fuera de los tres meses');
+$check($summary->invoke($gerencia,$period(11))===$sinVendedorFuturo
+    && count(array_filter($novRows,static fn(array $r): bool => $r['productosPuntos']===null))===0,
+    'Vendedor futuro no cambia resultados ni deja Productos sin base');
+$expectError(404,fn()=>$gerencia->concursoProductosUsuario(['sub'=>$futureId],$period(11)+['categoria'=>'QUIMICOS','detalle'=>'venta']));
+$expectError(404,fn()=>$gerencia->concursoClientesUsuario(['sub'=>$futureId],$period(11)+['categoria'=>'nuevos']));
+$fixtureStore = new ConcursoBaseOficialStore([
+    $futureId=>['mes'=>12,'codigoPrincipal'=>'699','vendedorNombre'=>'Vendedor futuro fixture'],
+]);
+foreach ([10,11,12] as $month) {
+    $baseFixture = $fixtureStore->paraMes($historicalBase,$month);
+    $rowsFixture = array_column($summary->invoke($gerencia,$period($month),null,$baseFixture)['items'],null,'usuarioId');
+    $check(isset($rowsFixture[$futureId])===($month===12),"Alta temporal del vendedor futuro en el mes $month");
+    if ($month===12) $check($rowsFixture[$futureId]['productos'][0]['promedioBase']===0.0
+        && $rowsFixture[$futureId]['productosPuntos']>0,'Alta temporal puntúa con base cero desde diciembre');
+}
+$check(!isset($novRows[40]) && is_numeric($summary->invoke($gerencia,$period(11))['puntosParciales']),'Mario inactivo fuera y noviembre completo');
+$check(count(array_filter($contestAnalytics->ventasMes(['sub'=>7],$period(11))['ventas'],static fn(array $r): bool =>
+    (int)$r['Folio']===380382 && (int)$r['monto']===9355500))===1,'Norelbys conserva el folio y el importe reconocido en noviembre');
+foreach ([60,61] as $id) {
+    $row = $novRows[$id];
+    $products = array_column($row['productos'],null,'categoria');
+    foreach (ConcursoBaseOficialStore::CATEGORIAS as $category) {
+        $p = $products[$category];
+        $check($p['promedioBase']===0.0 && $p['superacion']===$p['ventaMes']
+            && $p['puntos']===ConcursoReglasMeta::productPoints($p['ventaMes']),"Alta $id: puntaje normal de $category");
+    }
+    $check($row['productosEstadoBase']==='DISPONIBLE' && is_int($row['productosPuntos']) && $row['totalMes']>$novRows[7]['totalMes']
+        && min($row['puntosMeta'],$row['puntosNuevos'],$row['puntosRecuperados'],$row['productosPuntos'])>0,
+        "Alta $id: puntuación en las cuatro dimensiones");
+    $query = ['categoria'=>'QUIMICOS','detalle'=>'base'];
+    $detail = $gerencia->concursoProductosUsuario(['sub'=>$id],$period(11)+$query);
+    $check($detail['promedioBase']===0.0 && array_column($detail['meses'],'venta')===[0.0,0.0,0.0],
+        "Alta $id: detalle de base completo en noviembre");
+    $expectError(404,fn()=>$gerencia->concursoProductosUsuario(['sub'=>$id],$period(10)+$query));
+}
+$broken = $historicalBase;
+$historicIndex = array_search(7,array_column($broken['vendedores'],'usuarioId'),true);
+unset($broken['vendedores'][$historicIndex]['categorias']['QUIMICOS']);
+$check($summary->invoke($gerencia,$period(11),null,$baseStore->paraMes($broken,11))['puntosParciales']===null,
+    'Alta formal no encubre una base histórica incompleta');
+$validateBase = new ReflectionMethod(ConcursoBaseOficialStore::class,'validate');
+$broken = $historicalBase;
+unset($broken['vendedores'][$historicIndex]['categorias']['QUIMICOS']['meses']['2026-06']);
+$expectError(409,fn()=>$validateBase->invoke($baseStore,$broken));
+$broken = $historicalBase;
+$broken['vendedores'][$historicIndex]['categorias']['QUIMICOS']['promedioBase'] = 'inválido';
+$expectError(409,fn()=>$validateBase->invoke($baseStore,$broken));
+
+copy($octReal,$cierreDir.'/2026-10.json');
+$closure = (new ReflectionMethod(GerenciaService::class,'concursoCerrar'))->invoke($gerencia,['sub'=>7],$period(11));
+$closed = (new ConcursoCierreStore())->load(11);
+$closedRows = array_column($closed['snapshot']['vendedores'],null,'usuarioId');
+$check($closure['estadoMes']==='CERRADO' && $closed['baseOficial']['incorporacionesVersion']===1
+    && $closedRows[60]['baseInicialCero'] && $closedRows[61]['baseInicialCero'] && !isset($closedRows[$futureId]),
+    'Cierre temporal válido registra ambas altas y excluye al vendedor futuro');
+$detail = $gerencia->concursoProductosUsuario(['sub'=>60],$period(11)+['categoria'=>'QUIMICOS','detalle'=>'base','periodoBase'=>'2026-06']);
+$check($detail['baseInicialCero'] && $detail['coincide'] && $detail['documentos']===[] && $detail['total']===0.0,
+    'Detalle de alta congelado sin regenerar junio');
+$rank = (new ConcursoHistorialRankingService())->ranking($period(11));
+$check(!in_array('Vendedor futuro fixture',array_column(array_merge(...array_column($rank['tramos'],'vendedores')),'vendedor'),true),
+    'Ranking oficial excluye al vendedor futuro con ventas');
+$tier = array_column($rank['tramos'],null,'tramo')[$novRows[7]['tipo']]['vendedores'];
+$names = array_column($tier,'vendedor');
+$historicPosition = array_search($novRows[7]['vendedor'],$names,true);
+$check(is_int($historicPosition) && $historicPosition>=2 && array_diff([$novRows[60]['vendedor'],$novRows[61]['vendedor']],array_slice($names,0,$historicPosition))===[],
+    'Ranking oficial permite adelantar al vendedor histórico');
+$check(hash_file('sha256',$octReal)===$octHash && hash_file('sha256',$cierreDir.'/2026-10.json')===$octHash
+    && hash_file('sha256',$baseFile)===$baseHash,'Octubre y Base Oficial quedan byte a byte intactos');
+printf("OK %d comprobaciones de incorporaciones al Concurso 2026.\n",$integracion-$enrollmentChecks);
 exit($failures === 0 && $ncFailures===0 ? 0 : 1);

@@ -5,6 +5,31 @@ final class ConcursoBaseOficialStore
 {
     public const CATEGORIAS = ['QUIMICOS', 'ACCESORIOS', 'TRAT_AGUA', 'AEROSOLES'];
     private const FILE = __DIR__ . '/../storage/concurso-ventas-2026/base-oficial.json';
+    private const VERSION_INCORPORACIONES = 1;
+    // Altas aprobadas para el Concurso 2026. El mes es inclusivo y su base inicial es cero.
+    private const INCORPORACIONES = [
+        60 => ['mes' => 11, 'codigoPrincipal' => '654', 'vendedorNombre' => 'MARIANA BAUTE H'],
+        61 => ['mes' => 11, 'codigoPrincipal' => '653', 'vendedorNombre' => 'KATERINE RODRIGUEZ'],
+    ];
+
+    public function __construct(private readonly array $incorporaciones = self::INCORPORACIONES) {}
+
+    public function paraMes(array $base, int $month): array
+    {
+        $presentes = array_fill_keys(array_column($base['vendedores'], 'usuarioId'), true);
+        $meses = [];
+        for ($i = (int)substr($base['periodoDesde'], 5); $i <= (int)substr($base['periodoHasta'], 5); $i++) {
+            $meses[sprintf('2026-%02d', $i)] = '0.00';
+        }
+        foreach ($this->incorporaciones as $id => $alta) {
+            if (isset($presentes[$id]) || $month < $alta['mes']) continue;
+            $base['vendedores'][] = ['usuarioId' => $id, 'codigoPrincipal' => $alta['codigoPrincipal'],
+                'vendedorNombre' => $alta['vendedorNombre'], 'baseInicialCero' => true,
+                'categorias' => array_fill_keys(self::CATEGORIAS, ['promedioBase' => '0.00', 'meses' => $meses])];
+            $base['incorporacionesVersion'] = self::VERSION_INCORPORACIONES;
+        }
+        return $base;
+    }
 
     public function load(): ?array
     {
