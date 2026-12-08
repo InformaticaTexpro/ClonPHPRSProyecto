@@ -16,6 +16,8 @@ register_shutdown_function(static function () use ($cierreDir): void {
 
 final class VentaDiferidaFixture extends PDO
 {
+    public array $cargasConcurso = [];
+
     public function __construct()
     {
         parent::__construct('sqlite::memory:', null, null, [PDO::ATTR_ERRMODE=>PDO::ERRMODE_EXCEPTION]);
@@ -66,6 +68,11 @@ final class VentaDiferidaFixture extends PDO
 
     public function prepare(string $query, array $options = []): PDOStatement|false
     {
+        if (str_contains($query,' AS grupoPrefijoSA')) {
+            $this->cargasConcurso[] = str_contains($query,' AS codigoProducto,') ? 'productos detalle' : 'productos resumen';
+        } elseif (str_contains($query,'WITH Candidatos AS') && str_contains($query,'h.NroInt, h.Tipo AS tipo')) {
+            $this->cargasConcurso[] = str_contains($query,'LTRIM(RTRIM(h.CodVendedor)) IN') ? 'clientes individual' : 'clientes global';
+        }
         // Traducción de dialecto: conserva filtros, fechas, joins y agregaciones del servicio real.
         $query = str_replace(['[PRODIN].[softland].', ' + ', 'ISNULL('], ['', ' || ', 'IFNULL('], $query);
         $query = preg_replace('/CONVERT\(varchar\(10\),\s*([\w.]+),\s*(?:23|120)\)/i', 'DATE($1)', $query);
@@ -751,6 +758,19 @@ foreach ([[60,'654','MN','MR'],[61,'653','KN','KR']] as [$id,$code,$new,$recover
     $contestData->factura($id*10+1,'2026-11-05',$code,$new,18000000);
     $contestData->factura($id*10+2,'2026-11-06',$code,$recovered,10000000);
 }
+// Completar el universo de 39 usando los IDs de la base, sin colisiones de códigos en la fixture.
+$insertUser = $contestData->prepare('INSERT INTO usuario VALUES (?,?,?,?,?,1)');
+$insertRelation = $contestData->prepare("INSERT INTO usuario_vendedor VALUES (?,?,'P')");
+foreach ($historicalBase['vendedores'] as $historical) {
+    $id = $historical['usuarioId'];
+    if (in_array($id,[7,40,42],true)) continue;
+    $code = $id===49 ? $historical['codigoPrincipal'] : 'H'.$id;
+    $insertUser->execute([$id,$historical['codigoPrincipal'],$historical['vendedorNombre'],'PRODUCTOS_QUIMICOS',null]);
+    $insertRelation->execute([$id,$code]);
+}
+$contestData->factura(9149,'2026-11-16','8479','BASE',2000000);
+$contestData->exec("INSERT INTO usuario_vendedor VALUES (49,'700','C');
+    INSERT INTO factura_compartida VALUES (9149,601,'2026-11-05','MN',18000000,7200000,40,'654','700','compartido',11,2026)");
 $contestDb = new Database($contestData);
 $contestAnalytics = new AnalyticsService($contestDb,null,new VentaDiferidaAtribucion($contestDb));
 $gerencia = new GerenciaService($contestDb,$contestAnalytics);
@@ -823,8 +843,24 @@ $broken['vendedores'][$historicIndex]['categorias']['QUIMICOS']['promedioBase'] 
 $expectError(409,fn()=>$validateBase->invoke($baseStore,$broken));
 
 copy($octReal,$cierreDir.'/2026-10.json');
+$relations = (new ReflectionMethod(GerenciaService::class,'concursoRelaciones'))->invoke($gerencia,$extended['vendedores']);
+$basesById = array_column($extended['vendedores'],null,'usuarioId');
+$freeze = new ReflectionMethod(GerenciaService::class,'concursoCongelarVendedor');
+$contestData->cargasConcurso = [];
+$legacy = $summary->invoke($gerencia,$period(11),null,$extended,$relations);
+$legacyRows = [];
+foreach ($legacy['items'] as $row) $legacyRows[] = $freeze->invoke($gerencia,$row,$basesById[$row['usuarioId']],11,$relations);
+$legacyCalls = array_count_values($contestData->cargasConcurso);
+$check(count($legacyRows)===39 && $legacyCalls===['clientes global'=>1,'productos resumen'=>1,'clientes individual'=>39,'productos detalle'=>156],
+    'Flujo anterior con 39 vendedores mide 156 cargas de detalle y 40 de clientes');
+$contestData->cargasConcurso = [];
+$start = hrtime(true);
 $closure = (new ReflectionMethod(GerenciaService::class,'concursoCerrar'))->invoke($gerencia,['sub'=>7],$period(11));
+$elapsed = (hrtime(true)-$start)/1e9;
+$batchCalls = array_count_values($contestData->cargasConcurso);
+$check($batchCalls===['clientes global'=>1,'productos detalle'=>1], 'Cierre oficial: una carga de clientes y una de productos');
 $closed = (new ConcursoCierreStore())->load(11);
+$check($closed['snapshot']['vendedores']===$legacyRows,'Snapshot idéntico vendedor a vendedor, incluidas ventas, puntos, productos y clientes');
 $closedRows = array_column($closed['snapshot']['vendedores'],null,'usuarioId');
 $check($closure['estadoMes']==='CERRADO' && $closed['baseOficial']['incorporacionesVersion']===1
     && $closedRows[60]['baseInicialCero'] && $closedRows[61]['baseInicialCero'] && !isset($closedRows[$futureId]),
@@ -833,6 +869,10 @@ $detail = $gerencia->concursoProductosUsuario(['sub'=>60],$period(11)+['categori
 $check($detail['baseInicialCero'] && $detail['coincide'] && $detail['documentos']===[] && $detail['total']===0.0,
     'Detalle de alta congelado sin regenerar junio');
 $rank = (new ConcursoHistorialRankingService())->ranking($period(11));
+$legacySnapshot = $closed;
+$legacySnapshot['snapshot']['vendedores'] = $legacyRows;
+$check($rank===(new ConcursoHistorialRankingService(static fn(int $month): array => $legacySnapshot))->ranking($period(11)),
+    'Ranking oficial idéntico con el detalle individual y en lote');
 $check(!in_array('Vendedor futuro fixture',array_column(array_merge(...array_column($rank['tramos'],'vendedores')),'vendedor'),true),
     'Ranking oficial excluye al vendedor futuro con ventas');
 $tier = array_column($rank['tramos'],null,'tramo')[$novRows[7]['tipo']]['vendedores'];
@@ -843,4 +883,6 @@ $check(is_int($historicPosition) && $historicPosition>=2 && array_diff([$novRows
 $check(hash_file('sha256',$octReal)===$octHash && hash_file('sha256',$cierreDir.'/2026-10.json')===$octHash
     && hash_file('sha256',$baseFile)===$baseHash,'Octubre y Base Oficial quedan byte a byte intactos');
 printf("OK %d comprobaciones de incorporaciones al Concurso 2026.\n",$integracion-$enrollmentChecks);
+printf("Cierre fixture: %d vendedores, %.0f puntos, %.3f s. Cargas antes %s; después %s.\n", count($legacyRows),
+    $legacy['puntosParciales'],$elapsed,json_encode($legacyCalls),json_encode($batchCalls));
 exit($failures === 0 && $ncFailures===0 ? 0 : 1);
