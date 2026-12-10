@@ -13,6 +13,16 @@ const period={desde:'2026-01-15',hasta:'2026-02-10'};
 const team=[{id:2,nombre:'Vendedora Químicos',area:'Productos Químicos'}, {id:3,nombre:'Vendedor sin meta',area:'Agua'}];
 const total={meta:220,venta:520,cumplimiento:236.36,vendedores:2,conMeta:1,sinMeta:1,cumplen:1,noCumplen:0};
 const months=[{mes:'2026-01',parcial:true,meta:120,venta:320,cumplimiento:266.6},{mes:'2026-02',parcial:true,meta:100,venta:200,cumplimiento:200}];
+function calendarRows({desde,hasta}) {
+  const rows=[];
+  const day=date=>date.toISOString().slice(0,10);
+  for(let first=new Date(`${desde.slice(0,7)}-01T00:00:00Z`);day(first)<=hasta;first.setUTCMonth(first.getUTCMonth()+1)) {
+    const last=new Date(first);
+    last.setUTCMonth(last.getUTCMonth()+1,0);
+    rows.push({mes:day(first).slice(0,7),parcial:desde>day(first)||hasta<day(last)});
+  }
+  return rows;
+}
 const values=(meta,venta)=>({meta,venta,cumplimiento:meta?venta/meta*100:null});
 const vendors=[{...team[0],...values(220,370),meses:{'2026-01':values(120,170),'2026-02':values(100,200)}},{...team[1],...values(null,150),meses:{'2026-01':values(null,150),'2026-02':values(null,0)}}];
 const dashboardVendors=[
@@ -28,6 +38,9 @@ const dashboardRequests=[], charts=[], classifiedCharts=[], drillRequests=[];
 const classifiedClient='a'.repeat(64);
 let releaseDrill, holdDrill=false, failDrill=false;
 const analyticsRequests=[], apiSmokeResponses=[];
+const dashboardExits=[], unexpectedErrors=[];
+window.addEventListener('error',event=>unexpectedErrors.push(event.message));
+window.addEventListener('unhandledrejection',event=>unexpectedErrors.push(String(event.reason)));
 let holdAnalytics=true;
 const downloads=[];
 let releaseContext, releaseReport, failReport=false, failDownload=false, exportBlob;
@@ -93,7 +106,7 @@ window.fetch=async(url,opts={})=>{
       if(alternate)return alternate;
     }
     Object.assign(data,{periodo:selected,clientes:{nuevos:selected.desde===period.desde?2:3,recuperados:1},
-      clasificacion:{snapshot:'fixture',meses:[{mes:'2026-02',parcial:true,nuevosCantidad:2,nuevosVenta:300,recuperadosCantidad:1,recuperadosVenta:125}],
+      clasificacion:{snapshot:'fixture',meses:calendarRows(selected).map(row=>({...row,nuevosCantidad:2,nuevosVenta:300,recuperadosCantidad:1,recuperadosVenta:125})),
         ranking:{nuevos:[{id:3,nombre:'Vendedor sin meta',clientes:2,ventaAtribuida:300,participacion:100}],
           recuperados:[{id:4,nombre:'ZULEMA',clientes:2,ventaAtribuida:900,participacion:null},
             {id:3,nombre:'ANA',clientes:100,ventaAtribuida:10000,participacion:14.8},
@@ -103,18 +116,38 @@ window.fetch=async(url,opts={})=>{
   }else if(p.endsWith('/dashboard')){
     const selected={desde:q.get('desde'),hasta:q.get('hasta')};
     const mensual=q.get('mensual');
-    dashboardRequests.push({...selected,mensual});
-    await new Promise(resolve=>{releaseReport=resolve;});
+    const request={...selected,mensual,signal:opts.signal};
+    dashboardRequests.push(request);
+    await new Promise((resolve,reject)=>{releaseReport=resolve;request.reject=reject;});
     if(failReport==='html')return new Response('<br /><b>Warning</b>',{status:500,headers:{'Content-Type':'text/html'}});
     if(failReport){status=500;data={ok:false,error:'Error de reporte simulado.'};}
     else {
-      const monthlyRows=mensual==='1' ? [
-        {...months[0],parcial:false},{...months[1],meta:null,parcial:false},
-        ...Array.from({length:10},(_,i)=>({mes:'2026-'+String(i+3).padStart(2,'0'),parcial:i===9,meta:100,venta:i===9?60:200,cumplimiento:i===9?60:200}))
-      ] : [months[0],{...months[1],meta:null}];
+      const isNovember=selected.desde==='2026-11-01'&&selected.hasta==='2026-11-30';
+      const monthlyRows=calendarRows(selected).map(row=>{
+        if(isNovember) return {...values(664698047.750001,551275076),...row};
+        if(row.mes===months[0].mes) return {...months[0],...row};
+        if(row.mes===months[1].mes) return {...months[1],meta:null,...row};
+        if(row.mes==='2026-11'&&selected.desde==='2026-10-01') return {...values(120,320),...row};
+        return {...values(100,row.mes.endsWith('-12')?60:200),...row};
+      });
       const visible=dashboardVendors.map(vendor=>({...vendor,meses:mensual==='1'
         ? Object.fromEntries(monthlyRows.map(m=>[m.mes,vendor.meses[m.mes]??values(vendor.meta,0)])) : {}}));
-      Object.assign(data,{total:{...total,vendedores:3,conMeta:2},meses:monthlyRows,vendedores:visible,periodo:selected});
+      Object.assign(data,{total:{...total,vendedores:3,conMeta:2,noCumplen:1,
+        ...(isNovember?{venta:551275076,meta:664698047.750001,cumplimiento:82.94,vendedores:37,conMeta:34,sinMeta:3,cumplen:13,noCumplen:21}:{})},
+        meses:monthlyRows,vendedores:visible,periodo:selected,
+        empresa:isNovember ? {ventaEmpresa:550967631.750001,ventaEquipoAtribuida:551275076,ventaFisicaEquipo:542937459.625001,
+          ventaFisicaFueraEquipo:8030172.125,coberturaFisicaEquipo:98.54,
+          codigosFueraEquipo:[{codigo:'01',nombreVendedor:'TEXPRO',venta:7399090.875,estadoAsignacion:'NO_ASIGNADO'},
+            {codigo:'298',nombreVendedor:'TEXPRO',venta:411498.125,estadoAsignacion:'NO_ASIGNADO'},
+            {codigo:'619',nombreVendedor:'TEXPRO',venta:219583.125,estadoAsignacion:'NO_ASIGNADO'}]} :
+          selected.desde==='2026-08-01' ? {ventaEmpresa:150,ventaEquipoAtribuida:200,ventaFisicaEquipo:200,
+            ventaFisicaFueraEquipo:-50,coberturaFisicaEquipo:100,codigosFueraEquipo:[{codigo:'999',venta:-50,estadoAsignacion:'SIN_USUARIO_GICOTEX'}]} :
+          {ventaEmpresa:selected.desde==='2026-01-20'?900:1040,ventaEquipoAtribuida:520,ventaFisicaEquipo:selected.desde==='2026-01-20'?385:525,
+          ventaFisicaFueraEquipo:515,coberturaFisicaEquipo:selected.desde==='2026-01-20'?42.78:50.48,
+          codigosFueraEquipo:[{codigo:'90',nombreVendedor:'Externo',venta:500,estadoAsignacion:'NO_ASIGNADO'},
+            {codigo:'999',venta:15,estadoAsignacion:'SIN_USUARIO_GICOTEX'}]},
+        detalleCumplimiento:{cumplen:[{nombre:team[0].nombre,codigoPrincipal:'10',meta:220.125,venta:370.125,cumplimiento:168}],
+          noCumplen:[{nombre:'Vendedor con brecha',codigoPrincipal:'32',meta:100.125,venta:59.75,cumplimiento:60,faltaMeta:40.375}]}});
     }
   }
   else if(p==='/api/jefatura-comercial/vendedores-principales'){
@@ -254,14 +287,13 @@ $checks=<<<'JS'
     await window.appSidebarReady;
     const loading = () => $('mainWrapper').getAttribute('aria-busy')==='true'
       && $('jcLoadingOverlay').getAttribute('aria-hidden')==='false'
-      && getComputedStyle($('jcLoadingOverlay')).display!=='none'
-      && [...$('periodForm').elements].every(control=>control.disabled);
+      && getComputedStyle($('jcLoadingOverlay')).display!=='none';
     const ready = () => $('mainWrapper').getAttribute('aria-busy')==='false'
       && $('jcLoadingOverlay').getAttribute('aria-hidden')==='true'
       && getComputedStyle($('jcLoadingOverlay')).display==='none'
       && [...$('periodForm').elements].every(control=>!control.disabled);
     if(SCENARIO==='dashboard'){
-      assert(loading()&&dashboardRequests.length===0,'Loader y filtros bloqueados durante contexto');
+      assert(loading()&&dashboardRequests.length===0&&[...$('periodForm').elements].every(control=>control.disabled),'Loader y filtros bloqueados durante contexto');
       assert(!$('sidebar').contains($('jcLoadingOverlay')),'Loader limitado al contenido principal');
       assert($('exportCompliance').type==='button'&&$('exportCompliance').disabled
         &&$('exportCompliance').getClientRects().length,'Exportar visible y bloqueado antes de recibir datos');
@@ -272,7 +304,31 @@ $checks=<<<'JS'
     assert($('sidebarNav').textContent.includes('Historial Cliente')===(SCENARIO==='historial'),'Oculta menú sin permiso');
     if(SCENARIO==='dashboard'){
       await wait(()=>dashboardRequests.length===1);
-      assert(loading(),'Loader se mantiene hasta terminar el reporte');
+      assert(loading()&&[...$('periodForm').elements].every(control=>!control.disabled),'Loader se mantiene y los filtros pueden reemplazar el reporte');
+      const leaveDialog=$('jcLeaveDialog');
+      const menuLink=[...$('sidebarNav').querySelectorAll('a')].find(link=>link.textContent.includes('Ventas por Vendedor'));
+      menuLink.href='file:///src/modulo/jefatura-comercial/ventas-vendedor/index.html?desde=2026-01-15#equipo';
+      if(matchMedia('(max-width: 768px)').matches) $('headerMenuBtn').click();
+      const sidebarPanel=menuLink.closest('.nav-subitems');
+      const sidebarGroup=$('sidebarNav').querySelector(`[aria-controls="${sidebarPanel.id}"]`);
+      if(sidebarGroup.getAttribute('aria-expanded')==='false') sidebarGroup.click();
+      const ordinaryClicks=[];
+      menuLink.addEventListener('click',event=>{ordinaryClicks.push(!event.defaultPrevented);event.preventDefault();});
+      menuLink.focus();
+      menuLink.click();
+      const waitButton=leaveDialog.querySelector('[autofocus]');
+      const exitButton=leaveDialog.querySelector('[data-leave-dashboard]');
+      assert(leaveDialog.open&&leaveDialog.getAttribute('aria-modal')==='true'&&document.activeElement===waitButton
+        && leaveDialog.getAttribute('aria-labelledby')==='jcLeaveTitle','El menú abre una advertencia modal accesible mientras carga el reporte');
+      assert(waitButton instanceof HTMLButtonElement&&waitButton.type==='submit'&&exitButton instanceof HTMLButtonElement,'Botones nativos para activación con Enter y Espacio');
+      waitButton.dispatchEvent(new KeyboardEvent('keydown',{key:'Tab',shiftKey:true,bubbles:true,cancelable:true}));
+      assert(document.activeElement===exitButton,'Shift+Tab vuelve a la última acción del diálogo');
+      exitButton.dispatchEvent(new KeyboardEvent('keydown',{key:'Tab',bubbles:true,cancelable:true}));
+      assert(document.activeElement===waitButton,'Tab vuelve a la primera acción del diálogo');
+      waitButton.click();
+      await wait(()=>!leaveDialog.open&&document.activeElement===menuLink);
+      assert(!dashboardRequests[0].signal.aborted&&ordinaryClicks.length===0&&dashboardExits.length===0,
+        'Seguir esperando conserva la petición y devuelve el foco al menú');
       releaseReport();
       await wait(()=>$('teamTable').querySelector('table'));
       assert(ready(),'Loader se oculta y habilita los filtros');
@@ -282,6 +338,11 @@ $checks=<<<'JS'
         &&$('topClients').textContent.includes('Cargando análisis')&&!$('exportCompliance').disabled
         &&document.documentElement.scrollWidth===document.documentElement.clientWidth,'Analítica localizada deja operativa la tabla y no desborda');
       assert(analyticsRequests[0].selected.desde===period.desde&&analyticsRequests[0].selected.hasta===period.hasta,'Las peticiones usan las mismas fechas');
+      menuLink.click();
+      assert(leaveDialog.open&&!dashboardRequests[0].signal.aborted,'El reporte terminado no elimina el aviso mientras sigue la analítica');
+      leaveDialog.requestClose();
+      await wait(()=>!leaveDialog.open&&document.activeElement===menuLink);
+      assert(!analyticsRequests[0].signal.aborted&&dashboardExits.length===0,'El cierre nativo de Escape equivale a seguir esperando');
       analyticsRequests[0].release();
       holdAnalytics=false;
       await wait(()=>$('jcAnalytics').getAttribute('aria-busy')==='false');
@@ -290,6 +351,8 @@ $checks=<<<'JS'
         &&$('clientMetrics').querySelector('.kpi-valor').textContent==='2','Indicadores de clasificación del equipo');
       assert($('topClients').textContent.includes('Cliente del equipo')&&$('topProducts').textContent.includes('P-01')
         &&$('topProducts').textContent.includes('Químicos'),'Rankings comerciales con categoría y código');
+      menuLink.click();
+      assert(ordinaryClicks.join()==='true'&&!leaveDialog.open,'Con todas las tareas terminadas el menú conserva la navegación inmediata');
       const panel=$('classifiedDetail');
       assert(! $('jcClassified').hidden&&classifiedCharts[0].config.data.datasets[0].data[0]===2
         &&classifiedCharts[0].config.options.plugins.tooltip.callbacks.afterLabel({dataIndex:0,datasetIndex:1})==='Venta: $125','Evolución por clientes y venta atribuida en tooltip');
@@ -335,6 +398,11 @@ $checks=<<<'JS'
       assert(panel.getAttribute('aria-busy')==='true'&&ready()
         &&drillRequests[0].params.vendedorId==='2'&&panel.querySelector('table')&&$('classifiedStatus').textContent==='Cargando clientes…',
         'Loader de nivel conserva ranking y Dashboard');
+      if(matchMedia('(max-width: 768px)').matches&&!$('sidebar').classList.contains('sidebar--mobile-open')) $('headerMenuBtn').click();
+      menuLink.click();
+      assert(leaveDialog.open,'Un detalle de clientes activo por sí solo también protege la navegación');
+      waitButton.click();
+      assert(!drillRequests[0].signal.aborted&&!leaveDialog.open,'Seguir esperando mantiene la consulta de clientes');
       showClass('nuevos');
       releaseDrill();
       await new Promise(resolve=>setTimeout(resolve,20));
@@ -412,12 +480,9 @@ $checks=<<<'JS'
         return scroller.scrollLeft>0&&Math.abs(vendor.getBoundingClientRect().left-left)<1
           &&getComputedStyle(vendor).backgroundColor!=='rgba(0, 0, 0, 0)';
       };
-      assert(toggle.type==='button'&&toggle.disabled&&toggle.getClientRects().length&&toggle.textContent==='Ver por meses'
-        &&toggle.getAttribute('aria-pressed')==='false'&&toggle.getAttribute('aria-disabled')==='true'
-        &&!$('monthlyHelp').hidden&&$('monthlyHelp').textContent.includes('El último mes puede ser parcial.')
-        &&dashboardRequests[0].mensual==='0','Rango corto muestra el botón deshabilitado y la ayuda');
-      toggle.click();
-      assert(dashboardRequests.length===1&&!exportButton.disabled,'Rango inválido no solicita meses y XLSX se habilita tras una respuesta válida');
+      assert(toggle.type==='button'&&!toggle.disabled&&toggle.getClientRects().length&&toggle.textContent==='Ver por meses'
+        &&toggle.getAttribute('aria-pressed')==='false'&&toggle.getAttribute('aria-disabled')==='false'
+        &&$('monthlyHelp').hidden&&dashboardRequests[0].mensual==='0'&&!exportButton.disabled,'Dos meses parciales permiten desglose y exportación');
       assert([...currentTable().tHead.rows[0].cells].map(cell=>cell.textContent.trim()).join('|')==='Vendedor|Área|Meta|Venta|Cumplimiento'
         &&currentTable().tHead.rows.length===1&&currentTable().tHead.querySelectorAll('button').length===5,'Tabla normal de cinco encabezados ordenables');
       assert([...currentTable().tHead.querySelectorAll('th')].every(th=>th.getAttribute('aria-sort')==='none')
@@ -487,7 +552,32 @@ $checks=<<<'JS'
       failDownload=false;
       const cards=[...$('teamMetrics').querySelectorAll('.kpi-card')];
       assert(cards.length===8&&cards.every(card=>card.querySelector('.kpi-icono svg')&&card.querySelector('.kpi-valor').textContent)
-        &&$('teamTable').textContent.includes('Vendedora Químicos'),'Ocho indicadores con iconos y resumen de equipo');
+        &&$('teamTable').textContent.includes('Vendedora Químicos'),'Ocho indicadores de equipo con iconos');
+      assert(cards.map(card=>card.querySelector('.kpi-label').textContent).join('|')===
+        'Venta Mi Equipo|Meta Equipo|Cumplimiento Equipo|Vendedores Supervisados|Con Meta|Sin Meta|Cumplen Meta|No Cumplen Meta','Orden de KPI de Mi Equipo');
+      const companyCards=[...$('companyMetrics').querySelectorAll('.kpi-label')].map(node=>node.textContent);
+      assert(companyCards.join('|')==='Venta Empresa|Venta Física Equipo|Venta Fuera del Equipo|Cobertura del Equipo','Orden de KPI físicos de Empresa');
+      const dialog=$('kpiDetail');
+      for(const [kind,label] of [['fuera','Sin usuario GICOTEX'],['cumplen','Vendedora Químicos'],['noCumplen','Falta para meta']]){
+        const trigger=document.querySelector(`button[data-kpi-detail="${kind}"]`);
+        trigger.focus();
+        trigger.click();
+        assert(dialog.open&&dialog.getAttribute('aria-labelledby')==='kpiDetailTitle'&&$('kpiDetailTable').textContent.includes(label),'Tabla de '+kind+' accesible');
+        if(kind==='fuera') assert($('kpiDetailTable').textContent.includes('Venta Softland')
+          && !dialog.textContent.includes('Efecto de atribuciones comerciales')
+          && $('kpiDetailOutside').textContent==='$515' && $('kpiDetailTable').querySelector('tfoot td').textContent==='$515',
+          'Detalle muestra exclusivamente el total físico externo');
+        if(kind==='cumplen'||kind==='noCumplen') {
+          const amounts=[...$('kpiDetailTable').querySelectorAll('tbody td')].map(cell=>cell.textContent).filter(value=>value.startsWith('$'));
+          assert(amounts.join('|')===(kind==='cumplen'?'$370|$220':'$60|$100|$40'),'CLP entero en venta, meta y falta para meta');
+        }
+        assert(dialog.getBoundingClientRect().width<=innerWidth&&document.documentElement.scrollWidth<=innerWidth,'Modal contenido en pantalla');
+        assert(document.activeElement===dialog.querySelector('button'),'Foco inicial en Cerrar para '+kind);
+        if(typeof dialog.requestClose==='function') dialog.requestClose();
+        else dialog.querySelector('button').click();
+        await wait(()=>!dialog.open&&document.activeElement===trigger);
+        assert(!dialog.open&&document.activeElement===trigger,'Cerrar devuelve el foco a '+kind);
+      }
       assert(getComputedStyle(cards[0].querySelector('.kpi-label')).textTransform==='uppercase','Estilo de etiqueta KPI');
       const filters=[...$('periodForm').elements];
       const filterBounds=$('periodForm').getBoundingClientRect();
@@ -512,6 +602,7 @@ $checks=<<<'JS'
       releaseReport();
       await wait(()=>charts.length===2);
       assert(charts[0].destroyed&&!charts[1].destroyed&&ready(),'Actualizar reemplaza el gráfico anterior y oculta el loader');
+      assert($('companyMetrics').querySelector('.kpi-valor').textContent==='$900','Actualizar refresca los indicadores de Empresa');
       await wait(()=>$('clientMetrics').querySelector('.kpi-valor'));
       assert($('clientMetrics').querySelector('.kpi-valor').textContent==='3','El rango actualizado refresca los indicadores de clientes');
       assert(sortDirection('ventaAtribuida')==='descending'&&drillOrder(3,'$10.000','$2.500','$900')&&!$('classifiedBreadcrumb').textContent,
@@ -531,19 +622,29 @@ $checks=<<<'JS'
       };
       for (const [desde,hasta,allowed] of [
         ['2026-01-01','2027-01-01',false],
-        ['2026-01-01','2026-11-30',false],
-        ['2026-01-02','2026-12-06',false],
-        ['2026-03-01','2026-12-31',false],
+        ['2026-11-01','2026-11-30',false],
+        ['2026-01-01','2026-06-30',true],
+        ['2026-01-02','2026-12-06',true],
+        ['2026-01-31','2026-02-28',true],
+        ['2026-12-31','2027-01-01',true],
+        ['2024-01-31','2024-02-29',true],
         ['2026-03-01','2027-02-15',true],
         ['2026-06-01','2027-05-01',true],
         ['2023-03-01','2024-02-28',true],
         ['2023-03-01','2024-02-29',true],
         ['2026-01-01','2026-12-31',true],
-        ['2026-01-01','2026-12-06',true]
+        ['2026-01-01','2026-12-10',true]
       ]) {
         setRange(desde,hasta);
         assert(toggle.disabled===!allowed&&$('monthlyHelp').hidden===allowed,'Valida meses calendario '+desde+' a '+hasta);
-        if(!allowed)toggle.click();
+        if(!allowed) {
+          toggle.click();
+          if(hasta==='2027-01-01'&&desde==='2026-01-01') {
+            $('periodForm').requestSubmit();
+            assert($('periodForm').elements.hasta.max==='2026-12-31'&&$('jcStatus').textContent==='El período seleccionado no puede superar un año.'
+              &&exportButton.disabled,'El límite anual valida el campo, detiene solicitudes y deshabilita exportar');
+          }
+        }
       }
       const buttonRect=toggle.getBoundingClientRect();
       assert(buttonRect.width>0&&buttonRect.left>=0&&buttonRect.right<=document.documentElement.clientWidth&&getComputedStyle(toggle).visibility==='visible',
@@ -552,7 +653,7 @@ $checks=<<<'JS'
       toggle.click();
       await wait(()=>dashboardRequests.length===4);
       assert(loading()&&toggle.disabled&&toggle.getAttribute('aria-busy')==='true'&&toggle.textContent==='Cargando...'
-        &&dashboardRequests[3].mensual==='1'&&dashboardRequests[3].hasta==='2026-12-06','Activar meses inicia una solicitud sobre el rango anual parcial seleccionado');
+        &&dashboardRequests[3].mensual==='1'&&dashboardRequests[3].hasta==='2026-12-10','Activar meses inicia una solicitud sobre el rango anual parcial seleccionado');
       toggle.click();
       assert(dashboardRequests.length===4,'El botón ocupado impide una segunda petición');
       releaseReport();
@@ -566,6 +667,7 @@ $checks=<<<'JS'
       await wait(()=>ready()&&currentTable().tHead.rows.length===2);
       assert(toggle.textContent==='Ocultar meses'&&!toggle.disabled&&toggle.getAttribute('aria-pressed')==='true'
         &&toggle.getAttribute('aria-busy')==='false','Éxito habilita Ocultar meses');
+      assert(charts.at(-1).config.type==='line'&&charts.at(-1).config.data.labels.length===12,'Rango anual dibuja una línea con doce puntos mensuales');
       const groups=[...currentTable().tHead.querySelectorAll('th[scope="colgroup"]')];
       assert(groups.length===13&&groups[0].textContent==='Período'&&groups[1].textContent==='ene 2026'
         &&groups.at(-1).textContent==='dic 2026 · parcial'
@@ -604,7 +706,7 @@ $checks=<<<'JS'
       const monthlyFile=await readWorkbook(downloads[1]);
       const headers=rowTexts(monthlyFile.rows[0]);
       const exportedTotal=monthlyFile.rows.at(-1);
-      assert(downloads[1].filename==='Jefatura_Comercial_Cumplimiento_Mensual_2026.xlsx'
+      assert(downloads[1].filename==='Jefatura_Comercial_Cumplimiento_Mensual_2026-01-01_2026-12-10.xlsx'
         &&monthlyFile.sheet==='Cumplimiento vendedores'&&headers.length===41&&headers[2]==='Meta período'
         &&headers[5]==='Meta ene 2026'&&headers.at(-1)==='Cumplimiento dic 2026 (parcial)','XLSX mensual exporta el período y las 36 columnas de los meses');
       assert(monthlyFile.rows.slice(1,-1).map(row=>rowTexts(row)[0]).join('|')===names().join('|')
@@ -631,7 +733,7 @@ $checks=<<<'JS'
       await wait(()=>dashboardRequests.length===8);
       releaseReport();
       await wait(()=>ready()&&currentTable().tHead.rows.length===2);
-      setRange('2026-01-01','2026-11-30');
+      setRange('2026-11-01','2026-11-30');
       assert(toggle.disabled&&toggle.getAttribute('aria-pressed')==='false'&&currentTable().tHead.rows.length===1,
         'Una edición de fechas inválida quita inmediatamente las columnas mensuales');
       $('periodForm').requestSubmit();
@@ -652,6 +754,69 @@ $checks=<<<'JS'
         releaseReport();
         await wait(ready);
       };
+      await updatePeriod('2026-11-01','2026-11-30');
+      assert(charts.at(-1).config.type==='bar'&&charts.at(-1).config.data.labels.length===1
+        &&charts.at(-1).config.data.datasets.map(series=>series.data[0]).join('|')==='551275076|664698047.750001',
+        'Noviembre compara venta y meta con dos barras');
+      await wait(()=>$('jcAnalytics').getAttribute('aria-busy')==='false');
+      assert(classifiedCharts.at(-1).config.type==='bar'&&classifiedCharts.at(-1).config.data.labels.length===1
+        &&toggle.disabled&&$('monthlyHelp').textContent.includes('2 o más meses'),'Un mes compara ambas series de clientes en barras y deshabilita el desglose');
+      assert([...$('companyMetrics').querySelectorAll('.kpi-valor')].map(node=>node.textContent).join('|')===
+        '$550.967.632|$542.937.460|$8.030.172|98,5 %','Noviembre redondea montos físicos sin residuos decimales');
+      assert([...$('teamMetrics').querySelectorAll('.kpi-valor')].map(node=>node.textContent).join('|')===
+        '$551.275.076|$664.698.048|82,9 %|37|34|3|13|21','Noviembre muestra las métricas comerciales en Mi Equipo');
+      assert([...document.querySelectorAll('#companyMetrics .kpi-card, #teamMetrics .kpi-card')].every(card=>{
+        const node=card.querySelector('.kpi-valor'), range=document.createRange();
+        range.selectNodeContents(node);
+        const text=range.getBoundingClientRect(), box=card.getBoundingClientRect(), icon=card.querySelector('.kpi-icono').getBoundingClientRect();
+        return getComputedStyle(node).whiteSpace==='nowrap'&&range.getClientRects().length===1
+          &&text.left>=box.left&&text.right<=box.right&&text.top>=box.top&&text.bottom<=box.bottom
+          &&(text.left>=icon.right||text.top>=icon.bottom);
+      })&&document.documentElement.scrollWidth<=innerWidth,'Valores de noviembre en una línea, dentro de su tarjeta y sin superponerse con el icono');
+      const outsideTrigger=document.querySelector('button[data-kpi-detail="fuera"]');
+      assert(outsideTrigger.title.includes('Venta física')&&$('teamMetrics').textContent.includes('Venta reconocida comercialmente')
+        &&$('companyMetrics').textContent.includes('Venta física registrada en Softland'),'Ayudas explican el origen de cada KPI');
+      outsideTrigger.click();
+      const amounts=[...$('kpiDetailTable').querySelectorAll('tbody tr td:nth-child(3)')].map(cell=>Number(cell.textContent.replace(/[^0-9]/g,'')));
+      assert(amounts.reduce((sum,amount)=>sum+amount,0)===8030172 && $('kpiDetailSummary').textContent==='3 códigos · 01-11-2026 a 30-11-2026'
+        && $('kpiDetailOutside').textContent===outsideTrigger.querySelector('.kpi-valor').textContent
+        && $('kpiDetailTable').querySelector('tfoot td').textContent==='$8.030.172','Tarjeta, modal, total de la tabla y suma de sus tres códigos coinciden');
+      dialog.querySelector('button').click();
+      await updatePeriod('2026-10-01','2026-11-30');
+      await wait(()=>$('jcAnalytics').getAttribute('aria-busy')==='false');
+      assert(!toggle.disabled&&charts.at(-1).config.type==='line'&&classifiedCharts.at(-1).config.type==='line'
+        &&charts.at(-1).config.data.labels.length===2&&classifiedCharts.at(-1).config.data.labels.length===2,
+        'Octubre y noviembre tienen dos puntos en ambas líneas y permiten desglose');
+      const pendingMonths=dashboardRequests.length+1;
+      toggle.click();
+      await wait(()=>dashboardRequests.length===pendingMonths);
+      releaseReport();
+      await wait(()=>ready()&&monthlyEnabledForTest());
+      function monthlyEnabledForTest(){return toggle.getAttribute('aria-pressed')==='true';}
+      const downloadCount=downloads.length;
+      exportButton.click();
+      await wait(()=>downloads.length===downloadCount+1&&exportIdle());
+      const twoMonths=await readWorkbook(downloads.at(-1));
+      const labels=rowTexts(twoMonths.rows[0]);
+      const totalRow=twoMonths.rows.at(-1);
+      assert(labels.length===11&&labels[5]==='Meta oct 2026'&&labels[8]==='Meta nov 2026'
+        && downloads.at(-1).filename==='Jefatura_Comercial_Cumplimiento_Mensual_2026-10-01_2026-11-30.xlsx',
+        'Excel de dos meses incluye los dos grupos y su rango exacto');
+      assert(['G5','J5'].reduce((sum,address)=>sum+Number(cell(totalRow,address).querySelector('v').textContent),0)
+        ===Number(cell(totalRow,'D5').querySelector('v').textContent),'Las ventas de ambos meses suman el acumulado del Excel');
+      await updatePeriod('2026-10-01','2026-12-10');
+      await wait(()=>$('jcAnalytics').getAttribute('aria-busy')==='false');
+      assert(charts.at(-1).config.data.labels.length===3&&charts.at(-1).config.data.labels.at(-1).endsWith('· parcial')
+        &&classifiedCharts.at(-1).config.data.labels.at(-1).endsWith('· parcial'),'Ambos gráficos conservan diciembre parcial en el rango octubre-diciembre');
+      await updatePeriod('2026-08-01','2026-08-31');
+      const creditsTrigger=document.querySelector('button[data-kpi-detail="fuera"]');
+      creditsTrigger.click();
+      const creditValue=creditsTrigger.querySelector('.kpi-valor').textContent;
+      const creditDetail=$('kpiDetailTable').querySelector('tbody tr td:nth-child(3)').textContent;
+      assert(creditValue==='Sin venta neta'&&$('kpiDetailOutside').textContent===creditValue
+        && !$('kpiDetailCreditNote').hidden && creditDetail.replace(/[^0-9-]/g,'')==='-50',
+        'Un neto externo acreedor mantiene el detalle sin venta negativa '+JSON.stringify([creditValue,$('kpiDetailOutside').textContent,creditDetail]));
+      dialog.querySelector('button').click();
       holdAnalytics=true;
       await updatePeriod('2026-01-15','2026-02-10');
       const stale=analyticsRequests.at(-1);
@@ -705,6 +870,42 @@ $checks=<<<'JS'
       respond('<html>sesión</html>',401,'text/html');
       assert(await request()==='sesión expirada'&&unauthorized===1,'401 utiliza TexproSession antes de interpretar el cuerpo');
       window.TexproSession=previousSession;
+
+      failReport=false;
+      holdAnalytics=true;
+      await updatePeriod('2026-01-01','2026-12-10');
+      const holdingAnalytics=analyticsRequests.at(-1);
+      toggle.click();
+      const holdingMain=dashboardRequests.at(-1);
+      assert(loading()&&!holdingAnalytics.signal.aborted,'Una carga mensual puede coexistir con analítica del mismo rango');
+      $('periodForm').requestSubmit();
+      const replacement=dashboardRequests.at(-1);
+      assert(replacement!==holdingMain&&holdingMain.signal.aborted&&holdingAnalytics.signal.aborted&&!leaveDialog.open,
+        'Actualizar reemplaza el reporte y la analítica anteriores sin advertencia de salida');
+      holdingMain.reject(new DOMException('Filtro actualizado','AbortError'));
+      releaseReport();
+      await wait(()=>ready()&&analyticsRequests.at(-1)!==holdingAnalytics);
+      const pendingAnalytics=analyticsRequests.at(-1);
+      toggle.click();
+      const pendingMain=dashboardRequests.at(-1);
+      const originalTarget=menuLink.href;
+      menuLink.dispatchEvent(new MouseEvent('click',{bubbles:true,cancelable:true,ctrlKey:true}));
+      assert(!leaveDialog.open&&ordinaryClicks.at(-1)===true,'Un clic modificado conserva la navegación del navegador');
+      menuLink.click();
+      assert(leaveDialog.open&&!pendingMain.signal.aborted&&!pendingAnalytics.signal.aborted,'El aviso conserva ambas cargas hasta confirmar');
+      menuLink.href='file:///src/modulo/otro/index.html';
+      exitButton.click();
+      assert(!leaveDialog.open&&dashboardExits[0]===originalTarget&&dashboardExits.length===1
+        &&pendingMain.signal.aborted&&pendingAnalytics.signal.aborted,'Salir cancela las dos cargas y usa el destino original');
+      const view=()=>[$('companyMetrics').innerHTML,currentTable(),charts.at(-1),$('jcStatus').textContent,
+        $('jcAnalytics').innerHTML,$('mainWrapper').getAttribute('aria-busy'),leaveDialog.open];
+      const duringExit=view();
+      pendingMain.reject(new DOMException('Aborto voluntario','AbortError'));
+      pendingAnalytics.release(new Response(JSON.stringify({ok:true,periodo:pendingAnalytics.selected}),{status:200,headers:{'Content-Type':'application/json'}}));
+      holdingAnalytics.release();
+      await new Promise(resolve=>setTimeout(resolve,20));
+      assert(view().every((value,index)=>value===duringExit[index])&&!$('jcStatus').hasAttribute('data-error')
+        && !unexpectedErrors.length,'AbortError y respuesta tardía al salir dejan intactos DOM y consola');
     }
   }
   assert(document.documentElement.scrollWidth===document.documentElement.clientWidth,'Sin desborde horizontal de página');
@@ -730,6 +931,10 @@ foreach (['dashboard','ventas-vendedor','historial','historial-ventas','admin'] 
             : $root.'/src/modulo/jefatura-comercial/'.$scenario.'/index.html');
         $sidebar=file_get_contents($root.'/src/assets/js/app-sidebar.js').';'
             .file_get_contents($root.'/src/modulo/jefatura-comercial/api.js').';';
+        if ($scenario==='dashboard') {
+            // Registra el destino sin abandonar el fixture antes de comprobar las respuestas tardías.
+            $sidebar.='const guard=window.TexproJefaturaApi.guardSidebarNavigation;window.TexproJefaturaApi.guardSidebarNavigation=(tasks,dialog)=>guard(tasks,dialog,href=>dashboardExits.push(href));';
+        }
         $app=$sidebar.file_get_contents($root.'/src/modulo/jefatura-comercial/clientes-clasificados.js').';'
             .file_get_contents($root.'/src/modulo/jefatura-comercial/jefatura.js');
         $styles=$css;

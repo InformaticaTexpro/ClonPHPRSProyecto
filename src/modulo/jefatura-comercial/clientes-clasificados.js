@@ -1,5 +1,5 @@
 'use strict';
-window.TexproJefaturaClientes = function ({api, esc, money, pct, month}) {
+window.TexproJefaturaClientes = function ({api, tasks, esc, money, pct, month}) {
   const root = document.getElementById('jcClassified');
   const output = document.getElementById('classifiedDetail');
   const breadcrumb = document.getElementById('classifiedBreadcrumb');
@@ -24,11 +24,10 @@ window.TexproJefaturaClientes = function ({api, esc, money, pct, month}) {
     [['codigo','Código','text'],['producto','Producto','text'],['cantidad','Cantidad','number',value=>decimal.format(value)],
       ['precioUnitario','Precio unitario','number',money],['totalLinea','Total línea','number',money]]
   ];
-  let report, chart, controller, currentData, shownRows = [], selection = 'nuevos', path = [];
+  let report, chart, currentData, shownRows = [], selection = 'nuevos', path = [];
 
   function setData(data, period) {
-    controller?.abort();
-    controller = null;
+    tasks.cancel('classified');
     cache.clear();
     sorting.clear();
     path = [];
@@ -49,7 +48,7 @@ window.TexproJefaturaClientes = function ({api, esc, money, pct, month}) {
     if (typeof window.Chart !== 'function') return;
     const series = Object.keys(names);
     chart = new Chart(document.getElementById('classifiedChart'), {
-      type:'line',
+      type:months.length === 1 ? 'bar' : 'line',
       data:{labels:months.map(row=>month(row.mes)+(row.parcial?' · parcial':'')),
         datasets:series.map((kind, index)=>({
           label:names[kind], data:months.map(row=>row[kind+'Cantidad']),
@@ -158,9 +157,8 @@ window.TexproJefaturaClientes = function ({api, esc, money, pct, month}) {
   }
 
   async function navigate(next, focus = false) {
-    controller?.abort();
-    const request = new AbortController();
-    controller = request;
+    if (tasks.leaving) return;
+    tasks.cancel('classified');
     setStatus();
     if (!next.length) {
       const ranking = sortRows(report.data.ranking[selection],'ventaAtribuida','descending','number')
@@ -176,14 +174,17 @@ window.TexproJefaturaClientes = function ({api, esc, money, pct, month}) {
       return;
     }
     setStatus(loading[next.length]);
+    const request = tasks.begin('classified');
     try {
       const data = await api(url,{...report.period, clasificacion:selection, vendedorId:next[0].id, snapshot:report.data.snapshot},request.signal);
-      if (request.signal.aborted) return;
+      if (tasks.leaving || request.signal.aborted) return;
       cache.set(key,data);
       openLevel(next,data,focus);
       setStatus();
     } catch (error) {
-      if (!request.signal.aborted) setStatus(error.message,true);
+      if (!tasks.leaving && !request.signal.aborted && error.name !== 'AbortError') setStatus(error.message,true);
+    } finally {
+      request.finish();
     }
   }
 

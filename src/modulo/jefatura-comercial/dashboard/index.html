@@ -33,7 +33,14 @@
         <button class="btn-buscar" type="submit" disabled>Actualizar</button>
       </form>
       <p id="jcStatus" role="status" aria-live="polite"></p>
-      <section id="teamMetrics" class="jc-metrics" aria-label="Indicadores del equipo"></section>
+      <section class="jc-indicators" aria-labelledby="companyTitle">
+        <h2 id="companyTitle">Empresa</h2>
+        <div id="companyMetrics" class="jc-metrics"></div>
+      </section>
+      <section class="jc-indicators" aria-labelledby="teamMetricsTitle">
+        <h2 id="teamMetricsTitle">Mi equipo</h2>
+        <div id="teamMetrics" class="jc-metrics"></div>
+      </section>
       <section class="grafico-seccion" aria-labelledby="monthlyTitle">
         <div class="grafico-card">
           <div class="grafico-header">
@@ -52,7 +59,7 @@
           <div class="jc-compliance-actions">
             <div>
               <button class="btn-buscar btn-buscar--ghost" type="button" id="showMonthly" aria-pressed="false" aria-disabled="true" aria-busy="false" aria-controls="teamTable" aria-describedby="monthlyHelp" disabled>Ver por meses</button>
-              <p id="monthlyHelp">Selecciona 12 meses calendario consecutivos desde el día 1. El último mes puede ser parcial.</p>
+              <p id="monthlyHelp">Selecciona 2 o más meses para ver el desglose mensual.</p>
             </div>
             <button class="btn-buscar btn-buscar--ghost" type="button" id="exportCompliance" aria-busy="false" disabled>Exportar a Excel</button>
           </div>
@@ -93,6 +100,21 @@
       </div>
     </div>
   </div>
+  <dialog id="kpiDetail" class="jc-kpi-dialog" aria-labelledby="kpiDetailTitle" aria-describedby="kpiDetailSummary">
+    <header class="tabla-header"><h2 id="kpiDetailTitle" class="tabla-titulo"></h2><form method="dialog"><button class="btn-buscar btn-buscar--ghost" autofocus>Cerrar</button></form></header>
+    <p id="kpiDetailSummary"></p>
+    <p id="kpiDetailPhysical" hidden>Venta física fuera del equipo <strong id="kpiDetailOutside"></strong></p>
+    <p id="kpiDetailCreditNote" hidden>Las notas de crédito superan las ventas físicas de los códigos externos en este período.</p>
+    <div class="tabla-wrapper" id="kpiDetailTable" tabindex="0" role="region" aria-labelledby="kpiDetailTitle"></div>
+  </dialog>
+  <dialog id="jcLeaveDialog" class="jc-kpi-dialog jc-leave-dialog" role="dialog" aria-modal="true" aria-labelledby="jcLeaveTitle" aria-describedby="jcLeaveDescription">
+    <header class="tabla-header"><h2 class="tabla-titulo" id="jcLeaveTitle">Hay un cálculo en curso</h2></header>
+    <p id="jcLeaveDescription">El Dashboard Comercial todavía está procesando información. Puedes esperar a que finalice o salir y cancelar el cálculo pendiente.</p>
+    <form method="dialog">
+      <button class="btn-buscar btn-buscar--ghost" autofocus>Seguir esperando</button>
+      <button class="btn-buscar jc-leave-action" type="button" data-leave-dashboard>Salir y cancelar</button>
+    </form>
+  </dialog>
   <script src="../../../assets/js/app-sidebar.js"></script>
   <script src="../../../assets/js/inactividad.js?v=3.0.0"></script>
   <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.7/dist/chart.umd.min.js"></script>

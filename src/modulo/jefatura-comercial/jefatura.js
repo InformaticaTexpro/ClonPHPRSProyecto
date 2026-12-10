@@ -5,7 +5,9 @@
   const form = $('periodForm');
   const monthlyControl = $('showMonthly');
   const esc = value => String(value ?? '').replace(/[&<>"']/g, ch => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'})[ch]);
-  const money = value => value == null ? 'Sin meta' : new Intl.NumberFormat('es-CL', {style:'currency',currency:'CLP'}).format(value);
+  const clp = new Intl.NumberFormat('es-CL', {style:'currency',currency:'CLP',minimumFractionDigits:0,maximumFractionDigits:0});
+  const money = value => value == null ? 'Sin meta' : clp.format(value);
+  const outsideTotal = value => value < 0 ? 'Sin venta neta' : money(value);
   const pct = value => value == null ? '—' : `${new Intl.NumberFormat('es-CL',{maximumFractionDigits:1}).format(value)} %`;
   const month = value => new Intl.DateTimeFormat('es-CL',{month:'short',year:'numeric',timeZone:'UTC'}).format(new Date(`${value}-01T00:00:00Z`));
   const monthlyCanvas = page === 'dashboard' ? $('monthlyChart') : null;
@@ -21,14 +23,16 @@
   let tableObserver = null;
   let dashboardMainLoading = true;
   let analyticsVersion = 0;
-  let analyticsController = null;
   let monthlyTransition = false;
   let exporting = false;
   let appliedPeriod = null;
   let reportVersion = 0;
+  const kpiDetail = $('kpiDetail');
+  let kpiTrigger = null;
 
+  const tasks = window.TexproJefaturaApi.createTasks();
   const api = (path, query, signal) => window.TexproJefaturaApi.request(path,{query,signal});
-  const classified = page === 'dashboard' ? window.TexproJefaturaClientes({api,esc,money,pct,month}) : null;
+  const classified = page === 'dashboard' ? window.TexproJefaturaClientes({api,tasks,esc,money,pct,month}) : null;
   function status(message = '', error = false) {
     $('jcStatus').textContent = message;
     $('jcStatus').toggleAttribute('data-error', error);
@@ -42,12 +46,26 @@
   const numericColumns = [['meta','Meta'],['venta','Venta'],['cumplimiento','Cumplimiento']];
   const metrics = entries => entries.map(([title,value])=>`<article><span>${esc(title)}</span><strong>${esc(value)}</strong></article>`).join('');
 
-  function supportsMonthlyView({desde,hasta}) {
-    const start = /^(\d{4})-(0[1-9]|1[0-2])-01$/.exec(desde);
-    const end = /^(\d{4})-(0[1-9]|1[0-2])-(0[1-9]|[12]\d|3[01])$/.exec(hasta);
-    if (!start || !end || Number(start[1]) === 0) return false;
-    const monthIndex = date => Number(date[1]) * 12 + Number(date[2]);
-    return monthIndex(end) - monthIndex(start) === 11;
+  const periodLimitMessage = 'El período seleccionado no puede superar un año.';
+  function periodMonths({desde,hasta}) {
+    if (!desde || !hasta || desde > hasta) return 0;
+    const index = date => Number(date.slice(0,4)) * 12 + Number(date.slice(5,7));
+    return index(hasta) - index(desde) + 1;
+  }
+  const supportsMonthlyView = period => periodMonths(period) >= 2 && periodMonths(period) <= 12;
+
+  function validatePeriodControls() {
+    const period = selectedPeriod();
+    const end = form.elements.hasta;
+    if (/^\d{4}-\d{2}-\d{2}$/.test(period.desde)) {
+      const last = new Date(`${period.desde.slice(0,7)}-01T00:00:00Z`);
+      last.setUTCMonth(last.getUTCMonth()+12,0);
+      end.max = last.getUTCFullYear() >= 10000 ? '9999-12-30' : last.toISOString().slice(0,10);
+    } else end.removeAttribute('max');
+    const tooLong = periodMonths(period) > 12;
+    end.setCustomValidity(tooLong ? periodLimitMessage : '');
+    if (tooLong) status(periodLimitMessage,true);
+    else if ($('jcStatus').textContent === periodLimitMessage) status();
   }
 
   function updateComplianceControls() {
@@ -57,7 +75,7 @@
     monthlyControl.setAttribute('aria-busy',String(monthlyTransition));
     monthlyControl.textContent = monthlyTransition ? 'Cargando...' : monthlyEnabled() ? 'Ocultar meses' : 'Ver por meses';
     $('monthlyHelp').hidden = allowed;
-    exportControl.disabled = !dashboardReport || dashboardMainLoading || exporting;
+    exportControl.disabled = !dashboardReport || dashboardMainLoading || exporting || periodMonths(selectedPeriod()) > 12;
     exportControl.setAttribute('aria-busy',String(exporting));
     exportControl.textContent = exporting ? 'Generando...' : 'Exportar a Excel';
   }
@@ -67,7 +85,6 @@
     dashboardMainLoading = loading;
     $('mainWrapper').setAttribute('aria-busy', String(loading));
     loadingOverlay.setAttribute('aria-hidden', String(!loading));
-    for (const control of form.elements) control.disabled = loading;
     updateComplianceControls();
   }
 
@@ -85,13 +102,49 @@
       ['azul', 'M3 12a9 9 0 119 9m-9-9V5m0 7h7']
     ];
     const selectedIcons = clients ? icons.slice(-2) : icons;
-    return entries.map(([title,value],index) => {
+    return entries.map(([title,value,action,caption,help],index) => {
       const [color,path] = selectedIcons[index];
-      return `<article class="kpi-card">
+      const tag = action ? 'button' : 'article';
+      return `<${tag} class="kpi-card"${action ? ` type="button" data-kpi-detail="${esc(action)}" aria-haspopup="dialog"` : ''}${help ? ` title="${esc(help)}"` : ''}>
         <span class="kpi-icono kpi-icono--${color}" aria-hidden="true"><svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="${path}"/></svg></span>
-        <div class="kpi-info"><span class="kpi-label">${esc(title)}</span><span class="kpi-valor">${esc(value)}</span></div>
-      </article>`;
+        <span class="kpi-info"><span class="kpi-label">${esc(title)}</span><span class="kpi-valor">${esc(value)}</span>${help ? `<span class="kpi-caption">${esc(help)}</span>` : ''}${caption ? `<span class="kpi-caption">${esc(caption)}</span>` : ''}</span>
+      </${tag}>`;
     }).join('');
+  }
+
+  function openKpiDetail(trigger) {
+    if (tasks.leaving || !dashboardReport || dashboardMainLoading) return;
+    const kind = trigger.dataset.kpiDetail;
+    const {empresa,detalleCumplimiento,periodo} = dashboardReport;
+    const dates = [periodo.desde, periodo.hasta].map(date=>date.split('-').reverse().join('-')).join(' a ');
+    $('kpiDetailPhysical').hidden = kind !== 'fuera';
+    $('kpiDetailCreditNote').hidden = kind !== 'fuera' || empresa.ventaFisicaFueraEquipo >= 0;
+    let title, summary, headers, rows, footer = '';
+    if (kind === 'fuera') {
+      title = 'Venta fuera del equipo';
+      summary = `${empresa.codigosFueraEquipo.length} códigos · ${dates}`;
+      const total = outsideTotal(empresa.ventaFisicaFueraEquipo);
+      $('kpiDetailOutside').textContent = total;
+      headers = ['Código','Vendedor','Venta Softland','Estado'];
+      const states = {NO_ASIGNADO:'Usuario GICOTEX · No asignado',ASIGNADO_OTRO_JEFE:'Asignado a otro Jefe Comercial',SIN_USUARIO_GICOTEX:'Sin usuario GICOTEX'};
+      rows = empresa.codigosFueraEquipo.map(row=>[row.codigo || 'Sin código',row.nombreVendedor || '—',money(row.venta),states[row.estadoAsignacion]]);
+      footer = `<tfoot><tr><th scope="row" colspan="2">Total</th><td>${esc(total)}</td><td></td></tr></tfoot>`;
+    } else {
+      const missing = kind === 'noCumplen';
+      title = missing ? 'No cumplen meta' : 'Cumplen meta';
+      const vendors = detalleCumplimiento[kind];
+      summary = `${vendors.length} vendedores · ${dates}`;
+      headers = ['Vendedor','Código principal','Venta','Meta','Cumplimiento'];
+      if (missing) headers.push('Falta para meta');
+      rows = vendors.map(row=>[row.nombre,row.codigoPrincipal ?? '—',money(row.venta),money(row.meta),pct(row.cumplimiento),
+        ...(missing ? [money(row.faltaMeta)] : [])]);
+    }
+    $('kpiDetailTitle').textContent = title;
+    $('kpiDetailSummary').textContent = summary;
+    $('kpiDetailTable').innerHTML = `<table class="dash-tabla"><thead><tr>${headers.map(label=>`<th scope="col">${esc(label)}</th>`).join('')}</tr></thead>
+      <tbody>${rows.length ? rows.map(row=>`<tr>${row.map(value=>`<td>${esc(value)}</td>`).join('')}</tr>`).join('') : `<tr><td colspan="${headers.length}">Sin registros para el período.</td></tr>`}</tbody>${footer}</table>`;
+    kpiTrigger = trigger;
+    kpiDetail.showModal();
   }
 
   function renderDashboardRankings(data) {
@@ -133,12 +186,12 @@
   }
 
   async function loadDashboardAnalytics(period, version) {
-    const controller = new AbortController();
-    analyticsController = controller;
+    if (tasks.leaving) return;
+    const task = tasks.begin('analytics');
     setAnalyticsState({loading:true});
     try {
-      const data = await api('/dashboard/analitica',period,controller.signal);
-      if (version !== analyticsVersion) return;
+      const data = await api('/dashboard/analitica',period,task.signal);
+      if (tasks.leaving || task.signal.aborted || version !== analyticsVersion) return;
       if (data.periodo?.desde !== period.desde || data.periodo?.hasta !== period.hasta
         || !Number.isFinite(data.clientes?.nuevos) || !Number.isFinite(data.clientes?.recuperados)
         || !Array.isArray(data.rankings?.cliente?.top) || !Array.isArray(data.rankings?.producto?.top)) {
@@ -147,14 +200,12 @@
       renderDashboardRankings(data);
       classified?.setData(data.clasificacion, period);
     } catch (error) {
-      if (version === analyticsVersion && error.name !== 'AbortError') {
+      if (!tasks.leaving && version === analyticsVersion && !task.signal.aborted && error.name !== 'AbortError') {
         setAnalyticsState({error:'No se pudo cargar el análisis comercial. ' + error.message});
       }
     } finally {
-      if (version === analyticsVersion) {
-        analyticsController = null;
-        setAnalyticsState();
-      }
+      task.finish();
+      if (!tasks.leaving && !task.signal.aborted && version === analyticsVersion) setAnalyticsState();
     }
   }
 
@@ -169,12 +220,13 @@
     if (noChart) return;
 
     const compactCLP = new Intl.NumberFormat('es-CL', {style:'currency', currency:'CLP', notation:'compact', maximumFractionDigits:1});
+    const singleMonth = rows.length === 1;
     monthlyChart = new window.Chart(monthlyCanvas, {
-      type: 'line',
+      type: singleMonth ? 'bar' : 'line',
       data: {
         labels: rows.map(row => month(row.mes) + (row.parcial === true ? ' · parcial' : '')),
         datasets: [
-          {label:'Venta', data:rows.map(row => row.venta), borderColor:'#00E2A7', backgroundColor:'rgba(0,226,167,.08)', fill:true},
+          {label:'Venta', data:rows.map(row => row.venta), borderColor:'#00E2A7', backgroundColor:singleMonth ? '#00A885' : 'rgba(0,226,167,.08)', fill:!singleMonth},
           {label:'Meta', data:rows.map(row => row.meta), borderColor:'#F5A623', backgroundColor:'#F5A623', borderDash:[6,4], spanGaps:false}
         ]
       },
@@ -187,7 +239,7 @@
           legend: {position:'bottom'},
           tooltip: {callbacks:{label:item => `${item.dataset.label}: ${money(item.parsed.y)}`}}
         },
-        scales: {y:{ticks:{callback:value => compactCLP.format(value)}}}
+        scales: {y:{beginAtZero:singleMonth,ticks:{callback:value => compactCLP.format(value)}}}
       }
     });
   }
@@ -234,6 +286,7 @@
   }
 
   function updateComplianceScroll() {
+    if (tasks.leaving) return;
     const viewport = teamTableNode.querySelector('.jc-table');
     const overflow = viewport && viewport.scrollWidth > viewport.clientWidth;
     scrollTop.hidden = !overflow;
@@ -376,7 +429,7 @@
   }
 
   async function exportCompliance() {
-    if (exportControl.disabled) return;
+    if (tasks.leaving || exportControl.disabled) return;
     const {periodo,total} = dashboardReport;
     const vendors = visibleVendors, months = visibleMonths;
     exporting = true;
@@ -384,6 +437,7 @@
     try {
       // Cede el turno de la interfaz antes de serializar el archivo en memoria.
       await new Promise(resolve => setTimeout(resolve,0));
+      if (tasks.leaving) return;
       const labels = suffix => numericColumns.map(([,label]) => label + suffix);
       const values = row => numericColumns.map(([key]) => row?.[key]);
       const header = ['Vendedor','Área',...labels(months.length ? ' período' : ''),
@@ -391,7 +445,7 @@
       const rows = vendors.map(v => [v.nombre,dashboardArea(v.area),...values(v),
         ...months.flatMap(m => values(v.meses?.[m.mes]))]);
       rows.push(['TOTAL EQUIPO',null,...values(total),...months.flatMap(values)]);
-      const suffix = months.length ? 'Mensual_' + periodo.desde.slice(0,4) : periodo.desde + '_' + periodo.hasta;
+      const suffix = (months.length ? 'Mensual_' : '') + periodo.desde + '_' + periodo.hasta;
       const filename = `Jefatura_Comercial_Cumplimiento_${suffix}`.replace(/[^A-Za-z0-9_-]/g,'_') + '.xlsx';
       const url = URL.createObjectURL(complianceWorkbook([header,...rows]));
       const link = document.createElement('a');
@@ -405,21 +459,23 @@
         setTimeout(() => URL.revokeObjectURL(url),1000);
       }
     } catch (error) {
-      status('No se pudo generar el archivo Excel. ' + error.message,true);
+      if (!tasks.leaving) status('No se pudo generar el archivo Excel. ' + error.message,true);
     } finally {
       exporting = false;
-      updateComplianceControls();
+      if (!tasks.leaving) updateComplianceControls();
     }
   }
 
   async function report(parameters, requestedMonths = monthlyEnabled(), refreshAnalytics = true) {
+    if (tasks.leaving) return;
+    if (periodMonths(parameters) > 12) { status(periodLimitMessage,true); return; }
     const version = ++reportVersion;
+    const task = tasks.begin('report');
     const loadAnalytics = page === 'dashboard' && (refreshAnalytics || dashboardReport?.periodo?.desde !== parameters.desde
       || dashboardReport?.periodo?.hasta !== parameters.hasta);
     if (loadAnalytics) {
       analyticsVersion++;
-      analyticsController?.abort();
-      analyticsController = null;
+      tasks.cancel('analytics');
       setAnalyticsState({clear:true});
     }
     let completedPeriod = null;
@@ -427,8 +483,8 @@
     status(page === 'dashboard' ? '' : 'Cargando información del equipo…');
     try {
       const showMonths = requestedMonths && (page !== 'dashboard' || supportsMonthlyView(parameters));
-      const data = await api(`/${page}`, {...parameters,mensual:showMonths?'1':'0'});
-      if (version!==reportVersion) return;
+      const data = await api(`/${page}`, {...parameters,mensual:showMonths?'1':'0'},task.signal);
+      if (tasks.leaving || task.signal.aborted || version!==reportVersion) return;
       if (!data.total || !Array.isArray(data.meses) || !Array.isArray(data.vendedores)
         || data.periodo?.desde !== parameters.desde || data.periodo?.hasta !== parameters.hasta) {
         throw new Error('El reporte principal llegó incompleto.');
@@ -436,7 +492,19 @@
       const {total:t} = data;
       const indicators = [['Venta equipo',money(t.venta)],['Meta equipo',money(t.meta)],['Cumplimiento equipo',pct(t.cumplimiento)],
         ['Vendedores supervisados',t.vendedores],['Con meta',t.conMeta],['Sin meta',t.sinMeta],['Cumplen meta',t.cumplen],['No cumplen meta',t.noCumplen]];
-      $('teamMetrics').innerHTML = page === 'dashboard' ? dashboardMetrics(indicators) : metrics(indicators);
+      if (page === 'dashboard') {
+        const e = data.empresa;
+        $('companyMetrics').innerHTML = dashboardMetrics([
+          ['Venta Empresa',money(e.ventaEmpresa),null,'Venta física registrada en Softland.'],
+          ['Venta Física Equipo',money(e.ventaFisicaEquipo),null,'Facturación Softland de los códigos del equipo en el período.'],
+          ['Venta Fuera del Equipo',outsideTotal(e.ventaFisicaFueraEquipo),'fuera',`${e.codigosFueraEquipo.length} códigos · Ver detalle`,'Venta física de códigos que no pertenecen al equipo.'],
+          ['Cobertura del Equipo',pct(e.coberturaFisicaEquipo),null,'Participación física del equipo en la venta empresa.']]);
+        $('teamMetrics').innerHTML = dashboardMetrics([
+          ['Venta Mi Equipo',money(e.ventaEquipoAtribuida),null,'Venta reconocida comercialmente al equipo. Incluye compartidas, códigos P/C y Ventas Diferidas.'],
+          ['Meta Equipo',money(t.meta)],['Cumplimiento Equipo',pct(t.cumplimiento)],['Vendedores Supervisados',t.vendedores],
+          ['Con Meta',t.conMeta],['Sin Meta',t.sinMeta],
+          ['Cumplen Meta',t.cumplen,'cumplen','Ver detalle'],['No Cumplen Meta',t.noCumplen,'noCumplen','Ver detalle']]);
+      } else $('teamMetrics').innerHTML = metrics(indicators);
       if (monthlyCanvas) renderMonthlyChart(data.meses);
       if (page === 'dashboard') {
         dashboardReport = data;
@@ -448,9 +516,10 @@
       appliedPeriod = data.periodo;
       completedPeriod = data.periodo;
       status();
-    } catch(error) { if (version===reportVersion) status(error.message,true); }
+    } catch(error) { if (!tasks.leaving && !task.signal.aborted && version===reportVersion && error.name !== 'AbortError') status(error.message,true); }
     finally {
-      if (version===reportVersion) {
+      task.finish();
+      if (!tasks.leaving && !task.signal.aborted && version===reportVersion) {
         setDashboardLoading(false);
         if (loadAnalytics && completedPeriod) void loadDashboardAnalytics(completedPeriod,analyticsVersion);
       }
@@ -459,7 +528,14 @@
 
   form.addEventListener('submit',event=>{event.preventDefault();report(query());});
   if (page === 'dashboard') {
+    window.TexproJefaturaApi.guardSidebarNavigation(tasks,$('jcLeaveDialog'));
+    for (const container of [$('companyMetrics'),$('teamMetrics')]) container.addEventListener('click',event => {
+      const trigger = event.target.closest('[data-kpi-detail]');
+      if (trigger) openKpiDetail(trigger);
+    });
+    kpiDetail.addEventListener('close',()=>{ if (!tasks.leaving) kpiTrigger?.focus(); kpiTrigger = null; });
     form.addEventListener('input',() => {
+      validatePeriodControls();
       if (monthlyEnabled() && !supportsMonthlyView(selectedPeriod())) {
         monthlyControl.setAttribute('aria-pressed','false');
         renderComplianceTable();
@@ -473,7 +549,7 @@
         await report(selectedPeriod(),!monthlyEnabled(),false);
       } finally {
         monthlyTransition = false;
-        updateComplianceControls();
+        if (!tasks.leaving) updateComplianceControls();
       }
     });
     scrollTop.addEventListener('scroll',() => {
@@ -490,12 +566,19 @@
   } else {
     monthlyControl?.addEventListener('change',()=>report(appliedPeriod||query()));
   }
-  api('/contexto').then(data=>{
+  const context = tasks.begin('context');
+  api('/contexto',undefined,context.signal).then(data=>{
+    context.finish();
+    if (tasks.leaving || context.signal.aborted) return;
     form.elements.desde.value=data.periodo.desde;
     form.elements.hasta.value=data.periodo.hasta;
+    validatePeriodControls();
+    if (loadingOverlay) for (const control of form.elements) control.disabled = false;
     return report(page === 'dashboard' ? {desde:data.periodo.desde, hasta:data.periodo.hasta} : query());
   }).catch(error=>{
+    if (tasks.leaving || context.signal.aborted || error.name === 'AbortError') return;
     setDashboardLoading(false);
+    if (loadingOverlay) for (const control of form.elements) control.disabled = false;
     status(error.message,true);
-  });
+  }).finally(context.finish);
 })();

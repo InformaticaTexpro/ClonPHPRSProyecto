@@ -2,7 +2,8 @@
 declare(strict_types=1);
 
 // Contratos TDD sobre el servicio y la proyección reales, con fecha inyectada y doble SQLite.
-foreach (['Env','Http','Services','SharedServiceHelpers','Security','AnalyticsService','GerenciaService','ConcursoVentasService','VentaDiferidaService','CobranzaService'] as $class) {
+foreach (['Env','Http','Services','SharedServiceHelpers','Security','AnalyticsService','GerenciaService','ConcursoVentasService',
+    'VentaDiferidaService','CobranzaService','VentasService','JefaturaComercialService'] as $class) {
     require_once __DIR__ . '/../api/src/' . $class . '.php';
 }
 $cierreDir = sys_get_temp_dir() . '/venta-diferida-' . bin2hex(random_bytes(8));
@@ -730,6 +731,76 @@ $verifyNc('La siguiente factura diferida también puede heredar el evento Nuevo'
 
 $ncFailures = count(array_filter($casosNc,static fn(bool $passed): bool => !$passed));
 printf("%d casos NC, %d PASS, %d FAIL.\n",count($casosNc),count($casosNc)-$ncFailures,$ncFailures);
+
+$checksJefatura = $integracion;
+$baseFisica = (new AnalyticsService($dbBackdated,null,new VentaDiferidaAtribucion($dbBackdated)))->ventasGlobalesSoftlandPorCodigo(['2026-09-01','2026-10-01']);
+$check(round($baseFisica['porCodigo'][629]['venta'],2)===11355500.0 && $baseFisica['porCodigo'][1]['venta']===1000000.0,
+    'Empresa consulta septiembre físico incluso con Venta Diferida activa');
+
+foreach ([false,true] as $conCompartida) {
+    $norelbys = ventaDiferidaEscenario();
+    $norelbys->exec("CREATE TABLE perfil(id INT,codigo TEXT,activo INT);
+        CREATE TABLE usuario_perfil(usuario_id INT,perfil_id INT,activo INT);
+        CREATE TABLE jefatura_comercial_supervision(supervisor_usuario_id INT,vendedor_usuario_id INT,activo INT);
+        INSERT INTO perfil VALUES (1,'ventas',1);
+        INSERT INTO usuario_perfil VALUES (7,1,1),(8,1,1);
+        INSERT INTO jefatura_comercial_supervision VALUES (9,7,1),(9,8,1);
+        UPDATE usuario SET nombre='Norelbys Oliveros' WHERE id=7;
+        INSERT INTO usuario VALUES (8,'700','Vendedor compartido','PRODUCTOS_QUIMICOS','otro@example.test',1);
+        INSERT INTO usuario_vendedor VALUES (7,'630','C'),(8,'700','C');
+        UPDATE iw_gsaen SET Fecha='2026-09-08' WHERE NroInt=380382 AND Tipo='F';
+        UPDATE iw_gmovi SET TotLinea=9355500 WHERE NroInt=380382 AND Tipo='F'");
+    if ($conCompartida) $norelbys->exec("INSERT INTO factura_compartida VALUES
+        (1,380382,'2026-09-08','PROY',9355500,3742200,40,'629','700','compartido',9,2026)");
+    ventaDiferidaComprasPosteriores($norelbys);
+    $norelbys->factura(630,'2026-11-12','630','BASE',200000);
+
+    $servicioJefatura = static function () use ($norelbys): JefaturaComercialService {
+        $db = new Database($norelbys);
+        $analytics = new AnalyticsService($db,null,new VentaDiferidaAtribucion($db));
+        return new JefaturaComercialService(new JefaturaComercialScopeService($db),$analytics,
+            new VentasService($db,$analytics),new GerenciaService($db,$analytics),new CobranzaService($db,$analytics));
+    };
+    $actorJefatura = ['sub'=>9,'perfiles'=>[['codigo'=>'jefe_comercial']],'menus'=>[['codigo'=>'jefatura_comercial']]];
+    $before = $servicioJefatura();
+    $periods = [9=>['desde'=>'2026-09-01','hasta'=>'2026-09-30'], 11=>['desde'=>'2026-11-01','hasta'=>'2026-11-30']];
+    $beforeDeferral = array_map(static fn(array $rango): array => $before->route($actorJefatura,'GET','/dashboard',$rango)['empresa'],$periods);
+    $norelbys->intencion('DIFERIR','2026-12-07');
+    $norelbys->intencion('ACTIVAR','2026-12-07',380382,['periodo_reconocimiento'=>'2026-11']);
+    $jefatura = $servicioJefatura();
+    $individualDb = new Database($norelbys);
+    $individualAnalytics = new AnalyticsService($individualDb,null,new VentaDiferidaAtribucion($individualDb));
+    $individualRows = new ReflectionMethod(AnalyticsService::class,'filasAtribuidasDashboard');
+    foreach ([9=>[12355500.0,11355500.0,2000000.0,1000000.0,91.91],
+               11=>[4200000.0,4200000.0,13455500.0,0.0,100.0]] as $mes=>$expected) {
+        $dashboard = $jefatura->route($actorJefatura,'GET','/dashboard',$periods[$mes]);
+        $e = $dashboard['empresa'];
+        $check([$e['ventaEmpresa'],$e['ventaFisicaEquipo'],$e['ventaEquipoAtribuida'],$e['ventaFisicaFueraEquipo'],$e['coberturaFisicaEquipo']]===$expected,
+            "Folio 380382 mes $mes: el Dashboard separa fecha física y reconocimiento");
+        $check($e['conciliacionFisicaMensual']===$beforeDeferral[$mes]['conciliacionFisicaMensual']
+            && $e['codigosFueraEquipo']===$beforeDeferral[$mes]['codigosFueraEquipo']
+            && $e['ventaEquipoAtribuida']-$beforeDeferral[$mes]['ventaEquipoAtribuida']===($mes===9 ? -9355500.0 : 9355500.0),
+            "Folio 380382 mes $mes: diferir y activar cambia solo la atribución");
+        $ventas = array_column($dashboard['vendedores'],'venta','id');
+        $nativa = new VentaDiferidaLecturas($norelbys);
+        $check($ventas[7]===(float)$nativa->vendedor($mes,7)['totalVentas']
+            && $ventas[8]===(float)$nativa->vendedor($mes,8)['totalVentas'],
+            "Ambos vendedores usan el KPI nativo en mes $mes con sus códigos y compartidas");
+        foreach ([7=>['629','630'],8=>['700']] as $id=>$codes) {
+            $before = $individualRows->invoke($individualAnalytics,$id,$codes,$mes,2026);
+            $after = array_column($dashboard['vendedores'],null,'id')[$id];
+            foreach (['ventaBaseAtribuida','ventaCompartidaRecibida','ventaCompartidaEntregada'] as $field) {
+                $check(abs($after[$field]-array_sum(array_column($before,$field)))<=0.01,
+                    "Folio diferido: equivalencia de $field para vendedor $id en mes $mes");
+            }
+        }
+        if ($mes === 11) $check([$ventas[7],$ventas[8]]===($conCompartida ? [9713300.0,3742200.0] : [13455500.0,0.0]),
+            'La compartida mueve solo el KPI atribuido y C conserva su factor de participación');
+        if ($conCompartida) printf("Fixture folio 380382, mes %02d | Empresa %.2f | Físico equipo %.2f | Físico fuera %.2f | Atribuida %.2f | Cobertura %.2f%%\n",
+            $mes,$e['ventaEmpresa'],$e['ventaFisicaEquipo'],$e['ventaFisicaFueraEquipo'],$e['ventaEquipoAtribuida'],$e['coberturaFisicaEquipo']);
+    }
+}
+printf("OK %d comprobaciones de Jefatura y equivalencia con Dashboard de Ventas.\n", $integracion - $checksJefatura);
 
 $enrollmentChecks = $integracion;
 $octReal = __DIR__.'/../api/storage/concurso-ventas-2026/cierres/2026-10.json';
