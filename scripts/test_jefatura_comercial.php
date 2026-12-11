@@ -18,13 +18,55 @@ require_once __DIR__.'/../api/src/VentasPropiasAccess.php';
 require_once __DIR__.'/../api/src/ClienteProspectosAccess.php';
 require_once __DIR__.'/../api/src/DevolucionesService.php';
 
+final class JefaturaFixtureMySql extends PDO
+{
+    public bool $requireReadOnly=false;
+
+    private function checkRead(string $sql): void
+    {
+        if ($this->requireReadOnly && ($this->inTransaction() || !preg_match('/^\s*SELECT\b/i',$sql))) {
+            throw new LogicException('Consulta MySQL no permitida durante cálculo de solo lectura');
+        }
+    }
+
+    public function prepare(string $query, array $options=[]): PDOStatement|false
+    {
+        $this->checkRead($query);
+        return parent::prepare($query,$options);
+    }
+
+    public function query(string $query, ?int $fetchMode=null, mixed ...$fetchModeArgs): PDOStatement|false
+    {
+        $this->checkRead($query);
+        return parent::query($query,$fetchMode,...$fetchModeArgs);
+    }
+
+    public function exec(string $statement): int|false
+    {
+        $this->checkRead($statement);
+        return parent::exec($statement);
+    }
+
+    public function beginTransaction(): bool
+    {
+        if ($this->requireReadOnly) throw new LogicException('Transacción abierta durante cálculo de solo lectura');
+        return parent::beginTransaction();
+    }
+}
+
 final class Database
 {
+    public int $sharedQueries=0;
+    public int $relationQueries=0;
     public function __construct(private PDO $mysql,private PDO $softland) {}
     public function mysql(): PDO { return $this->mysql; }
     public function softland(): PDO { return $this->softland; }
     public function softlandAvailable(): bool { return true; }
-    public function fetchAll(string $sql,array $params=[]): array { $s=$this->mysql->prepare($sql);$s->execute($params);return $s->fetchAll(PDO::FETCH_ASSOC); }
+    public function fetchAll(string $sql,array $params=[]): array {
+        if (str_contains($sql, 'FROM factura_compartida fc')) $this->sharedQueries++;
+        if (preg_match('/FROM usuario_vendedor WHERE usuario_id (?:IN|=)/', $sql)) $this->relationQueries++;
+        $s=$this->mysql->prepare($sql);$s->execute($params);return $s->fetchAll(PDO::FETCH_ASSOC);
+    }
     public function fetchOne(string $sql,array $params=[]): ?array { return $this->fetchAll($sql,$params)[0]??null; }
     public function execute(string $sql,array $params=[]): int { $s=$this->mysql->prepare($sql);$s->execute($params);return $s->rowCount(); }
 }
@@ -38,6 +80,7 @@ final class JefaturaFixtureStatement extends PDOStatement
     public function fetchAll(int $mode=PDO::FETCH_DEFAULT,mixed ...$args): array { return $this->rows; }
     public function fetch(int $mode=PDO::FETCH_DEFAULT,int $cursorOrientation=PDO::FETCH_ORI_NEXT,int $cursorOffset=0): mixed { return $this->rows[$this->offset++]??false; }
     public function fetchColumn(int $column=0): mixed { return array_values($this->rows[$this->offset++]??[])[$column]??false; }
+    public function closeCursor(): bool { $this->rows=[]; return true; }
 }
 
 final class JefaturaFixtureSoftland extends PDO
@@ -48,11 +91,17 @@ final class JefaturaFixtureSoftland extends PDO
     public bool $nonCommercialCodeQueried=false;
     public int $classificationQueries=0;
     public int $rankingQueries=0;
+    public int $companyQueries=0;
+    public int $dashboardSalesQueries=0;
+    public int $sharedDocumentsQueries=0;
+    public array $extraDocs=[];
     private const DOCS = [
         [1,'10','2026-01-15','F','V',100],[2,'10','2026-01-18','D','V',40],[3,'10','2026-01-19','N','V',20],
         [44,'10','2026-01-19','F','A',999],[5,'10','2026-01-14','F','V',999],[6,'20','2026-01-31','F','V',200],
         [7,'10','2026-02-10','F','V',200],[8,'10','2026-02-11','F','V',999],[9,'90','2026-02-10','F','V',999],
         [10,'10','2026-12-06','F','V',60],[11,'10','2026-12-07','F','V',999],
+        [12,'80','2026-02-10','F','V',31],[13,'999','2026-02-10','F','V',8],
+        [14,'777','2026-02-10','F','V',20],[15,'777','2026-02-10','N','V',20],
     ];
     public function __construct() {}
     public function prepare(string $query,array $options=[]): PDOStatement|false
@@ -138,17 +187,28 @@ final class JefaturaFixtureSoftland extends PDO
                 || str_contains($sql,'h.CodVendedor IN')) throw new LogicException('Consulta de historial distinta de Ventas');
             return [['CodAux'=>'CARTERA','NomAux'=>'Cliente ficticio','CodVendedor'=>'90','Fecha'=>'2026-02-10','CodProd'=>'X','DetProd'=>'Producto','TotLinea'=>9]];
         }
-        if(!str_contains($sql,"h.Estado <>'A'")&&!str_contains($sql,"h.Estado<>'A'")&&!str_contains($sql,"h.Estado <> 'A'")) throw new LogicException('Filtro de anulación ausente');
-        if(!str_contains($sql,"WHEN h.Tipo = 'N' THEN -ABS") || !preg_match('/h\.Fecha\s*<\s*\?/',$sql)) throw new LogicException('Fórmula o rango SQL incorrecto');
-        $range = array_values(array_filter($params,static fn($p)=>preg_match('/^\d{4}-\d{2}-\d{2}$/',(string)$p)));
-        $this->ranges[]=$range;
+        $alias = str_contains($sql, 'AS ventaReal') && str_contains($sql, 'enc.CodVendedor') ? 'enc' : 'h';
+        if ($alias === 'enc') $this->dashboardSalesQueries++;
+        if (str_contains($sql, 'AS ventaDocumento')) $this->sharedDocumentsQueries++;
+        if(!preg_match("/$alias.Estado\\s*<>\\s*'A'/",$sql)) throw new LogicException('Filtro de anulación ausente');
+        $monthly = str_contains($sql,'MONTH(enc.Fecha)');
+        if(!str_contains($sql,"WHEN $alias.Tipo = 'N' THEN -ABS") || (!$monthly && !preg_match("/$alias.Fecha\\s*<\\s*\\?/",$sql))) throw new LogicException('Fórmula o rango SQL incorrecto');
+        if ($monthly) {
+            [$month,$year] = array_slice($params,-2);
+            $first = sprintf('%04d-%02d-01',$year,$month);
+            $range = [$first,(new DateTimeImmutable($first))->modify('+1 month')->format('Y-m-d')];
+            $params = array_slice($params,0,-2);
+        } else $range = array_values(array_filter($params,static fn($p)=>preg_match('/^\d{4}-\d{2}-\d{2}$/',(string)$p)));
         $result=[];
         $params=array_map('strval',$params);
+        $company=str_contains($sql,'AS nombreVendedor');
+        if ($company) $this->companyQueries++;
+        else $this->ranges[]=$range;
         $shared=str_contains($sql,'h.Folio IN');
         $dimension = str_contains($sql,"CONCAT(RTRIM(h.CodAux)")?'CARTERA · Cliente':(str_contains($sql,"CONCAT(RTRIM(m.CodProd)")
             ? (str_contains($sql,"COALESCE(t.CtaVentas") ? 'X · Producto · CAT' : 'X · Producto') : 'CAT');
-        foreach (self::DOCS as [$folio,$code,$date,$type,$state,$value]) {
-            if ($date<$range[0]||$date>=$range[1]||$state==='A'||!in_array($code,$params,true)||($shared&&!in_array((string)$folio,$params,true))) continue;
+        foreach ([...self::DOCS,...$this->extraDocs] as [$folio,$code,$date,$type,$state,$value]) {
+            if ($date<$range[0]||$date>=$range[1]||$state==='A'||(!$company&&!in_array($code,$params,true))||($shared&&!in_array((string)$folio,$params,true))) continue;
             $amount=$type==='N'?-$value:$value;
             $label = $code === '90' && $dimension !== 'CAT' ? str_replace(['CARTERA','X'],['AJENO','P-AJENO'],$dimension) : $dimension;
             if (str_contains($sql,'AS ventaDocumento')) $result[]=['codigoOrigen'=>$code,'folio'=>$folio,'tipoDocumento'=>$type,'ventaDocumento'=>$amount,'ventaRealDocumento'=>$amount];
@@ -163,7 +223,11 @@ final class JefaturaFixtureSoftland extends PDO
                 } else {
                     $result[$code]??=['codigoVendedor'=>$code,'cuentaCategoria'=>$label,'total'=>0];$result[$code]['total']+=$amount;
                 }
-            } else { $result[$code]??=['codigoVendedor'=>$code,'venta'=>0];$result[$code]['venta']+=$amount; }
+            } else {
+                $key=$company ? substr($date,0,7).'|'.$code : $code;
+                $result[$key]??=['codigoVendedor'=>$code,'venta'=>0,'anio'=>(int)substr($date,0,4),'mes'=>(int)substr($date,5,2)];
+                $result[$key]['venta']+=$amount;
+            }
         }
         return array_values($result);
     }
@@ -186,7 +250,7 @@ $schema='test_jefatura_'.bin2hex(random_bytes(7));
 $cacheFile=null;
 $server->exec("CREATE DATABASE `$schema` CHARACTER SET utf8mb4");
 try {
-    $pdo=new PDO("mysql:host=127.0.0.1;port=$port;dbname=$schema;charset=utf8mb4",$user,$pass,[PDO::ATTR_ERRMODE=>PDO::ERRMODE_EXCEPTION]);
+    $pdo=new JefaturaFixtureMySql("mysql:host=127.0.0.1;port=$port;dbname=$schema;charset=utf8mb4",$user,$pass,[PDO::ATTR_ERRMODE=>PDO::ERRMODE_EXCEPTION]);
     $pdo->exec("CREATE TABLE usuario(id BIGINT PRIMARY KEY,nombre VARCHAR(80),area VARCHAR(80),email VARCHAR(80),codigo VARCHAR(20),is_active INT);
         CREATE TABLE perfil(id BIGINT AUTO_INCREMENT PRIMARY KEY,codigo VARCHAR(80) UNIQUE,nombre VARCHAR(80),descripcion VARCHAR(255),es_base INT,activo INT);
         CREATE TABLE area(id BIGINT AUTO_INCREMENT PRIMARY KEY,codigo VARCHAR(80) UNIQUE,nombre VARCHAR(80),descripcion VARCHAR(255),perfil_base_id BIGINT NULL,activo INT);
@@ -344,13 +408,101 @@ try {
     $expect($yearDashboard['meses'][11],['mes'=>'2026-12','parcial'=>true,'venta'=>60.0,'meta'=>100.0,'cumplimiento'=>60.0],
         'Diciembre conserva la meta completa y excluye ventas posteriores al día seis');
     $expect($get('/dashboard',$yearToDate),$yearDashboard,'El desglose visual conserva el mismo resultado comercial');
+    $today=new DateTimeImmutable('today',new DateTimeZone('America/Santiago'));
+    $expect($get('/contexto')['periodo'],['desde'=>$today->format('Y-m-01'),'hasta'=>$today->format('Y-m-d')],
+        'Contexto predeterminado desde el inicio del mes actual hasta hoy');
+    $expect($get('/dashboard')['periodo'],$get('/contexto')['periodo'],'El servidor usa el mismo mes por defecto sin parámetros');
+    foreach ([['2026-11-01','2026-11-30',['2026-11']],['2026-10-01','2026-11-30',['2026-10','2026-11']],
+        ['2024-01-31','2024-02-29',['2024-01','2024-02']],['2026-12-31','2027-01-01',['2026-12','2027-01']],
+        ['2026-01-01','2026-06-30',['2026-01','2026-02','2026-03','2026-04','2026-05','2026-06']]] as [$from,$until,$months]) {
+        $calendarReport=$get('/dashboard',['desde'=>$from,'hasta'=>$until,'mensual'=>'1']);
+        $expect(array_column($calendarReport['meses'],'mes'),$months,'Meses calendario entre '.$from.' y '.$until);
+        $expect((float)array_sum(array_column($calendarReport['meses'],'venta')),$calendarReport['total']['venta'],'Meses concilian la venta acumulada');
+    }
+    foreach (['/dashboard','/dashboard/analitica','/clientes-clasificados','/historial-cliente','/ventas-vendedor','/ventas-vendedor/guias-pendientes'] as $endpoint) {
+        $error(422,fn()=>$get($endpoint,['desde'=>'2026-01-01','hasta'=>'2027-01-01']));
+    }
     $before = [$softland->classificationQueries, $softland->rankingQueries];
     $started = hrtime(true);
+    $companyQueries = $softland->companyQueries;
     $dashboard=$get('/dashboard',$period);$a=$dashboard['vendedores'][0];$b=$dashboard['vendedores'][1];
+    $expect($softland->companyQueries-$companyQueries,1,'Empresa se carga una vez por rango');
+    $empresa=$dashboard['empresa'];
+    $outsideCodes=array_column($empresa['codigosFueraEquipo'],null,'codigo');
+    $expect([$empresa['ventaEmpresa'],$empresa['ventaEquipoAtribuida'],$empresa['ventaFisicaFueraEquipo'],array_keys($outsideCodes)],
+        [1558.0,520.0,1038.0,[90,80,999]],'Empresa se concilia y excluye los códigos P/C del equipo');
+    $expect(array_column($outsideCodes,'estadoAsignacion'),['ASIGNADO_OTRO_JEFE','NO_ASIGNADO','SIN_USUARIO_GICOTEX'],'Estados de relación de los códigos externos');
+    $expect(array_column($outsideCodes,'usuarioId'),[4,8,null],'Identidad opcional de GICOTEX');
+    $expect([$empresa['ventaFisicaEquipo'],array_sum(array_column($outsideCodes,'venta')),$empresa['coberturaFisicaEquipo']],
+        [520.0,1038.0,33.38],'El detalle suma la venta externa y la cobertura usa los importes físicos');
+    $conciliacion = $yearDashboard['empresa']['conciliacionFisicaMensual'];
+    $expect(array_keys($conciliacion),array_map(static fn(int $month): string=>sprintf('2026-%02d',$month),range(1,12)),
+        'Conciliación física de cada mes, incluso meses sin documentos');
+    foreach ($conciliacion as $month=>$physical) {
+        $expect(round($physical['ventaFisicaEquipo']+$physical['ventaFisicaFueraEquipo'],6),$physical['ventaEmpresa'],"Conciliación física $month");
+    }
+    $expect(array_column($outsideCodes,'venta'),[999.0,31.0,8.0],'Otro jefe, usuario sin asignar y código sin usuario cuentan una vez');
+    $expect(isset($report['empresa']),false,'La venta global no se expone en Ventas por vendedor');
+    $below=$get('/dashboard',['desde'=>'2026-01-15','hasta'=>'2026-01-15']);
+    $expect([$below['detalleCumplimiento']['cumplen'],array_column($below['detalleCumplimiento']['noCumplen'],'nombre'),
+        $below['detalleCumplimiento']['noCumplen'][0]['faltaMeta'],$below['total']['sinMeta']], [[],['Vendedor A'],70.0,1],'Brecha y vendedor sin meta separado');
+    $day=$get('/dashboard',['desde'=>'2026-02-10','hasta'=>'2026-02-10']);
+    $expect([array_column($day['detalleCumplimiento']['cumplen'],'codigoPrincipal'),$day['detalleCumplimiento']['noCumplen'],$day['empresa']['ventaEmpresa']],
+        [['10'],[],1238.0],'Período cambia ventas y quién cumple');
+    $expect($get('/dashboard',['desde'=>'2026-11-01','hasta'=>'2026-11-30'])['empresa']['coberturaFisicaEquipo'],null,'Cobertura nula sin venta empresa');
+    $pdo->beginTransaction();
+    try {
+        $pdo->exec('DELETE FROM factura_compartida WHERE folio=6');
+        $partial=$get('/dashboard',['desde'=>'2026-01-31','hasta'=>'2026-01-31'])['empresa'];
+        $expect([$partial['ventaEmpresa'],$partial['ventaEquipoAtribuida'],$partial['ventaFisicaEquipo'],$partial['codigosFueraEquipo'],$partial['ventaFisicaFueraEquipo']],
+            [200.0,100.0,200.0,[],0.0],'La participación C cambia el KPI comercial y conserva la venta física del equipo');
+    } finally { $pdo->rollBack(); }
+    $january=$get('/dashboard',['desde'=>'2026-01-01','hasta'=>'2026-01-31']);
+    foreach ($january['vendedores'] as $vendor) {
+        $native=$analytics->resumen(['sub'=>$vendor['id']],['mes'=>1,'anio'=>2026]);
+        $expect($vendor['venta'],(float)$native['totalVentas'],'Mi Equipo usa exactamente el KPI mensual del vendedor');
+    }
+    $pdo->beginTransaction();
+    try {
+        $pdo->exec('UPDATE factura_compartida SET porcentaje=100 WHERE folio=6');
+        $negative=$get('/dashboard',['desde'=>'2026-01-31','hasta'=>'2026-01-31'])['empresa'];
+        $expect([$negative['ventaEmpresa'],$negative['ventaEquipoAtribuida'],$negative['ventaFisicaEquipo'],
+            $negative['ventaFisicaFueraEquipo'],$negative['coberturaFisicaEquipo']],
+            [200.0,300.0,200.0,0.0,100.0],'Las compartidas internas cambian Mi Equipo sin cambiar los importes físicos ni la cobertura');
+        $formerPeriod=['desde'=>'2026-02-10','hasta'=>'2026-02-10'];
+        $beforeRemoval=$service->route(array_replace($actor,['id'=>7]),'GET','/dashboard',$formerPeriod)['empresa'];
+        $pdo->exec('UPDATE jefatura_comercial_supervision SET activo=0 WHERE supervisor_usuario_id=7 AND vendedor_usuario_id=4');
+        $former=$service->route(array_replace($actor,['id'=>7]),'GET','/dashboard',$formerPeriod)['empresa'];
+        $externals=array_column($former['codigosFueraEquipo'],null,'codigo');
+        $expect([$externals[90]['estadoAsignacion'],$externals[90]['venta'],isset($externals[777])],
+            ['NO_ASIGNADO',999.0,false],'Un vendedor retirado aparece por su venta física, un código con saldo cero queda fuera');
+        $expect([$beforeRemoval['ventaFisicaEquipo']-$former['ventaFisicaEquipo'],$former['ventaFisicaFueraEquipo']-$beforeRemoval['ventaFisicaFueraEquipo']],
+            [999.0,999.0],'La venta física del vendedor retirado pasa de Equipo a Fuera');
+    } finally { $pdo->rollBack(); }
+    $softland->extraDocs=[[91,'999','2026-01-31','N','V',55],[92,'','2026-01-31','F','V',5]];
+    $credit=$get('/dashboard',['desde'=>'2026-01-31','hasta'=>'2026-01-31'])['empresa'];
+    $softland->extraDocs=[];
+    $expect([$credit['ventaEmpresa'],$credit['ventaFisicaEquipo'],$credit['ventaFisicaFueraEquipo'],$credit['coberturaFisicaEquipo'],
+        array_column($credit['codigosFueraEquipo'],'codigo')],[150.0,200.0,-50.0,100.0,['','999']],
+        'El neto físico conserva las NC y los documentos sin código, con cobertura acotada');
+    $softland->extraDocs=[[93,'10','2026-11-08','F','V',542937459.625001],[94,'90','2026-11-08','F','V',8030172.125]];
+    $november=$get('/dashboard',['desde'=>'2026-11-01','hasta'=>'2026-11-30'])['empresa'];
+    $softland->extraDocs=[];
+    $expect([$november['ventaEmpresa'],$november['ventaFisicaEquipo'],$november['ventaFisicaFueraEquipo'],
+        round($november['ventaEmpresa']-$november['ventaFisicaEquipo']-$november['ventaFisicaFueraEquipo'],6)],
+        [550967631.750001,542937459.625001,8030172.125,0.0], 'La conciliación física conserva los decimales antes de formatear la UI');
+    printf("Conciliación %.2f | Empresa %.2f | Equipo %.2f | Fuera %.2f | Códigos global/equipo/fuera %d/%d/%d | Con usuario %d / sin usuario %d / otro jefe %d | Cumplen/no/sin %d/%d/%d\n",
+        $empresa['ventaEmpresa']-$empresa['ventaFisicaEquipo']-$empresa['ventaFisicaFueraEquipo'],$empresa['ventaEmpresa'],$empresa['ventaFisicaEquipo'],$empresa['ventaFisicaFueraEquipo'],
+        $empresa['codigosGlobales'],$empresa['codigosEquipo'],count($outsideCodes),count(array_filter(array_column($outsideCodes,'usuarioGicotex'))),
+        count(array_filter($outsideCodes,static fn(array $v): bool => !$v['usuarioGicotex'])),
+        count(array_filter($outsideCodes,static fn(array $v): bool => $v['estadoAsignacion']==='ASIGNADO_OTRO_JEFE')),
+        $dashboard['total']['cumplen'],$dashboard['total']['noCumplen'],$dashboard['total']['sinMeta']);
     $timings=['principal'=>(hrtime(true)-$started)/1e6];
     $expect([$softland->classificationQueries,$softland->rankingQueries],$before,'El Dashboard principal no ejecuta clasificación ni dimensiones del ranking');
     $expect(array_intersect(['clientes','rankings'],array_keys($dashboard)),[],'El contrato principal contiene solo datos prioritarios');
     $started = hrtime(true);
+    $pdo->requireReadOnly=true;
+    $expect($get('/contexto')['ok']&&$get('/dashboard',$period)['ok'],true,'Contexto y Dashboard solo ejecutan lecturas sin transacciones');
     $analitica = $get('/dashboard/analitica',$period);
     $timings['analítica completa']=(hrtime(true)-$started)/1e6;
     $expect($analitica['periodo'],$period,'Las dos fases aplican el mismo período exacto');
@@ -388,6 +540,9 @@ try {
     $error(403,fn()=>$get('/clientes-clasificados',array_replace($q,['vendedorId'=>4])));
     $error(403,fn()=>$service->route(array_replace($actor,['id'=>7]),'GET','/clientes-clasificados',array_replace($q,['vendedorId'=>4])));
     $error(403,fn()=>$get('/clientes-clasificados',array_replace($q,['hasta'=>'2026-02-11'])));
+    $error(404,fn()=>$service->route($actor,'POST','/dashboard/analitica',$period));
+    $expect($pdo->inTransaction(),false,'Analítica y sus detalles solo leen Softland/MySQL y no dejan transacciones');
+    $pdo->requireReadOnly=false;
     $save(1,[2]);
     $error(403,fn()=>$get('/clientes-clasificados',$q));
     $error(403,fn()=>$get('/clientes-clasificados',array_replace($q,['vendedorId'=>3])));
@@ -417,7 +572,7 @@ try {
     $expect([$a['meta'],$a['meses']['2026-01']['meta'],$a['meses']['2026-02']['meta'],$b['meta']],[220.0,120.0,100.0,null],'Meta mensual prioritaria, anual completa y ausencia');
     $expect(array_column($dashboard['meses'],'parcial'),[true,true],'Se identifican meses parciales');
     $expect([$a['venta'],$a['ventaBaseAtribuida'],$a['ventaCompartidaEntregada'],$b['venta'],$b['ventaCompartidaRecibida']],
-        [-129.5,420.0,549.5,649.5,649.5],'Atribución F/D/N y P/C conserva el monto registrado del folio 4 ausente en Softland');
+        [-130.0,420.0,549.5,650.0,649.5],'El KPI conserva F/D/N, P/C y compartidas históricas del Dashboard de Ventas');
     $expect($dashboard['total']['venta'],520.0,'La transferencia del folio 4 no aumenta la venta del equipo');
     foreach (['cliente','producto'] as $type) {
         $expect($dashboard['rankings'][$type]['universo'],520.0,'Ranking reconcilia la atribución para '.$type);
@@ -468,8 +623,8 @@ try {
     $softland->individualReport=false;
     $expect($softland->ranges[0],['2026-01-15','2026-02-01'],'Desde inclusivo y fin del mes exclusivo');
     $expect(in_array(['2026-02-01','2026-02-11'],$softland->ranges,true),true,'Hasta inclusivo exacto');
-    $expect([$a['cumplimiento'],$dashboard['total']['cumplimiento'],$b['cumplimiento']],[-129.5/220*100,520/220*100,null],'Cumplimiento por cociente, sin meta nulo');
-    $expect($a['meses']['2026-01']['cumplimiento'],-329.5/120*100,'Cumplimiento mensual');
+    $expect([$a['cumplimiento'],$dashboard['total']['cumplimiento'],$b['cumplimiento']],[-130/220*100,520/220*100,null],'Cumplimiento por cociente, sin meta nulo');
+    $expect($a['meses']['2026-01']['cumplimiento'],-330/120*100,'Cumplimiento mensual');
     $expect($get('/ventas-vendedor/2',$period)['detalle'],['categoria'=>['Químicos'=>370,'Otros'=>-500],'cliente'=>['CARTERA · Cliente'=>370,'Otros'=>-500],
         'producto'=>['X · Producto'=>370,'Otros'=>-500]],'Análisis conserva la entrega sin líneas de Softland en Otros');
     $expect($get('/ventas-vendedor/3',$period)['detalle']['categoria'],['Otros'=>500,'Químicos'=>150],
@@ -486,6 +641,100 @@ try {
     $error(403,fn()=>$get('/historial-cliente',['codAux'=>'AJENO']+$period));
     $save(1,[2]);
     $expect((int)$pdo->query('SELECT COUNT(*) FROM jefatura_comercial_supervision WHERE vendedor_usuario_id=3 AND activo=1')->fetchColumn(),0,'Remoción desactiva');
+    $pdo->exec('ALTER TABLE usuario ADD COLUMN is_admin INT NOT NULL DEFAULT 0');
+    $insertUser=$pdo->prepare("INSERT INTO usuario(id,nombre,area,is_active) VALUES (?,?,'Químicos',1)");
+    $insertCode=$pdo->prepare('INSERT INTO usuario_vendedor VALUES (?,?,?)');
+    $insertMeta=$pdo->prepare("INSERT INTO vendedor_meta(usuario_id,fecha,tipo_periodo,meta,activo) VALUES (?,'2026-01-01','anual',100,1)");
+    $insertProfile=$pdo->prepare("INSERT INTO usuario_perfil SELECT ?,id,1 FROM perfil WHERE codigo='ventas'");
+    $insertShare=$pdo->prepare("INSERT INTO factura_compartida(folio,fecha,cliente,monto_neto,monto_asignado,porcentaje,cod_vendedor_principal,cod_vendedor_compartido,rol)
+        VALUES (?,?,'Cliente',200,100,50,?,?,'compartido')");
+    foreach (range(200,233) as $id) {
+        $insertUser->execute([$id,"Fixture vendedor $id"]);
+        $insertCode->execute([$id,$id===200?'010':"V$id",'P']);
+        $insertProfile->execute([$id]);
+        $insertMeta->execute([$id]);
+    }
+    foreach (range(1,12) as $mes) {
+        $date=sprintf('2026-%02d-08',$mes);
+        $folio=800+$mes;
+        $softland->extraDocs[]=[$folio,'V201',$date,'F','V',200];
+        $insertShare->execute([$folio,$date,'V201','91']);
+    }
+    $softland->extraDocs[]=[1,'010','2026-01-15','F','V',200];
+    $insertShare->execute([1,'2026-01-15','010','V202']);
+    $teamIds=[2,3,10,...range(200,233)];
+    $save(1,$teamIds);
+    $team=array_column($scope->supervisedUsers(1),'codigos','id');
+    $expect(count($team),37,'Fixture de 37 vendedores supervisados');
+    $fields=['venta','ventaBaseAtribuida','ventaCompartidaRecibida','ventaCompartidaEntregada'];
+    $counts=static fn(Database $source): array => [$softland->dashboardSalesQueries,$source->sharedQueries,$softland->sharedDocumentsQueries,$source->relationQueries];
+    $previousRows=new ReflectionMethod(AnalyticsService::class,'filasAtribuidasDashboard');
+    $getCodes=new ReflectionMethod(AnalyticsService::class,'getVendorCodes');
+    foreach (['mensual'=>['2026-11-01','2026-11-30'],'anual'=>['2026-01-01','2026-12-10']] as $label=>[$from,$until]) {
+        $individualDb=new Database($pdo,$softland);
+        $individualAnalytics=new AnalyticsService($individualDb);
+        $cutoff=(new DateTimeImmutable($until))->modify('+1 day');
+        $months=[];
+        for ($start=new DateTimeImmutable($from);$start<$cutoff;$start=$end) {
+            $end=$start->modify('+1 month');
+            $months[]= [(int)$start->format('n'), [(string)$start->format('Y-m-d'),min($end,$cutoff)->format('Y-m-d')],
+                $end>$cutoff];
+        }
+        $first=$counts($individualDb);
+        $started=hrtime(true);
+        $individualMonths=[];
+        foreach ($months as [$mes,$range,$partial]) {
+            foreach ($teamIds as $id) {
+                $codes=$getCodes->invoke($individualAnalytics,$id);
+                $individualMonths[$mes][$id]=$previousRows->invoke($individualAnalytics,$id,$codes,$mes,2026,$partial?$range:null);
+            }
+        }
+        $individualMs=(hrtime(true)-$started)/1e6;
+        $old=array_map(static fn($a,$b)=>$a-$b,$counts($individualDb),$first);
+        $batchDb=new Database($pdo,$softland);
+        $batch=new AnalyticsService($batchDb);
+        $first=$counts($batchDb);
+        $started=hrtime(true);
+        $batchMonths=[];
+        foreach ($months as [$mes,$range]) $batchMonths[$mes]=$batch->ventasAtribuidasPorEquipo($team,$mes,2026,$range,true);
+        $batchMs=(hrtime(true)-$started)/1e6;
+        $new=array_map(static fn($a,$b)=>$a-$b,$counts($batchDb),$first);
+        $expect([$old[0],$old[1],$old[3]],[37*count($months),37*count($months),37],"Cantidad de cargas individuales $label");
+        $expect($new,[count($months),count($months),count($months),1],"Una carga por mes y relaciones en lote $label");
+        printf("%s 37 vendedores | comercial %d → %d | compartidas MySQL %d → %d | valoración Softland %d → %d | relaciones %d → %d | %.2f → %.2f ms\n",
+            $label,$old[0],$new[0],$old[1],$new[1],$old[2],$new[2],$old[3],$new[3],$individualMs,$batchMs);
+        $expectedVendors=[];
+        foreach ($individualMonths as $mes=>$rowsByUser) {
+            $metas=$batch->metasMensualesEfectivas($teamIds,2026,$mes);
+            foreach ($rowsByUser as $id=>$rows) {
+                $expectedVendors[$id]??=array_fill_keys($fields,0.0)+['meta'=>null];
+                foreach ($fields as $field) {
+                    $oldValue=array_sum(array_column($rows,$field));
+                    $newValue=array_sum(array_column($batchMonths[$mes][$id]??[],$field));
+                    $expect(abs($oldValue-$newValue)<=0.01,true,"Equivalencia $label/$mes vendedor $id $field");
+                    $expectedVendors[$id][$field]+=$field==='venta' ? round($oldValue) : $oldValue;
+                }
+                if (isset($metas[$id])) $expectedVendors[$id]['meta']=($expectedVendors[$id]['meta']??0)+$metas[$id];
+            }
+        }
+        $batchService=new JefaturaComercialService(new JefaturaComercialScopeService($batchDb),$batch,$ventas,$gerencia,
+            new CobranzaService($batchDb,$batch,new ClienteClasificacionOverrideService($batchDb)));
+        $started=hrtime(true);
+        $actual=$batchService->route($actor,'GET','/dashboard',['desde'=>$from,'hasta'=>$until]);
+        printf("Dashboard principal %s en fixture: %.2f ms\n",$label,(hrtime(true)-$started)/1e6);
+        $cumplen=$noCumplen=0;
+        foreach (array_column($actual['vendedores'],null,'id') as $id=>$row) {
+            $expected=$expectedVendors[$id];
+            $ratio=$expected['meta']>0 ? $expected['venta']/$expected['meta']*100 : null;
+            $expect(array_intersect_key($row,$expected)==$expected && $row['cumplimiento']===$ratio,true,"KPI y meta por vendedor $label/$id");
+            if ($ratio!==null) $ratio>=100 ? $cumplen++ : $noCumplen++;
+        }
+        $venta=array_sum(array_column($expectedVendors,'venta'));
+        $meta=array_sum(array_column($expectedVendors,'meta'));
+        $expect([$actual['total']['venta'],$actual['total']['meta'],$actual['total']['cumplimiento'],$actual['total']['cumplen'],$actual['total']['noCumplen']],
+            [$venta,$meta,$venta/$meta*100,$cumplen,$noCumplen],"KPIs globales idénticos $label");
+    }
+    $expect($batch->ventasAtribuidasPorEquipo([6=>[]],11,2026,['2026-11-01','2026-12-01'],true),[], 'Vendedor sin códigos mantiene salida vacía');
     echo "OK $checks verificaciones de Jefatura Comercial. Softland simulado, MySQL temporal.\n";
 } finally {
     if ($cacheFile && is_file($cacheFile)) unlink($cacheFile);

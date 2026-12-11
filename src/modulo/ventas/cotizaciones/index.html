@@ -9,10 +9,10 @@
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link href="https://fonts.googleapis.com/css2?family=Montserrat:wght@400;500;600;700&family=Open+Sans:wght@400;500;600&display=swap" rel="stylesheet" />
   <link rel="stylesheet" href="../../../assets/styles/tokens.css?v=2.3.1" />
-  <link rel="stylesheet" href="../dashboard/dashboard.css?v=2.3.7" />
-  <link rel="stylesheet" href="cotizaciones.css?v=1.0.1" />
+  <link rel="stylesheet" href="../dashboard/dashboard.css?v=2.3.8" />
+  <link rel="stylesheet" href="cotizaciones.css?v=1.0.2" />
 </head>
-<body class="cotizaciones-page">
+<body class="cotizaciones-page cotizaciones-module">
   <aside class="sidebar" id="sidebar">
     <div class="sidebar-header">
       <img src="../../../assets/images/Isotipo-TEXPRO_fondo_blanco.png" alt="Texpro" class="sidebar-logo" onerror="this.style.display='none'" />
@@ -88,27 +88,29 @@
       </div>
     </header>
 
-    <main class="main-content">
+    <main class="main-content cotizaciones-main" id="cotizacionesMain">
       <div class="welcome-bar cotizaciones-welcome">
         <div class="welcome-text">
           <h2 class="cotizaciones-titulo">Cotizaciones</h2>
           <p class="cotizaciones-subtitulo">Consulta el detalle de cotizaciones Web con filtros por período, vendedor, cliente y estado.</p>
         </div>
         <div class="welcome-filtros cotizaciones-filtros">
-          <select class="filtro-select" id="filtroMes" aria-label="Mes"></select>
-          <select class="filtro-select" id="filtroAnio" aria-label="Año"></select>
-          <select class="filtro-select" id="filtroScope" aria-label="Alcance">
-            <option value="month">Mes seleccionado</option>
-            <option value="all">Históricas</option>
-          </select>
-          <select class="filtro-select" id="filtroVendedor" aria-label="Vendedor">
+          <label class="cotizaciones-filtro" for="filtroDesde">Desde<input class="filtro-select" id="filtroDesde" type="date" required /></label>
+          <label class="cotizaciones-filtro" for="filtroHasta">Hasta<input class="filtro-select" id="filtroHasta" type="date" required /></label>
+          <label class="cotizaciones-filtro" for="filtroVendedor">Vendedor<select class="filtro-select" id="filtroVendedor">
             <option value="">Todos los vendedores</option>
-          </select>
-          <select class="filtro-select" id="filtroEstado" aria-label="Estado">
+          </select></label>
+          <label class="cotizaciones-filtro" for="filtroEstado">Estado<select class="filtro-select" id="filtroEstado">
             <option value="">Todos los estados</option>
-          </select>
-          <input class="tabla-busqueda" id="filtroCliente" type="search" placeholder="Buscar cliente..." aria-label="Cliente" />
-          <input class="tabla-busqueda" id="filtroNumero" type="search" placeholder="N° cotización..." aria-label="Número de cotización" />
+          </select></label>
+          <div class="cotizaciones-filtro cotizaciones-cliente">
+            <label for="filtroCliente">Cliente</label>
+            <input class="tabla-busqueda" id="filtroCliente" type="search" placeholder="Código o nombre" autocomplete="off"
+              role="combobox" aria-autocomplete="list" aria-expanded="false" aria-controls="cotizacionesClientes" />
+            <ul id="cotizacionesClientes" class="cotizaciones-clientes" role="listbox" aria-label="Clientes con cotizaciones" hidden></ul>
+          </div>
+          <label class="cotizaciones-filtro" for="filtroNumero">N° Cotización<input class="tabla-busqueda" id="filtroNumero" type="search" /></label>
+          <div class="cotizaciones-filtro-acciones">
           <button class="btn-buscar" id="btnActualizar">
             <svg xmlns="http://www.w3.org/2000/svg" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
               <path d="M21 12a9 9 0 1 1-6.219-8.56"/>
@@ -118,6 +120,7 @@
           <button class="btn-buscar btn-buscar--ghost" id="btnLimpiarFiltros" type="button">
             Limpiar
           </button>
+          </div>
         </div>
       </div>
 
@@ -131,7 +134,7 @@
             </svg>
           </div>
           <div class="kpi-info">
-            <span class="kpi-label">Cotizaciones del mes</span>
+            <span class="kpi-label">Cotizaciones del período</span>
             <span class="kpi-valor" id="kpiMesCount">—</span>
             <span class="kpi-caption" id="kpiMesMonto">Monto cotizado: —</span>
           </div>
@@ -158,7 +161,7 @@
             </svg>
           </div>
           <div class="kpi-info">
-            <span class="kpi-label">Monto cotizado del mes</span>
+            <span class="kpi-label">Monto cotizado del período</span>
             <span class="kpi-valor" id="kpiMontoMes">—</span>
           </div>
         </div>
@@ -182,7 +185,7 @@
           <div class="tabla-header">
             <div>
               <h3 class="tabla-titulo">Listado de cotizaciones</h3>
-              <span class="tabla-subtitulo">Aplicando los filtros actuales y el alcance seleccionado.</span>
+              <span class="tabla-subtitulo">Aplicando los filtros actuales.</span>
             </div>
             <span class="tabla-badge" id="contadorCotizaciones">0 registros</span>
           </div>
@@ -209,15 +212,14 @@
           </div>
         </div>
       </section>
+      <div class="cotizaciones-loading" id="cotizacionesLoading" aria-hidden="true">
+        <div class="cotizaciones-loading__panel" role="status" aria-live="polite" aria-label="Cargando cotizaciones">
+          <div class="cotizaciones-loading__spinner" aria-hidden="true"></div>
+          <strong>Cargando cotizaciones</strong>
+          <span>Aplicando filtros y sincronizando información...</span>
+        </div>
+      </div>
     </main>
-  </div>
-
-  <div class="cotizaciones-loading" id="cotizacionesLoading" aria-hidden="true">
-    <div class="cotizaciones-loading__panel" role="status" aria-live="polite" aria-label="Cargando cotizaciones">
-      <div class="cotizaciones-loading__spinner" aria-hidden="true"></div>
-      <strong>Cargando cotizaciones</strong>
-      <span>Aplicando filtros y sincronizando información...</span>
-    </div>
   </div>
 
   <div class="cotizaciones-modal" id="modalCotizacion" aria-hidden="true">
@@ -264,8 +266,9 @@
     </div>
   </div>
 
-  <script src="../../../assets/js/app-sidebar.js?v=1.1.1"></script>
-  <script src="cotizaciones.js?v=1.0.1"></script>
+  <script src="../../../assets/js/app-sidebar.js?v=1.1.3"></script>
+  <script src="../ventas-request-guard.js"></script>
+  <script src="cotizaciones.js?v=1.0.3"></script>
   <script src="../dashboard/notificaciones-ui.js?v=2.0.1"></script>
   <script src="../../../assets/js/indicadores-header.js?v=1.0.0"></script>
 </body>

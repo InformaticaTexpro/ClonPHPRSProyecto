@@ -1,6 +1,11 @@
 'use strict';
 
 (function () {
+  const guard = window.VentasRequestGuard;
+  const getJson = guard ? guard.json : async (...args) => {
+    const response = await fetch(...args);
+    return {response,data:await response.json()};
+  };
   const meses = ['Enero', 'Febrero', 'Marzo', 'Abril', 'Mayo', 'Junio', 'Julio', 'Agosto', 'Septiembre', 'Octubre', 'Noviembre', 'Diciembre'];
   const categoryLabels = { QUIMICOS: 'Químicos', ACCESORIOS: 'Accesorios', TRAT_AGUA: 'Trat. Agua', AEROSOLES: 'Aerosoles', OTROS: 'Otros / no puntúa' };
   const $ = id => document.getElementById(id);
@@ -126,17 +131,16 @@
     area.textContent = 'Cargando origen de la base...';
     $('cdmMiBase').disabled = true;
     try {
-      const response = await fetch('/api/dashboard/concurso-detalle/mi-base/detalle', {
+      const {response,data} = await getJson('/api/dashboard/concurso-detalle/mi-base/detalle', {
         headers: { Authorization: `Bearer ${localStorage.getItem('token') || ''}`, Accept: 'application/json' },
       });
-      const data = await response.json();
       if (!response.ok || !data.ok) throw new Error(data.error || 'No se pudo consultar la base privada.');
       const detail = data.detalle;
       area.innerHTML = `<h4>Origen de mi base oficial</h4><p>479: 100% · 8479: 50% · Divisor de origen: ${esc(detail.divisor)}. Respaldo informativo; no interviene en puntos ni cierres.</p>
         <div class="tabla-wrapper"><table class="dash-tabla"><thead><tr><th>Categoría</th><th>Julio</th><th>Agosto</th><th>Septiembre</th><th>Acumulado computable</th><th>Base oficial</th></tr></thead><tbody>${Object.entries(detail.resumen).map(([category, values]) => `<tr><th>${esc(categoryLabels[category] || category)}</th>${['2026-07', '2026-08', '2026-09'].map(month => `<td class="numero">${privateMoney(values.meses[month])}</td>`).join('')}<td class="numero">${privateMoney(values.acumuladoComputable)}</td><td class="numero">${privateMoney(values.baseOficial)}</td></tr>`).join('')}</tbody></table></div>
         <p>${esc(detail.movimientos?.length ? 'Detalle de movimientos utilizados para el cálculo de la base oficial.' : detail.observacion || '')}</p><div class="tabla-wrapper"><table class="dash-tabla"><thead><tr><th>Mes</th><th>Fecha</th><th>Folio</th><th>Tipo</th><th>Producto</th><th>Descripción</th><th>Categoría</th><th>Vendedor</th><th>TotLinea original</th><th>% reconocido</th><th>Aporte computable</th></tr></thead><tbody>${(detail.movimientos || []).map(item => `<tr><td>${esc(item.mes)}</td><td>${esc(item.fecha)}</td><td>${esc(item.folio)}</td><td>${esc(item.tipo)}</td><td>${esc(item.codigoProducto ?? item.producto)}</td><td>${esc(item.descripcion ?? item.producto)}</td><td>${esc(item.categoria)}</td><td>${esc(item.codigoVendedor ?? item.vendedor)}</td><td class="numero">${privateMoney(item.TotLinea ?? item.totLinea ?? item.totLineaOriginal)}</td><td class="numero">${percent(item.factorAplicado != null ? Number(item.factorAplicado) * 100 : item.porcentajeReconocido)}</td><td class="numero">${privateMoney(item.montoComputableBase ?? item.aporteComputable)}</td></tr>`).join('')}</tbody></table></div>`;
-    } catch (error) { area.textContent = error.message; }
-    finally { $('cdmMiBase').disabled = false; }
+    } catch (error) { if (guard?.isLeaving() || error.name === 'AbortError') return; area.textContent = error.message; }
+    finally { if (!guard?.isLeaving()) $('cdmMiBase').disabled = false; }
   }
 
   function points(value) {
@@ -231,10 +235,9 @@
     $('cdmProductoDetalleBody').innerHTML = '';
     $('cdmProductoDetalle').scrollIntoView({ behavior: 'smooth', block: 'nearest' });
     try {
-      const response = await fetch(`${apiBase}/productos?${new URLSearchParams({ ...rendered, categoria: category, detalle: kind, ...(apiBase.includes('/gerencia/') ? { vendedorId: row.usuarioId } : {}) })}`, {
+      const {response,data} = await getJson(`${apiBase}/productos?${new URLSearchParams({ ...rendered, categoria: category, detalle: kind, ...(apiBase.includes('/gerencia/') ? { vendedorId: row.usuarioId } : {}) })}`, {
         headers: { Authorization: `Bearer ${localStorage.getItem('token') || ''}`, Accept: 'application/json' },
       });
-      const data = await response.json();
       if (!response.ok || !data.ok) throw new Error(data.error || 'No se pudo cargar el detalle.');
       if (requestId !== productSequence) return;
       if (kind === 'base') {
@@ -254,8 +257,9 @@
         $('cdmProductoDetalleEstado').textContent = `Total detalle: ${money((data.documentos || []).reduce((sum, doc) => sum + Number(doc.atribuida), 0))} · Venta mes: ${money(data.total)}`;
       }
       $('cdmProductoDetalle').scrollIntoView({ behavior: 'smooth', block: 'nearest' });
-    } catch (error) { if (requestId === productSequence) $('cdmProductoDetalleEstado').textContent = error.message; }
+    } catch (error) { if (guard?.isLeaving() || error.name === 'AbortError') return; if (requestId === productSequence) $('cdmProductoDetalleEstado').textContent = error.message; }
     finally {
+      if (guard?.isLeaving()) return;
       if (button) button.disabled = false;
       if (requestId === productSequence) $('cdmProductoDetalle').setAttribute('aria-busy', 'false');
     }
@@ -277,10 +281,9 @@
       let pending = baseMonthCache.get(key);
       if (!pending) {
         pending = (async () => {
-          const response = await fetch(`${apiBase}/productos?${new URLSearchParams({ ...rendered, categoria: category, detalle: 'base', periodoBase: month, ...(apiBase.includes('/gerencia/') ? { vendedorId: row.usuarioId } : {}) })}`, {
+          const {response,data} = await getJson(`${apiBase}/productos?${new URLSearchParams({ ...rendered, categoria: category, detalle: 'base', periodoBase: month, ...(apiBase.includes('/gerencia/') ? { vendedorId: row.usuarioId } : {}) })}`, {
             headers: { Authorization: `Bearer ${localStorage.getItem('token') || ''}`, Accept: 'application/json' },
           });
-          const data = await response.json();
           if (!response.ok || !data.ok) throw new Error(data.error || 'No se pudo cargar el detalle mensual.');
           return data;
         })();
@@ -300,18 +303,18 @@
       if (data.fuenteBase === 'PRIVADA') $('cdmBaseMesEstado').textContent = data.detalleDisponible
         ? 'Documentos del respaldo privado de la base de Olga.' : data.observacion;
       $('cdmBaseMesDetalle').scrollIntoView({ behavior: 'smooth', block: 'nearest' });
-    } catch (error) { if (requestId === baseMonthSequence && productBaseData === context) $('cdmBaseMesEstado').textContent = error.message; }
+    } catch (error) { if (guard?.isLeaving() || error.name === 'AbortError') return; if (requestId === baseMonthSequence && productBaseData === context) $('cdmBaseMesEstado').textContent = error.message; }
     finally {
+      if (guard?.isLeaving()) return;
       if (button) button.disabled = false;
       if (requestId === baseMonthSequence) $('cdmBaseMesDetalle').setAttribute('aria-busy', 'false');
     }
   }
 
   async function clientRequest(extra) {
-    const response = await fetch(`${apiBase}/clientes?${new URLSearchParams({ ...rendered, ...extra, ...(apiBase.includes('/gerencia/') ? { vendedorId: row.usuarioId } : {}) })}`, {
+    const {response,data} = await getJson(`${apiBase}/clientes?${new URLSearchParams({ ...rendered, ...extra, ...(apiBase.includes('/gerencia/') ? { vendedorId: row.usuarioId } : {}) })}`, {
       headers: { Authorization: `Bearer ${localStorage.getItem('token') || ''}`, Accept: 'application/json' },
     });
-    const data = await response.json();
     if (!response.ok || !data.ok) throw new Error(data.error || 'No se pudo cargar el detalle. Intente nuevamente.');
     return data.clientes || [];
   }
@@ -339,8 +342,8 @@
         return `<tr><td>${esc(item.cliente)}</td><td><code>${esc(item.clienteCodigo)}</code></td>${recovered ? `<td>${esc(item.ultimaCompra)}</td><td>${esc(item.primeraMes)}</td><td class="numero">${item.dias}</td>` : ''}<td class="numero">${item.cantidadFolios}</td><td class="numero">${money(item.ventaMes)}</td><td>${qualify}</td><td class="numero">${formatPoints(item.puntos)}</td><td><button class="btn-buscar btn-buscar--sm" type="button" data-folios="${index}" aria-expanded="false" ${item.cantidadFolios ? '' : 'disabled'}>Ver folios</button></td></tr>`;
       }).join('') || `<tr><td colspan="${headers.length}" class="gerencia-empty">No hay clientes para mostrar.</td></tr>`;
       $('cdmClientesEstado').textContent = 'Valores actuales de la fuente; incluye clientes que no califican.';
-    } catch (error) { if (requestId === detailSequence) $('cdmClientesEstado').textContent = error.message; }
-    finally { if (requestId === detailSequence) $('cdmClientes').setAttribute('aria-busy', 'false'); }
+    } catch (error) { if (guard?.isLeaving() || error.name === 'AbortError') return; if (requestId === detailSequence) $('cdmClientesEstado').textContent = error.message; }
+    finally { if (!guard?.isLeaving() && requestId === detailSequence) $('cdmClientes').setAttribute('aria-busy', 'false'); }
   }
 
   async function showFolios(index) {
@@ -377,7 +380,7 @@
       const total = (item.folios || []).reduce((sum, folio) => sum + Number(folio.atribuida), 0);
       $('cdmFoliosTotal').textContent = `TOTAL VENTA ATRIBUIDA: ${money(total)} · Venta mes cliente: ${money(item.ventaMes)}`;
       $('cdmFoliosEstado').textContent = Math.abs(total - Number(client.ventaMes)) < .005 ? 'El total de folios coincide con la venta mensual del cliente.' : 'La fuente cambió. Actualice el detalle de clientes para comparar los valores actuales.';
-    } catch (error) { if (requestId === folioSequence) $('cdmFoliosEstado').textContent = error.message; }
+    } catch (error) { if (guard?.isLeaving() || error.name === 'AbortError') return; if (requestId === folioSequence) $('cdmFoliosEstado').textContent = error.message; }
     finally {
       button.disabled = false;
       if (requestId === folioSequence) $('cdmFolios').setAttribute('aria-busy', 'false');
@@ -415,10 +418,9 @@
   async function openFromEndpoint(options) {
     ensureModal();
     apiBase = options.apiBase || '/api/dashboard/concurso-detalle';
-    const response = await fetch(`${apiBase}?${new URLSearchParams(options.params || {})}`, {
+    const {response,data} = await getJson(`${apiBase}?${new URLSearchParams(options.params || {})}`, {
       headers: { Authorization: `Bearer ${localStorage.getItem('token') || ''}`, Accept: 'application/json' },
     });
-    const data = await response.json();
     if (!response.ok || !data.ok) throw new Error(data.error || 'No se pudo cargar el detalle del concurso.');
     if (!data.row) throw new Error('No hay detalle disponible para el usuario en el período seleccionado.');
     openFromRow({

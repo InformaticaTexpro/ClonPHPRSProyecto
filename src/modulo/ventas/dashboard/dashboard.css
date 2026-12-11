@@ -1441,6 +1441,12 @@ img, svg, canvas, table { max-width: 100%; }
 .main-wrapper--expanded ~ .carga-overlay,
 .carga-overlay--sidebar-collapsed { left: 112px; }
 .carga-overlay--visible { opacity: 1; pointer-events: all; }
+.ventas-guard :is(.carga-overlay--visible, .cotizaciones-loading.is-open) { pointer-events:none; }
+.ventas-leave-dialog { width:min(32rem,calc(100% - 2rem)); margin:auto; border:1px solid var(--color-gray-light,#dce0e6); border-radius:14px; background:#fff; }
+.ventas-leave-dialog::backdrop { background:rgb(0 0 0 / 45%); }
+.ventas-leave-dialog p { padding:1rem 1.25rem; color:var(--color-gray-dark,#46505f); }
+.ventas-leave-dialog form { display:flex; justify-content:flex-end; flex-wrap:wrap; gap:.75rem; padding:0 1.25rem 1.25rem; }
+.ventas-leave-dialog .ventas-leave-action { background:#b91c1c; color:#fff; }
 .carga-ring { position: relative; width: 72px; height: 72px; }
 .carga-ring svg { width: 72px; height: 72px; transform: rotate(-90deg); }
 .carga-track { fill: none; stroke: rgba(0, 226, 167, 0.15); stroke-width: 6; }

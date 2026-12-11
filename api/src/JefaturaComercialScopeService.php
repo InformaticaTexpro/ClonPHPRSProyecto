@@ -33,6 +33,16 @@ final class JefaturaComercialScopeService
 
     public function supervisedUsers(int $supervisor): array { return $this->profileUsers('ventas', true, $supervisor); }
 
+    public function identidadesComerciales(): array
+    {
+        return $this->db->fetchAll("SELECT u.id AS usuarioId,u.nombre,TRIM(v.cod_vendedor) AS codigo,
+            j.supervisor_usuario_id AS supervisorId
+            FROM usuario_vendedor v JOIN usuario u ON u.id=v.usuario_id
+            LEFT JOIN jefatura_comercial_supervision j ON j.vendedor_usuario_id=u.id AND j.activo=1
+            WHERE TRIM(v.cod_vendedor)<>''
+            ORDER BY CASE WHEN UPPER(TRIM(v.tipo))='P' THEN 0 ELSE 1 END,u.is_active DESC,u.id");
+    }
+
     public function adminContext(): array
     {
         return ['supervisores'=>$this->profileUsers('jefe_comercial', false), 'vendedoresElegibles'=>$this->profileUsers('ventas', true),

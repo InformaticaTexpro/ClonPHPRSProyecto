@@ -44,10 +44,13 @@ final class JefaturaComercialService
         if (!$esAdmin && (!$perfil || ($permiso === null ? !array_intersect([self::DASHBOARD,self::VENTAS,self::HISTORIAL],$menus) : !in_array($permiso,$menus,true)))) {
             throw new RuntimeException('Sin acceso a Jefatura Comercial.',403);
         }
+        $this->verificarConexionCliente();
+        $periodo = array_key_exists('desde',$query) || array_key_exists('hasta',$query)
+            ? $this->periodo($query,$permiso === self::DASHBOARD || $path === '/contexto') : null;
         $team = array_column($this->scope->supervisedUsers($id),null,'id');
         if ($path === '/contexto') {
             $vendors = array_map(fn(array $user): array => ['codigos' => $this->relaciones($user)] + $user, array_values($team));
-            return ['ok' => true, 'vendedores' => $vendors, 'periodo' => $this->periodo([])];
+            return ['ok' => true, 'vendedores' => $vendors, 'periodo' => $this->periodo([],true)];
         }
         if ($path === '/vendedores-principales') {
             $vendors = [];
@@ -61,7 +64,7 @@ final class JefaturaComercialService
             return ['ok' => true, 'vendedores' => $vendors];
         }
         if ($permiso === self::HISTORIAL) {
-            if ($path === '/historial-cliente') $query = $this->periodo($query)+$query;
+            if ($path === '/historial-cliente') $query = ($periodo ?? $this->periodo($query))+$query;
             $codes = array_column(array_merge([], ...array_map($this->relaciones(...),array_values($team))), 'cod_vendedor');
             return $this->ventas->historialCarteraSupervisada($path,$query,array_values(array_unique($codes)));
         }
@@ -98,7 +101,7 @@ final class JefaturaComercialService
             }
             $team = [$idDetalle=>$team[$idDetalle]];
         }
-        $periodo = $this->periodo($query);
+        $periodo ??= $this->periodo($query,$permiso === self::DASHBOARD);
         $equipo = array_map($this->relaciones(...), $team);
         if ($path === '/dashboard/analitica') {
             return ['ok'=>true,'periodo'=>$periodo] + $this->analitica($id, $team, $equipo, $periodo);
@@ -107,7 +110,28 @@ final class JefaturaComercialService
             return $this->detalleClasificado($id, $equipo, $periodo, $query, $classified ?? []);
         }
         $dashboard = $permiso === self::DASHBOARD;
-        return ['ok'=>true,'periodo'=>$periodo]+$this->informe($team,$periodo,$idDetalle,$dashboard || ($query['mensual']??'')==='1');
+        $report = $this->informe($team,$periodo,$idDetalle,$dashboard || ($query['mensual']??'')==='1',$dashboard);
+        if ($dashboard) {
+            $this->verificarConexionCliente();
+            $report['empresa'] = $this->empresaSoftland($id,$team,$periodo,$report['total']['venta']);
+            $this->verificarConexionCliente();
+            $report['detalleCumplimiento'] = ['cumplen'=>[],'noCumplen'=>[]];
+            foreach ($report['vendedores'] as $vendor) {
+                if ($vendor['cumplimiento'] === null) continue;
+                $principal = array_filter($vendor['codigos'],static fn(array $r): bool => strtoupper(trim($r['tipo']))==='P');
+                $row = array_intersect_key($vendor,array_flip(['nombre','venta','meta','cumplimiento']));
+                $row['codigoPrincipal'] = (reset($principal) ?: ($vendor['codigos'][0] ?? []))['cod_vendedor'] ?? null;
+                $row['faltaMeta'] = max(0,$vendor['meta']-$vendor['venta']);
+                $report['detalleCumplimiento'][$vendor['cumplimiento']>=100 ? 'cumplen' : 'noCumplen'][] = $row;
+            }
+        }
+        return ['ok'=>true,'periodo'=>$periodo]+$report;
+    }
+
+    private function verificarConexionCliente(): void
+    {
+        // El entorno HTTP puede informar la desconexión recién al emitir la respuesta.
+        if (connection_aborted()) throw new RuntimeException('El cliente cerró la solicitud.', 499);
     }
 
     private function relaciones(array $user): array
@@ -115,10 +139,10 @@ final class JefaturaComercialService
         return array_values(array_filter($user['codigos'],static fn(array $row): bool => in_array(strtoupper(trim($row['tipo'])),['P','C'],true)));
     }
 
-    private function periodo(array $query): array
+    private function periodo(array $query, bool $mesActual = false): array
     {
         $hoy = new DateTimeImmutable('today',new DateTimeZone('America/Santiago'));
-        $desde = $query['desde'] ?? $hoy->format('Y-01-01');
+        $desde = $query['desde'] ?? $hoy->format($mesActual ? 'Y-m-01' : 'Y-01-01');
         $hasta = $query['hasta'] ?? $hoy->format('Y-m-d');
         foreach ([$desde,$hasta] as $value) {
             $date = is_string($value) && preg_match('/^\d{4}-\d{2}-\d{2}$/D',$value) ? DateTimeImmutable::createFromFormat('!Y-m-d',$value) : false;
@@ -127,6 +151,8 @@ final class JefaturaComercialService
             }
         }
         if ($desde > $hasta) throw new RuntimeException('Desde debe ser anterior o igual a Hasta.',422);
+        $limite = (new DateTimeImmutable($desde))->modify('first day of this month')->modify('+12 months');
+        if (new DateTimeImmutable($hasta) >= $limite) throw new RuntimeException('El período seleccionado no puede superar un año.',422);
         return compact('desde','hasta');
     }
 
@@ -144,7 +170,54 @@ final class JefaturaComercialService
         }
     }
 
-    private function informe(array $team,array $periodo,?int $individual,bool $monthly): array
+    private function empresaSoftland(int $supervisor, array $team, array $periodo, float $ventaEquipoAtribuida): array
+    {
+        $rango = [$periodo['desde'], (new DateTimeImmutable($periodo['hasta']))->modify('+1 day')->format('Y-m-d')];
+        $empresa = $this->analytics->ventasGlobalesSoftlandPorCodigo($rango);
+        $users = $teamCodes = [];
+        foreach ($this->scope->identidadesComerciales() as $identity) {
+            $key = $this->analytics->sharedCodeKey($identity['codigo']);
+            if (isset($team[$identity['usuarioId']])) $teamCodes[$key] = true;
+            $other = $identity['supervisorId'] !== null && (int)$identity['supervisorId'] !== $supervisor;
+            if (isset($users[$key]) && (!$other || $users[$key]['estadoAsignacion'] === 'ASIGNADO_OTRO_JEFE')) continue;
+            $users[$key] = ['usuarioId'=>(int)$identity['usuarioId'],'nombreVendedor'=>$identity['nombre'],
+                'usuarioGicotex'=>true,'estadoAsignacion'=>$other?'ASIGNADO_OTRO_JEFE':'NO_ASIGNADO'];
+        }
+
+        $outside = [];
+        foreach (array_diff_key($empresa['porCodigo'], $teamCodes) as $key=>$row) {
+            if ($row['venta'] == 0) continue;
+            $outside[] = ['codigo'=>(string)$row['codigoVendedor'],'venta'=>$row['venta']]
+                + ($users[$key] ?? ['usuarioId'=>null,'nombreVendedor'=>trim((string)($row['nombreVendedor'] ?? '')),
+                    'usuarioGicotex'=>false,'estadoAsignacion'=>'SIN_USUARIO_GICOTEX']);
+        }
+        usort($outside, static fn(array $a, array $b): int => ($b['venta'] <=> $a['venta']) ?: strcmp($a['codigo'], $b['codigo']));
+        $venta = $empresa['total'];
+        $ventaFisicaEquipo = round(array_sum(array_column(array_intersect_key($empresa['porCodigo'], $teamCodes), 'venta')), 6);
+        $ventaFisicaFuera = round((float)array_sum(array_column($outside, 'venta')), 6);
+        // Se conserva la precisión física para conciliar antes de formatear los KPI en pesos enteros.
+        // El KPI atribuido usa el período comercial del vendedor.
+        $conciliacion = [];
+        foreach ($this->mesesDelPeriodo($periodo) as ['key'=>$month]) {
+            $physical = $empresa['porMes'][$month] ?? ['total'=>0.0, 'porCodigo'=>[]];
+            $equipo = round(array_sum(array_intersect_key($physical['porCodigo'], $teamCodes)), 6);
+            $fuera = round(array_sum(array_diff_key($physical['porCodigo'], $teamCodes)), 6);
+            $total = round($physical['total'], 6);
+            if (abs(round($total - $equipo - $fuera, 6)) > 0.01) {
+                throw new RuntimeException("Error de conciliación física Softland en $month.", 500);
+            }
+            $conciliacion[$month] = ['ventaEmpresa'=>$total, 'ventaFisicaEquipo'=>$equipo, 'ventaFisicaFueraEquipo'=>$fuera];
+        }
+        // Las NC pueden dejar un grupo con saldo físico negativo. Se conserva el neto y se acota el indicador porcentual.
+        $cobertura = $venta <= 0 ? null : round(100 * min(1.0, max(0.0, $ventaFisicaEquipo / $venta)), 2);
+        return ['ventaEmpresa'=>$venta,'ventaEquipoAtribuida'=>$ventaEquipoAtribuida,'ventaFisicaEquipo'=>$ventaFisicaEquipo,
+            'coberturaFisicaEquipo'=>$cobertura,
+            'codigosGlobales'=>count($empresa['porCodigo']),'codigosEquipo'=>count($teamCodes),
+            'codigosFueraEquipo'=>$outside,'ventaFisicaFueraEquipo'=>$ventaFisicaFuera,
+            'conciliacionFisicaMensual'=>$conciliacion];
+    }
+
+    private function informe(array $team,array $periodo,?int $individual,bool $monthly,bool $dashboard = false): array
     {
         $meses = $filas = [];
         $detail = ['categoria'=>[],'cliente'=>[],'producto'=>[]];
@@ -153,7 +226,9 @@ final class JefaturaComercialService
         $cero = array_fill_keys($campos,0.0);
         foreach ($team as $id=>$user) $filas[$id] = ['codigos' => $equipo[$id]]+$user+['meta'=>null,'meses'=>[]]+$cero;
         foreach ($this->mesesDelPeriodo($periodo) as ['key'=>$key,'mes'=>$mes,'anio'=>$anio,'rango'=>$rango,'parcial'=>$parcial]) {
-            $ventas = $this->analytics->ventasAtribuidasPorEquipo($equipo,$mes,$anio,$rango);
+            $this->verificarConexionCliente();
+            $ventas = $this->analytics->ventasAtribuidasPorEquipo($equipo,$mes,$anio,$rango,$dashboard);
+            $this->verificarConexionCliente();
             $metas = $this->analytics->metasMensualesEfectivas(array_keys($team), $anio, $mes);
             $metaEquipo = null; $ventaEquipo = 0.0;
             foreach ($team as $id=>$user) {
@@ -161,6 +236,7 @@ final class JefaturaComercialService
                 $valores = $cero;
                 foreach ($campos as $campo) {
                     $valores[$campo] = array_sum(array_column($ventas[$id]??[],$campo));
+                    if ($dashboard && $campo === 'venta') $valores[$campo] = round($valores[$campo]);
                     $filas[$id][$campo] += $valores[$campo];
                 }
                 if ($meta !== null) {
@@ -200,11 +276,16 @@ final class JefaturaComercialService
     {
         $rankings = ['cliente'=>[],'producto'=>[]];
         foreach ($this->mesesDelPeriodo($periodo) as ['mes'=>$mes,'anio'=>$anio,'rango'=>$rango]) {
-            foreach ($this->analytics->rankingsAtribuidosPorEquipo($equipo, $mes, $anio, $rango) as $type => $items) {
-                foreach ($items as $name => $amount) $rankings[$type][$name] = ($rankings[$type][$name] ?? 0.0) + $amount;
+            $this->verificarConexionCliente();
+            foreach ($this->analytics->rankingsAtribuidosPorEquipo($equipo, $mes, $anio, $rango) as $type=>$items) {
+                foreach ($items as $name=>$amount) $rankings[$type][$name] = ($rankings[$type][$name] ?? 0.0) + $amount;
             }
         }
-        $data = $this->clasificados->construir($this->cobranza->eventosClasificadosParaEquipo($periodo, $equipo),$team,$this->mesesDelPeriodo($periodo));
+        $this->verificarConexionCliente();
+        $eventos = $this->cobranza->eventosClasificadosParaEquipo($periodo, $equipo);
+        $this->verificarConexionCliente();
+        $data = $this->clasificados->construir($eventos,$team,$this->mesesDelPeriodo($periodo));
+        $this->verificarConexionCliente();
         $snapshot = $this->clasificados->guardar($data['detalle'], $this->scopeClasificacion($actor,$equipo,$periodo));
         unset($data['detalle']);
         return ['rankings'=>$this->rankingsEquipo($rankings, array_sum($rankings['cliente'])),
@@ -244,6 +325,7 @@ final class JefaturaComercialService
         }
         $doc = $client['documentos'][$path[2] . ':' . $path[3]] ?? null;
         if (!$doc) throw new RuntimeException('Documento fuera de la clasificación del cliente.',403);
+        $this->verificarConexionCliente();
         $lines = $this->analytics->lineasDocumentoClasificado($doc);
         if (!$lines) throw new RuntimeException('El documento ya no está disponible para esta clasificación.',403);
         return ['ok'=>true,'documento'=>$doc,'productos'=>$lines];

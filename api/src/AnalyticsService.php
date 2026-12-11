@@ -1646,6 +1646,16 @@ final class AnalyticsService
 
     private function fetchSharedAssignments(array $vendCodes, int $mes, int $anio, ?array $rango = null): array
     {
+        $assignments = $this->cargarAsignacionesCompartidas($vendCodes, $mes, $anio, $rango);
+        [$folios, $origins] = $this->referenciasCompartidas($assignments);
+        if (!$folios || !$origins) return $assignments;
+
+        return $this->valorarAsignacionesCompartidas($assignments,
+            $this->documentosCompartidos($folios, $origins, $mes, $anio, $rango));
+    }
+
+    private function cargarAsignacionesCompartidas(array $vendCodes, int $mes, int $anio, ?array $rango): array
+    {
         $codes = $this->normalizeVendorCodes($vendCodes);
         if (!$codes) {
             return [];
@@ -1672,12 +1682,12 @@ final class AnalyticsService
              ORDER BY fc.fecha DESC, fc.folio DESC, fc.id DESC",
             array_merge($codes, $codes, $rango ?? [$mes, $anio])
         );
-        $assignments = $this->asignacionesComerciales($assignments,$rango[0] ?? $this->monthStart($anio,$mes),
+        return $this->asignacionesComerciales($assignments,$rango[0] ?? $this->monthStart($anio,$mes),
             $rango[1] ?? (new DateTimeImmutable($this->monthStart($anio,$mes)))->modify('+1 month')->format('Y-m-d'),$codes);
-        if (!$assignments) {
-            return [];
-        }
+    }
 
+    private function referenciasCompartidas(array $assignments): array
+    {
         $folios = [];
         $origins = [];
         foreach ($assignments as $assignment) {
@@ -1690,12 +1700,22 @@ final class AnalyticsService
                 $origins[$code] = true;
             }
         }
-        if (!$folios || !$origins) {
-            return $assignments;
-        }
+        return [array_keys($folios), array_keys($origins)];
+    }
 
-        $folioValues = array_keys($folios);
-        $originValues = array_keys($origins);
+    private function documentosCompartidos(array $folioValues, array $originValues, int $mes, int $anio, ?array $rango): array
+    {
+        if (!$folioValues || !$originValues) return [];
+        // SQL Server permite como máximo 2100 parámetros por consulta.
+        if (count($folioValues) + count($originValues) > 2098) {
+            $rows = [];
+            foreach (array_chunk($originValues, 250) as $origins) {
+                foreach (array_chunk($folioValues, 1800) as $folios) {
+                    array_push($rows, ...$this->documentosCompartidos($folios, $origins, $mes, $anio, $rango));
+                }
+            }
+            return $rows;
+        }
         $folioPlaceholders = implode(',', array_fill(0, count($folioValues), '?'));
         $originPlaceholders = implode(',', array_fill(0, count($originValues), '?'));
         $start = $rango[0] ?? $this->monthStart($anio, $mes);
@@ -1723,8 +1743,15 @@ final class AnalyticsService
              GROUP BY h.CodVendedor, h.Folio"
         );
         $stmt->execute(array_merge([$start, $end], $folioValues, $originValues));
+        $rows = $stmt->fetchAll(PDO::FETCH_ASSOC);
+        $stmt->closeCursor();
+        return $rows;
+    }
+
+    private function valorarAsignacionesCompartidas(array $assignments, array $rows): array
+    {
         $documents = [];
-        while ($row = $stmt->fetch(PDO::FETCH_ASSOC)) {
+        foreach ($rows as $row) {
             $key = $this->sharedCodeKey($row['codigoOrigen'] ?? '') . '|' . $this->sharedFolioKey($row['folio'] ?? '');
             $documents[$key] = [
                 'tipo' => strtoupper(trim((string)($row['tipoDocumento'] ?? ''))),
@@ -2173,8 +2200,14 @@ final class AnalyticsService
         return $result;
     }
 
-    public function ventasAtribuidasPorEquipo(array $equipo, int $mes, int $anio, array $rango): array
+    public function ventasAtribuidasPorEquipo(array $equipo, int $mes, int $anio, array $rango, bool $usarDashboardVentas = false): array
     {
+        if ($usarDashboardVentas) {
+            $start = $this->monthStart($anio, $mes);
+            $end = (new DateTimeImmutable($start))->modify('+1 month')->format('Y-m-d');
+            $periodo = $rango === [$start, $end] ? null : $rango;
+            return $this->ventasDashboardPorEquipo(array_keys($equipo), $mes, $anio, $periodo);
+        }
         $codes = $this->normalizeVendorCodes(array_column(array_merge([], ...$equipo),'cod_vendedor'));
         if (!$codes) return [];
         $ventas = $this->ventasBaseComercial($codes, $rango);
@@ -2187,6 +2220,84 @@ final class AnalyticsService
                 $individual,$this->vendorCodeTypeMap($relaciones),$rango,array_intersect_key($balances,$keys));
         }
         return $result;
+    }
+
+    private function ventasDashboardPorEquipo(array $ids, int $mes, int $anio, ?array $rango): array
+    {
+        $missing = array_diff_key(array_fill_keys($ids, []), $this->vendorRelationsByUserId);
+        if ($missing) {
+            $placeholders = implode(',', array_fill(0, count($missing), '?'));
+            foreach ($this->db->fetchAll("SELECT usuario_id, cod_vendedor, tipo FROM usuario_vendedor WHERE usuario_id IN ($placeholders)",
+                array_keys($missing)) as $relation) {
+                $missing[$relation['usuario_id']][] = $relation;
+            }
+            $this->vendorRelationsByUserId += $missing;
+        }
+
+        $codesByUser = array_filter(array_combine($ids, array_map($this->getVendorCodes(...), $ids)));
+        if (!$codesByUser) return [];
+        $codes = $this->normalizeVendorCodes(array_merge(...array_values($codesByUser)));
+        $sales = $this->filasVentaDashboard($codes, $mes, $anio, $rango);
+        $assignments = $this->cargarAsignacionesCompartidas([...$codes, ...array_column($sales, 'codigoVendedor')], $mes, $anio, $rango);
+        [$folios, $origins] = $this->referenciasCompartidas($assignments);
+        $documents = $this->documentosCompartidos($folios, $origins, $mes, $anio, $rango);
+
+        $result = [];
+        foreach ($codesByUser as $id => $userCodes) {
+            // El filtro de consulta conserva los ceros iniciales. La clave de atribución se aplica después.
+            $requested = array_fill_keys(array_map('strtoupper', $userCodes), true);
+            $rows = array_filter($sales, static fn(array $row): bool => isset($requested[strtoupper($row['codigoVendedor'])]));
+            $displayCodes = [];
+            foreach ($rows as $row) $displayCodes[$this->sharedCodeKey($row['codigoVendedor'])] = $row['codigoVendedor'];
+            $balanceCodes = array_values(array_unique([...array_values($displayCodes), ...$userCodes]));
+            $allowed = array_fill_keys(array_map('strtoupper', $balanceCodes), true);
+            $shares = array_filter($assignments, static function (array $row) use ($balanceCodes, $allowed): bool {
+                $sides = [(string)($row['codVendedorOrigen'] ?? ''), (string)($row['codVendedorDestino'] ?? '')];
+                if (isset($row['nroint_diferido'])) return (bool)array_intersect($balanceCodes, $sides);
+                return isset($allowed[strtoupper($sides[0])]) || isset($allowed[strtoupper($sides[1])]);
+            });
+            [$userFolios, $userOrigins] = $this->referenciasCompartidas($shares);
+            $folioKeys = array_fill_keys(array_map($this->sharedFolioKey(...), $userFolios), true);
+            $originKeys = array_fill_keys(array_map('strtoupper', $userOrigins), true);
+            $userDocs = array_filter($documents, fn(array $row): bool => isset(
+                $folioKeys[$this->sharedFolioKey($row['folio'])], $originKeys[strtoupper(trim($row['codigoOrigen']))]));
+            $balances = $this->sharedVendorBalancesFromAssignments($balanceCodes, $this->valorarAsignacionesCompartidas($shares, $userDocs));
+            $result[$id] = $this->applySharedSalesToVendorRows($rows, $mes, $anio, $userCodes,
+                $this->vendorCodeTypeMapFromUserId($id), $rango, $balances);
+        }
+        return $result;
+    }
+
+    /** Venta física de Softland por fecha del documento, sin proyección diferida, compartidas ni P/C. */
+    public function ventasGlobalesSoftlandPorCodigo(array $rango): array
+    {
+        $monto = $this->commercialAmountSql('h.Tipo','m.TotLinea');
+        $stmt = $this->softland()->prepare("SELECT YEAR(h.Fecha) AS anio, MONTH(h.Fecha) AS mes,
+            LTRIM(RTRIM(h.CodVendedor)) AS codigoVendedor,
+            SUM(CONVERT(decimal(38,6), $monto)) AS venta, MAX(v.nombreVendedor) AS nombreVendedor
+            FROM [PRODIN].[softland].[iw_gsaen] h
+            JOIN [PRODIN].[softland].[iw_gmovi] m ON m.NroInt=h.NroInt AND m.Tipo=h.Tipo
+            JOIN [PRODIN].[softland].[iw_tprod] t ON t.CodProd=m.CodProd
+            LEFT JOIN (SELECT VenCod,MAX(CONVERT(varchar(250),VenDes)) AS nombreVendedor
+                FROM [PRODIN].[softland].[cwtvend] GROUP BY VenCod) v ON v.VenCod=h.CodVendedor
+            WHERE h.Tipo IN ('F','N','D') AND h.Estado<>'A' AND h.Fecha>=? AND h.Fecha<?
+            GROUP BY YEAR(h.Fecha), MONTH(h.Fecha), LTRIM(RTRIM(h.CodVendedor))");
+        $stmt->execute($rango);
+        $rows = $stmt->fetchAll(PDO::FETCH_ASSOC);
+        $stmt->closeCursor();
+        $porCodigo = $porMes = [];
+        foreach ($rows as $row) {
+            $key = $this->sharedCodeKey($row['codigoVendedor']);
+            $month = sprintf('%04d-%02d', $row['anio'], $row['mes']);
+            $amount = (float)$row['venta'];
+            $porCodigo[$key] ??= ['codigoVendedor'=>$row['codigoVendedor'], 'nombreVendedor'=>$row['nombreVendedor'] ?? '', 'venta'=>0.0];
+            $porCodigo[$key]['venta'] += $amount;
+            $porMes[$month]['total'] = ($porMes[$month]['total'] ?? 0.0) + $amount;
+            $porMes[$month]['porCodigo'][$key] = ($porMes[$month]['porCodigo'][$key] ?? 0.0) + $amount;
+        }
+        foreach ($porCodigo as &$row) $row['venta'] = round($row['venta'], 6);
+        unset($row);
+        return ['total'=>round(array_sum(array_column($porCodigo,'venta')), 6),'porCodigo'=>$porCodigo,'porMes'=>$porMes];
     }
 
     private function ventasBaseComercial(array $codes, array $rango): array
@@ -2250,7 +2361,9 @@ final class AnalyticsService
             ORDER BY m.CodProd");
         $nextDay = (new DateTimeImmutable($doc['fecha']))->modify('+1 day')->format('Y-m-d');
         $stmt->execute([$doc['tipo'],$doc['nroInt'],$doc['codigoCliente'],$doc['fecha'],$nextDay]);
-        return $stmt->fetchAll(PDO::FETCH_ASSOC);
+        $rows = $stmt->fetchAll(PDO::FETCH_ASSOC);
+        $stmt->closeCursor();
+        return $rows;
     }
 
     private function commercialDimension(string $dimension): array
@@ -2396,6 +2509,44 @@ final class AnalyticsService
         ];
     }
 
+    private function filasVentaDashboard(array $vendCodes, int $mes, int $anio, ?array $rango = null, bool $corporativo = true): array
+    {
+        $pool = $this->softland();
+        $saleExpression = $this->commercialAmountSql('enc.Tipo', 'm.TotLinea');
+        $realExpression = $this->commercialAmountSql('enc.Tipo', 'm.CantFacturada * ISNULL(t.PrecioVta, 0)');
+        $sql = sprintf(
+            "SELECT LTRIM(RTRIM(enc.CodVendedor)) AS codigoVendedor,
+                    SUM(CONVERT(decimal(38, 6), %s)) AS venta,
+                    SUM(%s) AS ventaReal
+             FROM [PRODIN].[softland].[iw_gsaen] enc
+             INNER JOIN [PRODIN].[softland].[iw_gmovi] m
+                ON m.NroInt = enc.NroInt
+               AND m.Tipo = enc.Tipo
+             INNER JOIN [PRODIN].[softland].[iw_tprod] t
+                ON t.CodProd = m.CodProd
+             WHERE enc.Tipo IN ('F', 'N', 'D')
+               AND enc.Estado <> 'A'
+               AND enc.CodVendedor IN (%s)
+               AND %s
+             GROUP BY LTRIM(RTRIM(enc.CodVendedor))",
+            $saleExpression,
+            $realExpression,
+            implode(',', array_fill(0, count($vendCodes), '?')),
+            $rango === null ? 'MONTH(enc.Fecha) = ? AND YEAR(enc.Fecha) = ?' : 'enc.Fecha >= ? AND enc.Fecha < ?'
+        );
+        $stmt = $pool->prepare($this->fuenteVentaComercial($sql, $corporativo));
+        $stmt->execute(array_merge($vendCodes, $rango ?? [$mes, $anio]));
+        $rows = $stmt->fetchAll(PDO::FETCH_ASSOC);
+        $stmt->closeCursor();
+        return $rows;
+    }
+
+    private function filasAtribuidasDashboard(int $userId, array $codes, int $mes, int $anio, ?array $rango = null, bool $corporativo = true): array
+    {
+        return $this->applySharedSalesToVendorRows($this->filasVentaDashboard($codes, $mes, $anio, $rango, $corporativo),
+            $mes, $anio, $codes, $this->vendorCodeTypeMapFromUserId($userId), $rango);
+    }
+
     public function resumen(array $payload, array $query): array
     {
         $userId = $this->currentUserIdFromPayload($payload);
@@ -2419,48 +2570,14 @@ final class AnalyticsService
             ];
         }
 
-        $pool = $this->softland();
-        $saleExpression = $this->commercialAmountSql('enc.Tipo', 'm.TotLinea');
-        $realExpression = $this->commercialAmountSql('enc.Tipo', 'm.CantFacturada * ISNULL(t.PrecioVta, 0)');
-        $sql = sprintf(
-            "SELECT LTRIM(RTRIM(enc.CodVendedor)) AS codigoVendedor,
-                    SUM(CONVERT(decimal(38, 6), %s)) AS venta,
-                    SUM(%s) AS ventaReal
-             FROM [PRODIN].[softland].[iw_gsaen] enc
-             INNER JOIN [PRODIN].[softland].[iw_gmovi] m
-                ON m.NroInt = enc.NroInt
-               AND m.Tipo = enc.Tipo
-             INNER JOIN [PRODIN].[softland].[iw_tprod] t
-                ON t.CodProd = m.CodProd
-             WHERE enc.Tipo IN ('F', 'N', 'D')
-               AND enc.Estado <> 'A'
-               AND enc.CodVendedor IN (%s)
-               AND MONTH(enc.Fecha) = ?
-               AND YEAR(enc.Fecha) = ?
-             GROUP BY LTRIM(RTRIM(enc.CodVendedor))",
-            $saleExpression,
-            $realExpression,
-            implode(',', array_fill(0, count($vendCodes), '?'))
-        );
-        $stmt = $pool->prepare($this->fuenteVentaComercial($sql));
-        $stmt->execute(array_merge($vendCodes, [$mes, $anio]));
-        $rows = $this->applySharedSalesToVendorRows(
-            $stmt->fetchAll(PDO::FETCH_ASSOC),
-            $mes,
-            $anio,
-            $vendCodes,
-            $this->vendorCodeTypeMapFromUserId($userId)
-        );
+        $rows = $this->filasAtribuidasDashboard($userId, $vendCodes, $mes, $anio);
         $ventas = array_sum(array_column($rows, 'venta'));
         $lista = array_sum(array_column($rows, 'ventaReal'));
 
         $metaMes = (float)$meta['meta_mes'];
         $ventaMeta = $ventas;
         if ($metaMes > 0 && $this->ventasDiferidas !== null && in_array('1',array_map($this->sharedCodeKey(...),$vendCodes),true)) {
-            $personal = $pool->prepare($this->fuenteVentaComercial($sql,false));
-            $personal->execute(array_merge($vendCodes,[$mes,$anio]));
-            $ventaMeta = array_sum(array_column($this->applySharedSalesToVendorRows($personal->fetchAll(PDO::FETCH_ASSOC),
-                $mes,$anio,$vendCodes,$this->vendorCodeTypeMapFromUserId($userId)),'venta'));
+            $ventaMeta = array_sum(array_column($this->filasAtribuidasDashboard($userId, $vendCodes, $mes, $anio, null, false), 'venta'));
         }
         $progreso = $metaMes > 0 ? (int)round(($ventaMeta / $metaMes) * 100) : 0;
 
