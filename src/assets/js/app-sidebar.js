@@ -2100,16 +2100,16 @@
       ${grupos.map((grupo, indice) => renderGrupo(grupo, indicePermisos, grupo === activo, `sidebar-panel-${indice}`)).join('')}
     ` : '<div class="nav-empty">Sin menús activos</div>';
     if (menuRenderizado === html) return;
-    let notasScroll = null;
-    if (document.body.classList.contains('notas-venta-page')) {
-      notasScroll = nav.scrollTop;
+    let scrollTop = null;
+    if (document.body.matches('.notas-venta-page, .cotizaciones-module')) {
+      scrollTop = nav.scrollTop;
       if (!menuRenderizado) {
-        try { notasScroll = Number(sessionStorage.getItem('texpro_sidebar_scroll')) || 0; } catch {}
+        try { scrollTop = Number(sessionStorage.getItem('texpro_sidebar_scroll')) || 0; } catch {}
       }
     }
     menuRenderizado = html;
     nav.innerHTML = html;
-    if (notasScroll !== null && nav.scrollTop !== notasScroll) nav.scrollTop = notasScroll;
+    if (scrollTop !== null && nav.scrollTop !== scrollTop) nav.scrollTop = scrollTop;
 
     nav.querySelectorAll('button.nav-module-btn').forEach(btn => {
       btn.addEventListener('click', () => {

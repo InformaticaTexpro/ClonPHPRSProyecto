@@ -14,7 +14,7 @@ return static function (
     $desdeDashboard = $method === 'GET' && ($path === '/dashboard/resumen' || preg_match('#^/dashboard/detalle/\d+$#D', $path));
     $permisos = $desdeDashboard ? [VentasPropiasAccess::DASHBOARD] : [VentasPropiasAccess::COTIZACIONES];
     $payload = VentasPropiasAccess::autorizar(require_current_user(false), $permisos);
-    if ($desdeDashboard) $path = substr($path, strlen('/dashboard'));
+    if ($desdeDashboard && $path !== '/dashboard/resumen') $path = substr($path, strlen('/dashboard'));
 
     json_response($cotizacionesService->route($payload, $method, $path, $query, $body));
 };

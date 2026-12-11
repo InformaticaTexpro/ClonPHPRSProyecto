@@ -69,6 +69,44 @@
   box-shadow: 0 10px 24px rgba(0, 226, 167, .18);
 }
 
+.cotizaciones-module #sidebarNav { overflow-anchor: none; }
+.cotizaciones-module .cotizaciones-welcome { flex-direction: column; }
+.cotizaciones-module .cotizaciones-filtros {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr)) minmax(0, 1.35fr) minmax(0, 1fr);
+  width: 100%;
+  margin-left: 0;
+  align-items: end;
+  text-align: left;
+}
+.cotizaciones-filtro { display: grid; gap: .25rem; min-width: 0; font-size: .8rem; font-weight: 600; }
+.cotizaciones-filtro :is(.filtro-select,.tabla-busqueda) { width: 100%; min-width: 0; margin: 0; }
+.cotizaciones-filtro-acciones { display: flex; grid-column: span 2; flex-wrap: wrap; gap: .5rem; }
+.cotizaciones-cliente { position: relative; }
+.cotizaciones-clientes {
+  position: absolute;
+  z-index: 4;
+  inset: 100% auto auto 0;
+  width: max-content;
+  min-width: 100%;
+  max-width: min(24rem, 75vw);
+  max-height: 14rem;
+  overflow: auto;
+  margin: .25rem 0 0;
+  padding: .25rem;
+  border: 1px solid var(--color-gray-mid, #c7cbd6);
+  border-radius: .6rem;
+  background: #fff;
+  list-style: none;
+  box-shadow: 0 .5rem 1rem rgba(15, 23, 42, .12);
+}
+.cotizaciones-clientes li { padding: .55rem .65rem; cursor: pointer; overflow-wrap: anywhere; }
+.cotizaciones-clientes li:hover,
+.cotizaciones-clientes [aria-selected="true"] { background: #def6ee; }
+@media (max-width: 1100px) {
+  .cotizaciones-module .cotizaciones-filtros { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}
+
 .btn-buscar--ghost {
   background: transparent;
   border: 1px solid var(--color-gray-mid, #C7CBD6);
@@ -165,14 +203,16 @@
   margin-bottom: 18px;
 }
 
+.cotizaciones-main { position: relative; isolation: isolate; }
+
 .cotizaciones-loading {
-  position: fixed;
+  position: absolute;
   inset: 0;
-  z-index: 250;
+  z-index: 5;
   display: flex;
-  align-items: center;
+  align-items: flex-start;
   justify-content: center;
-  padding: 24px;
+  padding: clamp(5rem, calc(38vh - 3rem), 18rem) 24px 24px;
   background: rgba(244, 246, 250, .72);
   backdrop-filter: blur(8px);
   opacity: 0;
@@ -180,7 +220,7 @@
   transition: opacity .18s ease;
 }
 
-.cotizaciones-loading.is-open {
+#cotizacionesLoading.is-open {
   opacity: 1;
   pointer-events: auto;
 }

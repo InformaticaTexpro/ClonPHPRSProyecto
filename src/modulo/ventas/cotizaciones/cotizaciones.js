@@ -5,7 +5,9 @@
   const API = '/api/cotizaciones';
   const token = () => localStorage.getItem('token');
 
-  const MESES = ['Enero','Febrero','Marzo','Abril','Mayo','Junio','Julio','Agosto','Septiembre','Octubre','Noviembre','Diciembre'];
+  const $ = id => document.getElementById(id);
+  let loadController, clientController, clientTimer;
+  let selectedClient = '', activeClient = -1;
   const estado = {
     resumen: null,
     listado: [],
@@ -54,7 +56,7 @@
 
   function setLoading(isLoading) {
     const overlay = document.getElementById('cotizacionesLoading');
-    const main = document.getElementById('mainWrapper');
+    const main = document.getElementById('cotizacionesMain');
     if (overlay) {
       overlay.classList.toggle('is-open', isLoading);
       overlay.setAttribute('aria-hidden', isLoading ? 'false' : 'true');
@@ -64,22 +66,17 @@
     }
   }
 
-  function getPeriodo() {
-    const hoy = new Date();
-    const mes = Number(document.getElementById('filtroMes')?.value || hoy.getMonth() + 1);
-    const anio = Number(document.getElementById('filtroAnio')?.value || hoy.getFullYear());
-    return {
-      mes: Number.isInteger(mes) && mes >= 1 && mes <= 12 ? mes : hoy.getMonth() + 1,
-      anio: Number.isInteger(anio) && anio >= 2026 ? anio : hoy.getFullYear(),
-    };
+  function resetDates() {
+    const formatter = new Intl.DateTimeFormat('es-CL', {timeZone: 'America/Santiago', year: 'numeric', month: '2-digit', day: '2-digit'});
+    const {year, month, day} = Object.fromEntries(formatter.formatToParts(new Date()).map(({type, value}) => [type, value]));
+    $('filtroDesde').value = `${year}-${month}-01`;
+    $('filtroHasta').value = `${year}-${month}-${day}`;
   }
 
   function getFilters() {
-    const periodo = getPeriodo();
     const data = {
-      mes: periodo.mes,
-      anio: periodo.anio,
-      scope: document.getElementById('filtroScope')?.value || 'month',
+      desde: $('filtroDesde').value,
+      hasta: $('filtroHasta').value,
       vendedor: document.getElementById('filtroVendedor')?.value?.trim() || '',
       estado: document.getElementById('filtroEstado')?.value?.trim() || '',
       cliente: document.getElementById('filtroCliente')?.value?.trim() || '',
@@ -89,11 +86,16 @@
     if (data.estado === '') delete data.estado;
     if (data.cliente === '') delete data.cliente;
     if (data.numero === '') delete data.numero;
+    if (selectedClient) {
+      delete data.cliente;
+      data.clienteCod = selectedClient;
+    }
     return data;
   }
 
-  async function fetchJson(url) {
+  async function fetchJson(url, signal) {
     const {response: res, data} = await guard.json(url, {
+      signal,
       headers: { Authorization: `Bearer ${token()}` },
     });
     if (!res.ok || !data.ok) {
@@ -102,33 +104,81 @@
     return data;
   }
 
-  function initSelectores() {
-    const hoy = new Date();
-    const selMes = document.getElementById('filtroMes');
-    if (selMes && !selMes.options.length) {
-      MESES.forEach((mes, idx) => {
-        const op = document.createElement('option');
-        op.value = String(idx + 1);
-        op.textContent = mes;
-        if (idx + 1 === hoy.getMonth() + 1) {
-          op.selected = true;
-        }
-        selMes.appendChild(op);
-      });
-    }
+  function closeClients() {
+    clearTimeout(clientTimer);
+    clientController?.abort();
+    const input = $('filtroCliente');
+    const list = $('cotizacionesClientes');
+    list.replaceChildren();
+    list.hidden = true;
+    activeClient = -1;
+    input.setAttribute('aria-expanded', 'false');
+    input.removeAttribute('aria-activedescendant');
+  }
 
-    const selAnio = document.getElementById('filtroAnio');
-    if (selAnio && !selAnio.options.length) {
-      for (let anio = hoy.getFullYear(); anio >= 2026; anio -= 1) {
-        const op = document.createElement('option');
-        op.value = String(anio);
-        op.textContent = String(anio);
-        if (anio === hoy.getFullYear()) {
-          op.selected = true;
-        }
-        selAnio.appendChild(op);
-      }
+  async function searchClients(query) {
+    if (guard.isLeaving()) return;
+    const {signal} = clientController = new AbortController();
+    const params = new URLSearchParams({q: query, vendedor: $('filtroVendedor').value});
+    try {
+      const {clientes} = await fetchJson(`${API}/clientes?${params}`, signal);
+      if (signal.aborted || guard.isLeaving() || !clientes.length) return;
+      const list = $('cotizacionesClientes');
+      list.replaceChildren(...clientes.map(({codigo, nombre}, index) => {
+        const option = document.createElement('li');
+        option.id = `cotizacionesCliente-${index}`;
+        option.dataset.codigo = codigo;
+        option.textContent = `${codigo} · ${nombre}`;
+        option.setAttribute('role', 'option');
+        option.setAttribute('aria-selected', 'false');
+        return option;
+      }));
+      list.hidden = false;
+      $('filtroCliente').setAttribute('aria-expanded', 'true');
+    } catch (error) {
+      if (!signal.aborted && !guard.isLeaving() && error.name !== 'AbortError') showStatus(error.message);
     }
+  }
+
+  function selectClient(option) {
+    selectedClient = option.dataset.codigo;
+    $('filtroCliente').value = option.textContent;
+    void cargarTodo();
+  }
+
+  function bindClients() {
+    const input = $('filtroCliente');
+    const list = $('cotizacionesClientes');
+    input.addEventListener('input', () => {
+      selectedClient = '';
+      closeClients();
+      const query = input.value.trim();
+      if (query.length >= 2) clientTimer = setTimeout(() => void searchClients(query), 180);
+    });
+    input.addEventListener('blur', closeClients);
+    list.addEventListener('pointerdown', event => event.preventDefault());
+    list.addEventListener('click', event => {
+      const option = event.target.closest('[data-codigo]');
+      if (option) selectClient(option);
+    });
+    input.addEventListener('keydown', event => {
+      if (event.key === 'Enter') {
+        event.preventDefault();
+        if (activeClient >= 0) selectClient(list.children[activeClient]);
+        else void cargarTodo();
+      } else if (event.key === 'Escape' && !list.hidden) {
+        event.stopPropagation();
+        closeClients();
+      } else if (!list.hidden && ['ArrowDown', 'ArrowUp'].includes(event.key)) {
+        event.preventDefault();
+        const total = list.children.length;
+        const step = event.key === 'ArrowDown' ? 1 : -1;
+        activeClient = activeClient < 0 && step < 0 ? total - 1 : (activeClient + step + total) % total;
+        [...list.children].forEach((option, index) => option.setAttribute('aria-selected', String(index === activeClient)));
+        input.setAttribute('aria-activedescendant', list.children[activeClient].id);
+        list.children[activeClient].scrollIntoView({block: 'nearest'});
+      }
+    });
   }
 
   function renderResumenCards() {
@@ -185,66 +235,70 @@
     setText('contadorCotizaciones', `${totalRegistros} registros`);
   }
 
-  async function cargarFiltros() {
-    const scope = document.getElementById('filtroScope')?.value || 'month';
-    const data = await fetchJson(`${API}/filtros?${new URLSearchParams({
-      mes: getPeriodo().mes,
-      anio: getPeriodo().anio,
-      scope,
-    })}`);
-
+  function renderFiltros(data) {
     const vendedores = Array.isArray(data.vendedores) ? data.vendedores : [];
     const estados = Array.isArray(data.estados) ? data.estados : [];
 
     const selVendedor = document.getElementById('filtroVendedor');
     if (selVendedor) {
-      const actual = selVendedor.value;
+      const actual = selVendedor.selectedOptions[0];
       selVendedor.innerHTML = '<option value="">Todos los vendedores</option>' + vendedores.map(v => {
         const codigo = String(v.codigo || '').trim();
         const nombre = String(v.nombre || codigo).trim() || codigo;
         return `<option value="${escHtml(codigo)}">${escHtml(codigo)}${nombre && nombre !== codigo ? ` - ${escHtml(nombre)}` : ''}</option>`;
       }).join('');
-      if (actual) selVendedor.value = actual;
+      restoreOption(selVendedor, actual);
     }
 
     const selEstado = document.getElementById('filtroEstado');
     if (selEstado) {
-      const actual = selEstado.value;
+      const actual = selEstado.selectedOptions[0];
       selEstado.innerHTML = '<option value="">Todos los estados</option>' + estados.map(e => `<option value="${escHtml(e)}">${escHtml(e)}</option>`).join('');
-      if (actual) selEstado.value = actual;
+      restoreOption(selEstado, actual);
     }
   }
 
-  async function cargarResumen() {
-    const data = await fetchJson(`${API}/resumen?${new URLSearchParams(getFilters())}`);
-    estado.resumen = data;
-    renderResumenCards();
-  }
-
-  async function cargarListado() {
-    const filtros = getFilters();
-    const data = await fetchJson(`${API}?${new URLSearchParams({
-      ...filtros,
-      page: '1',
-      limit: '0',
-    })}`);
-    estado.listado = Array.isArray(data.cotizaciones) ? data.cotizaciones : [];
-    estado.total = Number(data.total || 0);
-    renderListado();
+  function restoreOption(select, option) {
+    if (!option?.value) return;
+    select.value = option.value;
+    if (!select.value) {
+      select.add(option);
+      select.value = option.value;
+    }
   }
 
   async function cargarTodo() {
+    if (guard.isLeaving()) return;
+    closeClients();
+    loadController?.abort();
+    const filtros = getFilters();
+    const {desde, hasta} = filtros;
+    if (!desde || !hasta || desde > hasta) {
+      setLoading(false);
+      showStatus('Selecciona un rango válido. Desde debe ser anterior o igual a Hasta.');
+      return;
+    }
+    const {signal} = loadController = new AbortController();
     hideStatus();
     setLoading(true);
     try {
-      await cargarFiltros();
-      await cargarResumen();
-      await cargarListado();
-    } catch (err) { if (guard.isLeaving() || err.name === 'AbortError') return;
+      const [options, summary, list] = await Promise.all([
+        fetchJson(`${API}/filtros?${new URLSearchParams({desde, hasta})}`, signal),
+        fetchJson(`${API}/resumen?${new URLSearchParams(filtros)}`, signal),
+        fetchJson(`${API}?${new URLSearchParams({...filtros, page: '1', limit: '0'})}`, signal),
+      ]);
+      if (signal.aborted || guard.isLeaving()) return;
+      renderFiltros(options);
+      estado.resumen = summary;
+      estado.listado = Array.isArray(list.cotizaciones) ? list.cotizaciones : [];
+      estado.total = Number(list.total || 0);
+      renderResumenCards();
+      renderListado();
+    } catch (err) { if (signal.aborted || guard.isLeaving() || err.name === 'AbortError') return;
       console.error('[cotizaciones]', err);
       showStatus(err instanceof Error ? err.message : String(err || 'Error cargando cotizaciones'));
     } finally {
-      if (!guard.isLeaving()) setLoading(false);
+      if (!signal.aborted && !guard.isLeaving()) setLoading(false);
     }
   }
 
@@ -253,12 +307,12 @@
     const selEstado = document.getElementById('filtroEstado');
     const inputCliente = document.getElementById('filtroCliente');
     const inputNumero = document.getElementById('filtroNumero');
-    const selScope = document.getElementById('filtroScope');
     if (selVendedor) selVendedor.value = '';
     if (selEstado) selEstado.value = '';
     if (inputCliente) inputCliente.value = '';
     if (inputNumero) inputNumero.value = '';
-    if (selScope) selScope.value = 'month';
+    selectedClient = '';
+    resetDates();
     cargarTodo();
   }
 
@@ -316,21 +370,17 @@
       await cargarTodo();
     });
     document.getElementById('btnLimpiarFiltros')?.addEventListener('click', limpiarFiltros);
-    document.getElementById('filtroScope')?.addEventListener('change', () => {
-      cargarTodo();
-    });
-    ['filtroMes', 'filtroAnio', 'filtroVendedor', 'filtroEstado'].forEach(id => {
+    bindClients();
+    ['filtroDesde', 'filtroHasta', 'filtroVendedor', 'filtroEstado'].forEach(id => {
       document.getElementById(id)?.addEventListener('change', () => {
         cargarTodo();
       });
     });
-    ['filtroCliente', 'filtroNumero'].forEach(id => {
-      document.getElementById(id)?.addEventListener('keydown', event => {
-        if (event.key === 'Enter') {
-          event.preventDefault();
-          cargarTodo();
-        }
-      });
+    $('filtroNumero').addEventListener('keydown', event => {
+      if (event.key === 'Enter') {
+        event.preventDefault();
+        cargarTodo();
+      }
     });
 
     document.getElementById('modalCotizacion')?.addEventListener('click', event => {
@@ -355,7 +405,7 @@
   }
 
   function init() {
-    initSelectores();
+    resetDates();
     initHeader();
     bindEvents();
     cargarTodo();

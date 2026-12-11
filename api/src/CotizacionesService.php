@@ -13,31 +13,13 @@ final class CotizacionesService
     {
         return match (true) {
             $method === 'GET' && $path === '/' => $this->listado($payload, $query),
-            $method === 'GET' && $path === '/resumen' => $this->resumen($payload, $query),
+            $method === 'GET' && $path === '/resumen' => $this->resumen($payload, $query, $this->dateRange($query)),
+            $method === 'GET' && $path === '/dashboard/resumen' => $this->resumen($payload, $query, $this->dashboardDateRange($query)),
             $method === 'GET' && $path === '/filtros' => $this->filtros($payload, $query),
+            $method === 'GET' && $path === '/clientes' => $this->clientes($payload, $query),
             $method === 'GET' && preg_match('#^/detalle/(\d+)$#', $path, $m) => $this->detalle((int)$m[1], $payload),
             default => throw new RuntimeException('Ruta de cotizaciones no encontrada', 404),
         };
-    }
-
-    private function normalizeArea(mixed $value): string
-    {
-        $text = trim((string)$value);
-        $text = mb_strtolower($text);
-        $text = iconv('UTF-8', 'ASCII//TRANSLIT//IGNORE', $text) ?: $text;
-        $text = preg_replace('/\s+/', '-', $text) ?? $text;
-        $text = preg_replace('/[^a-z0-9-]/', '', $text) ?? $text;
-        return trim($text, '-');
-    }
-
-    private function hasGlobalScope(array $payload): bool
-    {
-        if ((bool)($payload['is_admin'] ?? false)) {
-            return true;
-        }
-
-        $area = $this->normalizeArea($payload['area'] ?? '');
-        return in_array($area, ['gerencia', 'admin', 'administracion'], true);
     }
 
     private function userVendorCodes(array $payload): array
@@ -121,22 +103,40 @@ final class CotizacionesService
         return $stmt->fetchAll();
     }
 
-    private function currentScope(array $query): string
+    private function dateRange(array $query): array
     {
-        $scope = mb_strtolower(trim((string)($query['scope'] ?? 'month')));
-        return in_array($scope, ['month', 'mes', 'actual', 'current'], true) ? 'month' : 'all';
+        $today = new DateTimeImmutable('today', new DateTimeZone('America/Santiago'));
+        $dates = [];
+        foreach (['desde' => 'Y-m-01', 'hasta' => 'Y-m-d'] as $key => $format) {
+            $value = array_key_exists($key, $query) ? $query[$key] : $today->format($format);
+            $date = is_string($value) && preg_match('/^\d{4}-\d{2}-\d{2}$/D', $value)
+                ? DateTimeImmutable::createFromFormat('!Y-m-d', $value) : false;
+            if (!$date || $date->format('Y-m-d') !== $value || $value < '1753-01-01' || $value >= '9999-12-31') {
+                throw new RuntimeException("Fecha $key inválida. Use AAAA-MM-DD.", 400);
+            }
+            $dates[$key] = $date;
+        }
+        if ($dates['desde'] > $dates['hasta']) {
+            throw new RuntimeException('Desde debe ser anterior o igual a Hasta.', 400);
+        }
+        return [$dates['desde']->format('Y-m-d'), $dates['hasta']->modify('+1 day')->format('Y-m-d')];
     }
 
-    private function buildFilters(array $payload, array $query, string $scope, array &$params): string
+    private function dashboardDateRange(array $query): array
+    {
+        $period = $this->monthYear($query);
+        $start = $this->monthStart($period['anio'], $period['mes']);
+        return [$start, (new DateTimeImmutable($start))->modify('+1 month')->format('Y-m-d')];
+    }
+
+    private function buildFilters(array $payload, array $query, array $dates, array &$params): string
     {
         $conditions = [];
 
-        $mesAnio = $this->monthYear($query);
-        if ($scope === 'month') {
+        if ($dates) {
             $conditions[] = 'c.CtFem >= ?';
             $conditions[] = 'c.CtFem < ?';
-            $params[] = $this->monthStart($mesAnio['anio'], $mesAnio['mes']);
-            $params[] = (new DateTimeImmutable($this->monthStart($mesAnio['anio'], $mesAnio['mes'])))->modify('+1 month')->format('Y-m-d');
+            array_push($params, ...$dates);
         }
 
         $conditions[] = $this->vendorAccessWhere($payload, $query, $params);
@@ -157,7 +157,11 @@ final class CotizacionesService
         }
 
         $cliente = trim((string)($query['cliente'] ?? $query['q'] ?? ''));
-        if ($cliente !== '') {
+        $codigoCliente = trim((string)($query['clienteCod'] ?? ''));
+        if ($codigoCliente !== '') {
+            $conditions[] = 'LTRIM(RTRIM(c.CodAux)) = ?';
+            $params[] = $codigoCliente;
+        } elseif ($cliente !== '') {
             $like = '%' . $this->escapedLike($cliente) . '%';
             $conditions[] = '(c.CodAux LIKE ? OR a.NomAux LIKE ? OR c.NomCon LIKE ?)';
             $params[] = $like;
@@ -166,6 +170,25 @@ final class CotizacionesService
         }
 
         return implode(' AND ', $conditions);
+    }
+
+    private function clientes(array $payload, array $query): array
+    {
+        $search = is_string($query['q'] ?? null) ? trim($query['q']) : '';
+        if (mb_strlen($search) < 2 || mb_strlen($search) > 250) {
+            return ['ok' => true, 'clientes' => []];
+        }
+
+        $params = [];
+        $where = $this->vendorAccessWhere($payload, $query, $params);
+        $like = '%' . $this->escapedLike($search) . '%';
+        $rows = $this->softlandAll("SELECT DISTINCT TOP (15) LTRIM(RTRIM(c.CodAux)) AS codigo,
+                CONVERT(varchar(250), a.NomAux) AS nombre
+            FROM [PRODIN].[softland].[nwcotiza] c
+            INNER JOIN [PRODIN].[softland].[cwtauxi] a ON LTRIM(RTRIM(a.CodAux)) = LTRIM(RTRIM(c.CodAux))
+            WHERE $where AND (c.CodAux LIKE ? ESCAPE '\\' OR a.NomAux LIKE ? ESCAPE '\\')
+            ORDER BY nombre, codigo", [...$params, $like, $like]);
+        return ['ok' => true, 'clientes' => $rows];
     }
 
     private function baseFromClause(): string
@@ -202,10 +225,10 @@ final class CotizacionesService
         ];
     }
 
-    private function fetchPage(array $payload, array $query, string $scope, int $limit, int $offset): array
+    private function fetchPage(array $payload, array $query, array $dates, int $limit, int $offset): array
     {
         $params = [];
-        $where = $this->buildFilters($payload, $query, $scope, $params);
+        $where = $this->buildFilters($payload, $query, $dates, $params);
 
         if ($where === '1=0') {
             return ['total' => 0, 'rows' => [], 'totals' => ['subtotal' => 0, 'descuento' => 0, 'neto_exento' => 0, 'neto_afecto' => 0, 'monto' => 0]];
@@ -261,24 +284,19 @@ final class CotizacionesService
         ];
     }
 
-    private function resumen(array $payload, array $query): array
+    private function resumen(array $payload, array $query, array $dates): array
     {
-        $monthQuery = $query;
-        $monthQuery['scope'] = 'month';
-        $month = $this->fetchPage($payload, $monthQuery, 'month', 20, 0);
-
-        $allQuery = $query;
-        $allQuery['scope'] = 'all';
-        $all = $this->fetchPage($payload, $allQuery, 'all', 0, 0);
+        $period = $this->fetchPage($payload, $query, $dates, 20, 0);
+        $all = $this->fetchPage($payload, $query, [], 0, 0);
 
         return [
             'ok' => true,
             'mes' => [
-                'totalCotizaciones' => $month['total'],
-                'montoCotizado' => (int)round($month['totals']['monto'] ?? 0),
-                'subtotal' => (int)round($month['totals']['subtotal'] ?? 0),
-                'totalDescuento' => (int)round($month['totals']['descuento'] ?? 0),
-                'preview' => $month['rows'],
+                'totalCotizaciones' => $period['total'],
+                'montoCotizado' => (int)round($period['totals']['monto'] ?? 0),
+                'subtotal' => (int)round($period['totals']['subtotal'] ?? 0),
+                'totalDescuento' => (int)round($period['totals']['descuento'] ?? 0),
+                'preview' => $period['rows'],
             ],
             'total' => [
                 'totalCotizaciones' => $all['total'],
@@ -292,7 +310,7 @@ final class CotizacionesService
 
     private function listado(array $payload, array $query): array
     {
-        $scope = $this->currentScope($query);
+        $dates = $this->dateRange($query);
         $page = max(1, (int)($query['page'] ?? $query['pagina'] ?? 1));
         if (array_key_exists('limit', $query) || array_key_exists('por_pagina', $query)) {
             $limit = (int)($query['limit'] ?? $query['por_pagina'] ?? 20);
@@ -302,7 +320,7 @@ final class CotizacionesService
         }
         $offset = ($page - 1) * $limit;
 
-        $data = $this->fetchPage($payload, $query, $scope, $limit, $offset);
+        $data = $this->fetchPage($payload, $query, $dates, $limit, $offset);
 
         return [
             'ok' => true,
@@ -316,10 +334,9 @@ final class CotizacionesService
 
     private function filtros(array $payload, array $query): array
     {
-        $scope = $this->currentScope($query);
-        $periodo = $this->monthYear($query);
+        $dates = $this->dateRange($query);
         $params = [];
-        $where = $this->buildFilters($payload, $query, $scope, $params);
+        $where = $this->buildFilters($payload, $query, $dates, $params);
 
         if ($where === '1=0') {
             return ['ok' => true, 'vendedores' => [], 'estados' => []];
@@ -346,7 +363,7 @@ final class CotizacionesService
 
         return [
             'ok' => true,
-            'periodo' => $periodo,
+            'periodo' => ['desde' => $dates[0], 'hasta' => (new DateTimeImmutable($dates[1]))->modify('-1 day')->format('Y-m-d')],
             'vendedores' => array_values(array_filter(array_map(static function (array $row): array {
                 $codigo = trim((string)($row['codigo'] ?? ''));
                 if ($codigo === '') {
