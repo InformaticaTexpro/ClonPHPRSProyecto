@@ -2100,8 +2100,16 @@
       ${grupos.map((grupo, indice) => renderGrupo(grupo, indicePermisos, grupo === activo, `sidebar-panel-${indice}`)).join('')}
     ` : '<div class="nav-empty">Sin menús activos</div>';
     if (menuRenderizado === html) return;
+    let notasScroll = null;
+    if (document.body.classList.contains('notas-venta-page')) {
+      notasScroll = nav.scrollTop;
+      if (!menuRenderizado) {
+        try { notasScroll = Number(sessionStorage.getItem('texpro_sidebar_scroll')) || 0; } catch {}
+      }
+    }
     menuRenderizado = html;
     nav.innerHTML = html;
+    if (notasScroll !== null && nav.scrollTop !== notasScroll) nav.scrollTop = notasScroll;
 
     nav.querySelectorAll('button.nav-module-btn').forEach(btn => {
       btn.addEventListener('click', () => {
@@ -3139,6 +3147,11 @@
     cargarSidebarDesdeSesion().catch(err => {
       console.warn('[app-sidebar] No se pudo refrescar el sidebar:', err.message);
     });
+  });
+  window.addEventListener('pagehide', () => {
+    const nav = document.getElementById('sidebarNav');
+    if (!nav || !menuRenderizado) return;
+    try { sessionStorage.setItem('texpro_sidebar_scroll', String(nav.scrollTop)); } catch {}
   });
 
   if (document.readyState === 'loading') {

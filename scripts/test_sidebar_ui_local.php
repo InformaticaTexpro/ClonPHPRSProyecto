@@ -263,7 +263,8 @@ $inline = '<style>' . $styles . '</style><script>' . $setup . '</script><script>
 file_put_contents($dir . '/fixture.html', str_replace('</body>', $inline . '</body>', $html));
 $dashboard = $root . '/src/modulo/ventas/dashboard/';
 $htmlDashboard = preg_replace('~<script\b[^>]*>.*?</script>|<link\b[^>]*>~s', '', file_get_contents($dashboard . 'index.html'));
-$dashboardInline = str_replace(file_get_contents($general . 'general.js'),file_get_contents($dashboard . 'dashboard.js'),$inline);
+$dashboardInline = str_replace(file_get_contents($general . 'general.js'),
+    file_get_contents($dashboard . '../ventas-request-guard.js') . ';' . file_get_contents($dashboard . 'dashboard.js'),$inline);
 file_put_contents($dir . '/dashboard.html', str_replace('</body>', $dashboardInline . '</body>', $htmlDashboard));
 file_put_contents($dir . '/router.php', <<<'PHP'
 <?php

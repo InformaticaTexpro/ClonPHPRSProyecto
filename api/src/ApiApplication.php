@@ -7,6 +7,7 @@ require_once __DIR__ . '/ClienteSolicitudesService.php';
 require_once __DIR__ . '/DevolucionesService.php';
 require_once __DIR__ . '/VentaDiferidaService.php';
 require_once __DIR__ . '/JefaturaComercialService.php';
+require_once __DIR__ . '/NotasVentaService.php';
 
 final class ApiApplication
 {
@@ -60,6 +61,7 @@ final class ApiApplication
             'vendedores' => $vendedoresService,
             'laboratorio' => $laboratorioService,
             'cotizaciones' => $cotizacionesService,
+            'notas_venta' => new NotasVentaService($database),
             'soporte_ti' => $soporteTiService,
             'dashboard' => $dashboardService,
             'gerencia' => $gerenciaService,
@@ -89,6 +91,7 @@ final class ApiApplication
             '/vendedores' => require dirname(__DIR__) . '/routes/vendedores.php',
             '/laboratorio' => require dirname(__DIR__) . '/routes/laboratorio.php',
             '/cotizaciones' => require dirname(__DIR__) . '/routes/cotizaciones.php',
+            '/notas-venta' => require dirname(__DIR__) . '/routes/notas-venta.php',
             '/soporte-ti' => require dirname(__DIR__) . '/routes/soporte-ti.php',
             '/indicadores' => require dirname(__DIR__) . '/routes/indicadores.php',
             '/cartera' => require dirname(__DIR__) . '/routes/cartera.php',

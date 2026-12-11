@@ -23,15 +23,19 @@
 (function () {
 
   const jefatura = document.body.dataset.jefatura === 'historial';
+  const guard = window.VentasRequestGuard;
+  const getJson = guard ? guard.json : async (...args) => {
+    const response = await fetch(...args);
+    return {response,data:await response.json()};
+  };
   const API_CLIENTES  = '/clientes';
   const API_HISTORIAL = '/historial-cliente';
   const API_CLI_INFO  = '/cliente-info';
   async function consultar(path, query, signal) {
     if (jefatura) return window.TexproJefaturaApi.request(path, {query, signal});
-    const response = await fetch('/api/ventas' + path + '?' + new URLSearchParams(query), {
+    const {response,data} = await getJson('/api/ventas' + path + '?' + new URLSearchParams(query), {
       headers: {Authorization: `Bearer ${token()}`}, signal
     });
-    const data = await response.json();
     if (!response.ok) throw Object.assign(new Error(data.error || `Error ${response.status}`), {status:response.status});
     return data;
   }
@@ -120,11 +124,11 @@
   async function verificarSesion() {
     if (!token()) { window.location.href = '../../varios/login/index.html'; return null; }
     try {
-      const res  = await fetch('/api/auth/me', { headers: { Authorization: `Bearer ${token()}` } });
-      const data = await res.json();
+      const {response:res,data} = await getJson('/api/auth/me', { headers: { Authorization: `Bearer ${token()}` } });
       if (!res.ok || !data.ok) { window.location.href = '../../varios/login/index.html'; return null; }
       return data.user;
     } catch {
+      if (guard?.isLeaving()) return null;
       window.location.href = '../../varios/login/index.html';
       return null;
     }
@@ -406,7 +410,7 @@
         );
       });
     } catch (err) {
-      if (err.name === 'AbortError') return;
+      if (guard?.isLeaving() || err.name === 'AbortError') return;
       console.error('[buscarClientes]', err);
       lista.innerHTML = '<li style="padding:8px 16px;color:#c00;font-size:.82rem">Error al buscar clientes</li>';
       show('listaClientes');
@@ -464,6 +468,7 @@
         }
       })
       .catch(err => {
+        if (guard?.isLeaving() || err.name === 'AbortError') return;
         if (err.status === 403 && clienteSeleccionado?.codAux === cod) {
           limpiarFormulario();
           setText('histEstadoErrorMsg',err.message);
@@ -523,7 +528,7 @@
       renderResultados(data.historial);
 
     } catch (err) {
-      if (err.name === 'AbortError') return;
+      if (guard?.isLeaving() || err.name === 'AbortError') return;
       if (err.status === 403) limpiarFormulario();
       if (!jefatura) console.error('[buscarHistorial]', err);
       mostrarEstado(null);
@@ -531,7 +536,7 @@
       if (msgEl) msgEl.textContent = err.message || 'Error desconocido. Intenta nuevamente.';
       mostrarEstado('error');
     } finally {
-      if (btnBus && (!signal.aborted || !clienteSeleccionado)) {
+      if (!guard?.isLeaving() && btnBus && (!signal.aborted || !clienteSeleccionado)) {
         btnBus.disabled = !clienteSeleccionado;
         btnBus.innerHTML = `<svg xmlns="http://www.w3.org/2000/svg" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="11" cy="11" r="8"/><path d="m21 21-4.3-4.3"/></svg> Buscar`;
       }

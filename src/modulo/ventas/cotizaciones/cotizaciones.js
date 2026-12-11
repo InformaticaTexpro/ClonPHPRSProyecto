@@ -1,6 +1,7 @@
 'use strict';
 
 (function () {
+  const guard = window.VentasRequestGuard;
   const API = '/api/cotizaciones';
   const token = () => localStorage.getItem('token');
 
@@ -92,10 +93,9 @@
   }
 
   async function fetchJson(url) {
-    const res = await fetch(url, {
+    const {response: res, data} = await guard.json(url, {
       headers: { Authorization: `Bearer ${token()}` },
     });
-    const data = await res.json();
     if (!res.ok || !data.ok) {
       throw new Error(data.error || `HTTP ${res.status}`);
     }
@@ -240,11 +240,11 @@
       await cargarFiltros();
       await cargarResumen();
       await cargarListado();
-    } catch (err) {
+    } catch (err) { if (guard.isLeaving() || err.name === 'AbortError') return;
       console.error('[cotizaciones]', err);
       showStatus(err instanceof Error ? err.message : String(err || 'Error cargando cotizaciones'));
     } finally {
-      setLoading(false);
+      if (!guard.isLeaving()) setLoading(false);
     }
   }
 
@@ -298,7 +298,7 @@
           <td style="text-align:right">${formatCLP(row.CtTotLinea || 0)}</td>
         </tr>
       `).join('');
-    } catch (err) {
+    } catch (err) { if (guard.isLeaving() || err.name === 'AbortError') return;
       console.error('[abrirDetalle]', err);
       tbody.innerHTML = '<tr class="tabla-empty"><td colspan="8">No se pudo cargar el detalle</td></tr>';
     }

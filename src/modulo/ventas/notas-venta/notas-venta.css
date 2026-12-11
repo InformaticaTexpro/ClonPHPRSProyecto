@@ -1,0 +1,72 @@
+.nv-pages { display:flex; align-items:center; justify-content:flex-end; flex-wrap:wrap; gap:.75rem; padding:1rem; }
+.nv-pages button:disabled { opacity:.5; cursor:default; }
+.nv-estado { display:inline-block; padding:.2rem .5rem; border-radius:1rem; font-size:.75rem; font-weight:600; background:#e8edf4; color:#263754; }
+.nv-estado--A { background:#deefe6; color:#13572e; }
+.nv-estado--C { background:#e1ecfb; color:#244a7e; }
+.nv-estado--N { background:#fae3e4; color:#8d252b; }
+.nv-estado--P { background:#fff0ce; color:#754609; }
+.notas-venta-page #sidebarNav { overflow-anchor:none; }
+.notas-venta-page .cotizaciones-welcome { flex-direction:column; }
+.notas-venta-page .nv-filtros {
+  display:grid; width:100%; margin-left:0; text-align:left; align-items:end;
+  grid-template-columns:repeat(2,minmax(0,1fr)) minmax(0,1.35fr) minmax(0,1fr);
+}
+.nv-filtro { display:grid; gap:.25rem; min-width:0; font-size:.8rem; font-weight:600; }
+.nv-filtros .nv-filtro :is(.filtro-select,.tabla-busqueda) { width:100%; min-width:0; margin:0; }
+.nv-filtro-acciones { display:flex; grid-column:span 2; justify-content:flex-start; flex-wrap:wrap; gap:.5rem; }
+.nv-cliente { position:relative; }
+.nv-clientes {
+  position:absolute; z-index:4; inset:100% auto auto 0; width:max-content; min-width:100%;
+  max-width:min(24rem,75vw); max-height:14rem; overflow:auto; padding:.25rem; margin:.25rem 0 0;
+  border:1px solid var(--color-gray-mid,#c7cbd6); border-radius:.6rem; background:#fff;
+  list-style:none; box-shadow:0 .5rem 1rem rgba(15,23,42,.12);
+}
+.nv-clientes li { padding:.55rem .65rem; cursor:pointer; overflow-wrap:anywhere; }
+.nv-clientes li:hover,.nv-clientes [aria-selected="true"] { background:#def6ee; }
+.notas-venta-page th [data-orden] {
+  padding:0; border:0; background:none; color:inherit; font:inherit; text-align:inherit; cursor:pointer;
+}
+.notas-venta-page th [data-orden] span { display:inline-block; min-width:.8em; }
+@media (max-width:1100px) {
+  .notas-venta-page .nv-filtros { grid-template-columns:repeat(2,minmax(0,1fr)); }
+}
+.nv-main { position:relative; isolation:isolate; }
+.nv-loading {
+  position:absolute; inset:0; z-index:5; display:none;
+  place-items:start center; padding:clamp(3rem,12vh,8rem) 1rem 1rem;
+  background:rgba(244,246,250,.72); backdrop-filter:blur(3px);
+}
+.nv-loading.is-open { display:grid; }
+.nv-loading__panel {
+  display:grid; justify-items:center; gap:.5rem; max-width:100%; padding:1rem 1.25rem;
+  border:1px solid var(--color-gray-mid,#c7cbd6); border-radius:.9rem;
+  background:#fff; color:var(--color-black,#1a1d23); text-align:center;
+  box-shadow:0 .5rem 1.5rem rgba(15,23,42,.12);
+}
+.nv-loading__panel span { font-size:.85rem; }
+.nv-loading__spinner {
+  width:1.75rem; height:1.75rem; border:.2rem solid #d4eee6; border-top-color:#168069;
+  border-radius:50%; animation:nv-spin .8s linear infinite;
+}
+@keyframes nv-spin { to { transform:rotate(1turn); } }
+@media (prefers-reduced-motion:reduce) { .nv-loading__spinner { animation:none; } }
+.cotizaciones-modal__panel { max-height:calc(100dvh - 2rem); overflow:auto; }
+.notas-venta-page .cotizaciones-modal__header { padding:.75rem 1rem; }
+.notas-venta-page .cotizaciones-modal__header .tabla-titulo { font-size:1.05rem; }
+.notas-venta-page .cotizaciones-modal__summary { padding:.65rem 1rem; gap:.5rem .75rem; }
+.notas-venta-page .cotizaciones-modal__summary strong { font-size:.85rem; overflow-wrap:anywhere; }
+@media (400px <= width <= 760px) {
+  .notas-venta-page .cotizaciones-modal__summary { grid-template-columns:repeat(2,minmax(0,1fr)); }
+}
+.nv-modal-section { min-width:0; padding:.7rem 1rem; border-top:1px solid var(--color-gray-light,#e8eaf0); }
+.nv-modal-section h4 { margin:0 0 .5rem; font-size:.9rem; }
+.nv-modal-section .cotizaciones-modal__table { margin:0; width:100%; }
+.nv-documentos { display:flex; flex-wrap:wrap; gap:.5rem; margin:0; padding:0 1rem .65rem; }
+.nv-documentos div { min-width:7rem; padding:.4rem .65rem; border-radius:.5rem; background:#edf4f8; }
+.nv-documentos dt { font-size:.7rem; text-transform:uppercase; }
+.nv-documentos dd { margin:0; font-size:.85rem; font-weight:700; }
+.nv-documentos dd span { display:block; }
+#nvResumen { text-transform:uppercase; }
+#modalObservacion { margin:0; overflow-wrap:anywhere; white-space:pre-wrap; }
+.cotizaciones-modal.nv-detail-loading { pointer-events:none; }
+.nv-detail-loading .cotizaciones-modal__panel { pointer-events:auto; }

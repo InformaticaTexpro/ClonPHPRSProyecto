@@ -8,6 +8,7 @@ final class VentasPropiasAccess
     public const HISTORIAL = 'historial_cliente';
     public const SOLICITUDES = 'ventas_clientes_prospectos';
     public const COTIZACIONES = 'ventas_cotizaciones';
+    public const NOTAS_VENTA = 'ventas_notas_venta';
     public const DEVOLUCIONES = 'ventas_devoluciones';
 
     private static array $scope = [];

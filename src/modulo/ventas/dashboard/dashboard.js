@@ -20,6 +20,7 @@
  */
 
 (function () {
+  const guard = window.VentasRequestGuard;
 
   const API        = '/api/dashboard';
   const API_CART   = '/api/cartera';
@@ -363,11 +364,10 @@
   async function verificarSesion() {
     if (!token()) { window.location.href = '../../varios/login/index.html'; return null; }
     try {
-      const res  = await fetch('/api/auth/me', { headers:{ Authorization:`Bearer ${token()}` } });
-      const data = await res.json();
+      const {response: res, data} = await guard.json('/api/auth/me', { headers:{ Authorization:`Bearer ${token()}` } });
       if (!res.ok || !data.ok) { window.location.href = '../../varios/login/index.html'; return null; }
       return data.user;
-    } catch { window.location.href = '../../varios/login/index.html'; return null; }
+    } catch { if (guard.isLeaving()) return null; window.location.href = '../../varios/login/index.html'; return null; }
   }
 
   // ── Sidebar ──────────────────────────────────────────────────────────────────────────────────
@@ -503,8 +503,7 @@
   // ── KPIs ──────────────────────────────────────────────────────────────────────────────────
   async function cargarResumen() {
     try {
-      const res  = await fetch(`${API}/resumen?${new URLSearchParams(getParams())}`, { headers:{ Authorization:`Bearer ${token()}` } });
-      const data = await res.json();
+      const {response: res, data} = await guard.json(`${API}/resumen?${new URLSearchParams(getParams())}`, { headers:{ Authorization:`Bearer ${token()}` } });
       if (!data.ok) throw new Error(data.error);
       const { totalVentas, meta, progreso, pctDescuentoGlobal } = data;
       setText('kpiTotalVentas', formatCLP(totalVentas));
@@ -518,7 +517,7 @@
         fill.style.width      = `${pct}%`;
         fill.style.background = progreso >= 100 ? 'var(--color-primary)' : progreso >= 70 ? 'var(--color-accent)' : 'var(--color-danger)';
       }
-    } catch (err) {
+    } catch (err) { if (guard.isLeaving() || err.name === 'AbortError') return;
       console.error('[cargarResumen]', err);
       reportarFalloDashboard('No se pudo cargar el resumen del dashboard', err);
     }
@@ -700,12 +699,11 @@
 
   async function cargarCotizacionesDashboard() {
     try {
-      const res = await fetch(`${apiCotizacionesDashboard()}/resumen?${new URLSearchParams(getParams())}`, { headers:{ Authorization:`Bearer ${token()}` } });
-      const data = await res.json();
+      const {response: res, data} = await guard.json(`${apiCotizacionesDashboard()}/resumen?${new URLSearchParams(getParams())}`, { headers:{ Authorization:`Bearer ${token()}` } });
       if (!data.ok) throw new Error(data.error);
       cotizacionesResumen = data;
       renderCotizacionesResumen();
-    } catch (err) {
+    } catch (err) { if (guard.isLeaving() || err.name === 'AbortError') return;
       console.error('[cargarCotizacionesDashboard]', err);
       reportarFalloDashboard('No se pudieron cargar las cotizaciones', err);
     }
@@ -899,10 +897,9 @@
     }
 
     try {
-      const res = await fetch(`${API}/guias-despacho/detalle/${encodeURIComponent(folio)}?${new URLSearchParams(getCarteraParams())}`, {
+      const {response: res, data} = await guard.json(`${API}/guias-despacho/detalle/${encodeURIComponent(folio)}?${new URLSearchParams(getCarteraParams())}`, {
         headers: { Authorization: `Bearer ${token()}` },
       });
-      const data = await res.json();
       if (!res.ok || !data.ok) {
         throw new Error(data.error || 'No se pudo cargar el detalle de la guia');
       }
@@ -910,7 +907,7 @@
       if (guiasDespachoDetalleActivo === key) {
         renderGuiasDespachoDetalleModal(data, folio);
       }
-    } catch (err) {
+    } catch (err) { if (guard.isLeaving() || err.name === 'AbortError') return;
       console.error('[abrirDetalleGuia]', err);
       if (guiasDespachoDetalleActivo !== key) return;
       tbody.innerHTML = '<tr class="tabla-empty"><td colspan="5">No fue posible cargar el detalle de la guia.</td></tr>';
@@ -1025,10 +1022,9 @@
     if (monto) monto.textContent = '—';
 
     try {
-      const res = await fetch(`${API}/guias-despacho?${new URLSearchParams(getCarteraParams())}`, {
+      const {response: res, data} = await guard.json(`${API}/guias-despacho?${new URLSearchParams(getCarteraParams())}`, {
         headers: { Authorization: `Bearer ${token()}` },
       });
-      const data = await res.json();
       if (!res.ok || !data.ok) {
         throw new Error(data.error || 'No se pudieron cargar las guías de despacho');
       }
@@ -1042,7 +1038,7 @@
       if (!guias.length && tbody) {
         tbody.innerHTML = '<tr class="tabla-empty"><td colspan="6">Sin guías de despacho para el período seleccionado</td></tr>';
       }
-    } catch (err) {
+    } catch (err) { if (guard.isLeaving() || err.name === 'AbortError') return;
       console.error('[cargarGuiasDespachoDashboard]', err);
       guiasDespachoResumen = { periodo: getCarteraParams(), resumen: { total_folios: 0, total_monto: 0 }, guias: [] };
       if (tbody) {
@@ -1063,8 +1059,7 @@
     modal.setAttribute('aria-hidden', 'false');
     tbody.innerHTML = '<tr class="tabla-empty"><td colspan="8">Cargando...</td></tr>';
     try {
-      const res = await fetch(`${apiCotizacionesDashboard()}/detalle/${encodeURIComponent(cotNum)}`, { headers:{ Authorization:`Bearer ${token()}` } });
-      const data = await res.json();
+      const {response: res, data} = await guard.json(`${apiCotizacionesDashboard()}/detalle/${encodeURIComponent(cotNum)}`, { headers:{ Authorization:`Bearer ${token()}` } });
       if (!res.ok || !data.ok) throw new Error(data.error || 'No se pudo cargar el detalle');
       const cot = data.cotizacion || {};
       setText('modalCotizacionDashboardTitulo', `Cotización ${cot.CotNum || cotNum}`);
@@ -1091,7 +1086,7 @@
           <td style="text-align:right">${formatCLP(row.CtTotLinea || 0)}</td>
         </tr>
       `).join('');
-    } catch (err) {
+    } catch (err) { if (guard.isLeaving() || err.name === 'AbortError') return;
       console.error('[abrirDetalleCotizacion]', err);
       tbody.innerHTML = '<tr class="tabla-empty"><td colspan="8">No se pudo cargar el detalle</td></tr>';
     }
@@ -1104,8 +1099,7 @@
     try {
       const { mes, anio } = getParams();
       setText('graficoTitulo', `Evolución Mensual — ${MESES_NOMBRE[Number(mes) - 1]} ${anio}`);
-      const res  = await fetch(`${API}/evolucion?${new URLSearchParams({ mes, anio })}`, { headers:{ Authorization:`Bearer ${token()}` } });
-      const data = await res.json();
+      const {response: res, data} = await guard.json(`${API}/evolucion?${new URLSearchParams({ mes, anio })}`, { headers:{ Authorization:`Bearer ${token()}` } });
       if (!data.ok) throw new Error(data.error);
       const labels = data.evolucion.map(e => MESES_LABEL[e.mes - 1]);
       const ventas = data.evolucion.map(e => e.ventas);
@@ -1150,7 +1144,7 @@
           }
         }
       });
-    } catch (err) {
+    } catch (err) { if (guard.isLeaving() || err.name === 'AbortError') return;
       console.error('[cargarGrafico]', err);
       reportarFalloDashboard('No se pudo cargar la evolución mensual', err);
     }
@@ -1160,8 +1154,7 @@
   async function cargarVendedores() {
     try {
       renderVendedoresVacios();
-      const res  = await fetch(`${API}/vendedores?${new URLSearchParams(getParams())}`, { headers:{ Authorization:`Bearer ${token()}` } });
-      const data = await res.json();
+      const {response: res, data} = await guard.json(`${API}/vendedores?${new URLSearchParams(getParams())}`, { headers:{ Authorization:`Bearer ${token()}` } });
       const tbody = document.getElementById('tbodyVendedores');
       if (!tbody) return;
       if (!data.ok || !Array.isArray(data.vendedores) || !data.vendedores.length) {
@@ -1189,7 +1182,7 @@
         ? Number(totales.pctDescuento)
         : (sumLista > 0 ? Math.round((1 - sumVentas / sumLista) * 10000) / 100 : null);
       renderVendedoresFooter(sumVentas, sumLista, descuento);
-    } catch (err) {
+    } catch (err) { if (guard.isLeaving() || err.name === 'AbortError') return;
       console.error('[cargarVendedores]', err);
       reportarFalloDashboard('No se pudo cargar la tabla de vendedores', err);
     }
@@ -1199,15 +1192,14 @@
   async function cargarVentasCompartidasRecibidas() {
     try {
       renderVentasCompartidasRecibidasEmpty('Cargando...');
-      const res = await fetch(`${API}/ventas-compartidas-resumen?${new URLSearchParams(getParams())}`, { headers:{ Authorization:`Bearer ${token()}` } });
-      const data = await res.json();
+      const {response: res, data} = await guard.json(`${API}/ventas-compartidas-resumen?${new URLSearchParams(getParams())}`, { headers:{ Authorization:`Bearer ${token()}` } });
       if (!data.ok) throw new Error(data.error || 'Error al cargar el resumen de ventas compartidas');
       ventasCompartidasRecibidas = {
         rows: Array.isArray(data.ventasCompartidasRecibidas) ? data.ventasCompartidasRecibidas : [],
         totales: data.totales || { folios: 0, monto: 0 },
       };
       renderVentasCompartidasRecibidas();
-    } catch (err) {
+    } catch (err) { if (guard.isLeaving() || err.name === 'AbortError') return;
       console.error('[cargarVentasCompartidasRecibidas]', err);
       ventasCompartidasRecibidas = { rows: [], totales: { folios: 0, monto: 0 } };
       renderVentasCompartidasRecibidasEmpty('No se pudieron cargar las ventas compartidas recibidas.');
@@ -1225,15 +1217,14 @@
 
     try {
       renderVentasCompartidasEntregadasEmpty('Cargando...');
-      const res = await fetch(`${API}/ventas-compartidas-entregadas-resumen?${new URLSearchParams(getParams())}`, { headers:{ Authorization:`Bearer ${token()}` } });
-      const data = await res.json();
+      const {response: res, data} = await guard.json(`${API}/ventas-compartidas-entregadas-resumen?${new URLSearchParams(getParams())}`, { headers:{ Authorization:`Bearer ${token()}` } });
       if (!data.ok) throw new Error(data.error || 'Error al cargar las ventas compartidas entregadas');
       ventasCompartidasEntregadas = {
         rows: Array.isArray(data.ventasCompartidasEntregadas) ? data.ventasCompartidasEntregadas : [],
         totales: data.totales || { folios: 0, monto: 0 },
       };
       renderVentasCompartidasEntregadas();
-    } catch (err) {
+    } catch (err) { if (guard.isLeaving() || err.name === 'AbortError') return;
       console.error('[cargarVentasCompartidasEntregadas]', err);
       ventasCompartidasEntregadas = { rows: [], totales: { folios: 0, monto: 0 } };
       renderVentasCompartidasEntregadasEmpty('No se pudieron cargar las ventas compartidas entregadas.');
@@ -1247,13 +1238,12 @@
     try {
       const params = new URLSearchParams(getParams());
       params.set('include_compartidas', '1');
-      const res  = await fetch(`${API}/ventas-mes?${params.toString()}`, { headers:{ Authorization:`Bearer ${token()}` } });
-      const data = await res.json();
+      const {response: res, data} = await guard.json(`${API}/ventas-mes?${params.toString()}`, { headers:{ Authorization:`Bearer ${token()}` } });
       if (!data.ok) throw new Error(data.error);
       ventasMesData = data.ventas || [];
       poblarFiltroVendedor(ventasMesData);
       aplicarFiltrosVentasMes();
-    } catch (err) {
+    } catch (err) { if (guard.isLeaving() || err.name === 'AbortError') return;
       console.error('[cargarVentasMes]', err);
       reportarFalloDashboard('No se pudo cargar las ventas del mes', err);
     }
@@ -1330,8 +1320,7 @@
     overlay.setAttribute('aria-hidden','false');
     document.body.style.overflow = 'hidden';
     try {
-      const res  = await fetch(`/api/ventas/detalle/${folio}`, { headers:{ Authorization:`Bearer ${token()}` } });
-      const data = await res.json();
+      const {response: res, data} = await guard.json(`/api/ventas/detalle/${folio}`, { headers:{ Authorization:`Bearer ${token()}` } });
       if (!res.ok || !data.ok) { tbody.innerHTML = '<tr><td colspan="8" style="text-align:center;color:var(--color-danger)">⚠️ Error</td></tr>'; return; }
       if (!data.detalle?.length) { tbody.innerHTML = '<tr><td colspan="8" style="text-align:center">Sin líneas</td></tr>'; return; }
       const d0 = data.detalle[0] || {};
@@ -1351,7 +1340,7 @@
           <td style="text-align:right">${formatPctDescuento(l.dcto ?? l.Dcto)}</td>
         </tr>`).join('');
       setText('modalTotalValor', formatCLP(total));
-    } catch(err) { console.error('[abrirDetalle]',err); tbody.innerHTML = '<tr><td colspan="8" style="text-align:center;color:var(--color-danger)">&#x26A0;&#xFE0F; Error</td></tr>'; }
+    } catch (err) { if (guard.isLeaving() || err.name === 'AbortError') return; console.error('[abrirDetalle]',err); tbody.innerHTML = '<tr><td colspan="8" style="text-align:center;color:var(--color-danger)">&#x26A0;&#xFE0F; Error</td></tr>'; }
   }
 
   function cerrarModal() {
@@ -1365,8 +1354,7 @@
   // ── CARTERA DE CLIENTES ───────────────────────────────────────────────────────────────────
   async function cargarCartera() {
     try {
-      const res  = await fetch(`${API_CART}?${new URLSearchParams(getCarteraParams())}`, { headers:{ Authorization:`Bearer ${token()}` } });
-      const data = await res.json();
+      const {response: res, data} = await guard.json(`${API_CART}?${new URLSearchParams(getCarteraParams())}`, { headers:{ Authorization:`Bearer ${token()}` } });
       if (!data.ok) throw new Error(data.error || 'Error cartera');
 
       const total      = data.TotalClientes      ?? data.totalClientes      ?? null;
@@ -1400,7 +1388,7 @@
         const lista = document.getElementById(`lista${capitalize(tipo)}`);
         if (lista && !lista.hidden) renderCartaTipo(tipo);
       });
-    } catch (err) {
+    } catch (err) { if (guard.isLeaving() || err.name === 'AbortError') return;
       console.error('[cargarCartera]', err);
       reportarFalloDashboard('No se pudo cargar la cartera de clientes', err);
       ['countTotal','countActivo','countInactivo','countNuevo','countRecuperado','countActivoMes']
@@ -1453,8 +1441,7 @@
     const card = document.getElementById('kpiConcursoCard');
     try {
       const params = getParams();
-      const res = await fetch(`${API}/concurso-puntaje?${new URLSearchParams({ ...params, historial: '1' })}`, { headers:{ Authorization:`Bearer ${token()}` } });
-      const data = await res.json();
+      const {response: res, data} = await guard.json(`${API}/concurso-puntaje?${new URLSearchParams({ ...params, historial: '1' })}`, { headers:{ Authorization:`Bearer ${token()}` } });
       if (!data.ok) throw new Error(data.error || 'Error al cargar puntaje');
       const visible = data.visible === true || data.activo === true;
       const historyPanel = document.getElementById('kpiConcursoHistorialPanel');
@@ -1468,7 +1455,7 @@
       setText('kpiConcursoPeriodo', `${MESES_NOMBRE[params.mes - 1]} ${params.anio}`);
       setText('kpiConcursoPuntos', Number(data.puntosMes ?? data.puntos ?? 0).toLocaleString('es-CL', { maximumFractionDigits: 2 }));
       renderDetalleConcurso(data);
-    } catch (err) {
+    } catch (err) { if (guard.isLeaving() || err.name === 'AbortError') return;
       console.error('[cargarPuntajeConcurso]', err);
       if (card) card.hidden = true;
       const historyPanel = document.getElementById('kpiConcursoHistorialPanel');
@@ -1536,13 +1523,12 @@
     body.innerHTML = '<p role="status">Cargando resultados oficiales…</p>';
     if (!dialog.open) dialog.showModal();
     try {
-      const res = await fetch(`${API}/concurso-ranking?${new URLSearchParams({ anio: '2026', mes })}`, { headers: { Authorization: `Bearer ${token()}` } });
-      const data = await res.json();
+      const {response: res, data} = await guard.json(`${API}/concurso-ranking?${new URLSearchParams({ anio: '2026', mes })}`, { headers: { Authorization: `Bearer ${token()}` } });
       if (dialog.dataset.mes !== String(mes)) return;
       if (!res.ok || !data.ok) throw new Error(data.error || 'No se pudieron cargar los resultados.');
       body.innerHTML = data.tramos.map(group => `<section class="concurso-ranking-grupo"><h3>${group.tramo === 'SIN META' ? 'Sin meta' : `Tramo ${escHtml(group.tramo)}`}</h3>
         <table><thead><tr><th scope="col">Vendedor</th><th scope="col">Tramo</th><th scope="col">Total mes</th></tr></thead><tbody>${group.vendedores.length ? group.vendedores.map(row => `<tr><td>${escHtml(row.vendedor)}</td><td>${escHtml(row.tramo)}</td><td>${Number(row.totalMes).toLocaleString('es-CL', { maximumFractionDigits: 2 })}</td></tr>`).join('') : '<tr><td colspan="3">Sin vendedores en este tramo.</td></tr>'}</tbody></table></section>`).join('');
-    } catch (error) {
+    } catch (error) { if (guard.isLeaving() || error.name === 'AbortError') return;
       if (dialog.dataset.mes !== String(mes)) return;
       body.innerHTML = `<p role="alert">${escHtml(error.message || 'No se pudieron cargar los resultados.')}</p>`;
     }
@@ -1568,11 +1554,11 @@
           apiBase: '/api/dashboard/concurso-detalle',
           params: getParams(),
         });
-      } catch (error) {
+      } catch (error) { if (guard.isLeaving() || error.name === 'AbortError') return;
         console.error('[ConcursoDetalleModal]', error);
         mostrarEstado(error.message || 'No se pudo abrir el detalle del concurso.', 'error');
       } finally {
-        setLoading(false);
+        if (!guard.isLeaving()) setLoading(false);
       }
     });
     toggle.dataset.bound = '1';
@@ -1717,8 +1703,7 @@
 
   async function cargarGraficoClientes() {
     try {
-      const res  = await fetch(`${API}/categorias-vendedor?${new URLSearchParams(getParams())}`, { headers:{ Authorization:`Bearer ${token()}` } });
-      const data = await res.json();
+      const {response: res, data} = await guard.json(`${API}/categorias-vendedor?${new URLSearchParams(getParams())}`, { headers:{ Authorization:`Bearer ${token()}` } });
       const tabsEl = document.getElementById('tortaVendedorTabs');
       if (!data.ok || !data.vendedores.length) {
         if (tabsEl) tabsEl.style.display = 'none';
@@ -1761,7 +1746,7 @@
         }
         renderGraficoClientesDistribucion(datosTotal);
       }
-    } catch (err) {
+    } catch (err) { if (guard.isLeaving() || err.name === 'AbortError') return;
       console.error('[cargarGraficoClientes]', err);
       reportarFalloDashboard('No se pudo cargar la distribución por categoría', err);
     }
@@ -1770,8 +1755,7 @@
   // ── Clientes por vendedor ─────────────────────────────────────────────────────────────────
   async function cargarClientesResumen() {
     try {
-      const res  = await fetch(`${API}/clientes-resumen?${new URLSearchParams(getParams())}`, { headers:{ Authorization:`Bearer ${token()}` } });
-      const data = await res.json();
+      const {response: res, data} = await guard.json(`${API}/clientes-resumen?${new URLSearchParams(getParams())}`, { headers:{ Authorization:`Bearer ${token()}` } });
       const tbody = document.getElementById('tbodyClientesResumen');
       if (!tbody) return;
       if (!data.ok || !data.clientes.length) {
@@ -1787,7 +1771,7 @@
         const totalPeriodo = data.clientes.reduce((s, c) => s + (c.totalClientesPeriodo || 0), 0);
         tfoot.innerHTML = `<tr><td><strong>Total</strong></td><td></td><td style="text-align:right"><strong>${totalPeriodo.toLocaleString('es-CL')}</strong></td></tr>`;
       }
-    } catch (err) {
+    } catch (err) { if (guard.isLeaving() || err.name === 'AbortError') return;
       console.error('[cargarClientesResumen]', err);
       reportarFalloDashboard('No se pudo cargar el resumen de clientes', err);
     }
@@ -1812,10 +1796,10 @@
         cargarGraficoClientes(),
         cargarClientesResumen()
       ]);
-    } catch(err) {
+    } catch (err) { if (guard.isLeaving() || err.name === 'AbortError') return;
       console.error('[cargarTodo]', err);
     } finally {
-      ocultarCarga();
+      if (!guard.isLeaving()) ocultarCarga();
     }
   }
 
