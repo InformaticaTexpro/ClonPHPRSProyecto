@@ -26,7 +26,7 @@ function resolve_login_route(array $user): string
             'orden' => (int)($menu['orden'] ?? 0),
             'nombre' => trim((string)($menu['nombre'] ?? '')),
         ];
-    }, $user['menus'] ?? []), static fn(array $menu): bool => $menu['url'] !== ''));
+    }, $user['menus'] ?? []), static fn(array $menu): bool => $menu['url'] !== '' && $menu['codigo'] !== 'facturacion'));
 
     $preferidas = [
         'ventas' => '/src/modulo/ventas/dashboard/index.html',
@@ -37,7 +37,8 @@ function resolve_login_route(array $user): string
         'gerencia' => '/src/modulo/gerencia/dashboard-comercial/index.html',
         'produccion' => '/src/modulo/produccion/produccion/index.html',
         'bodega' => '/src/modulo/bodega/bodega/index.html',
-        'facturacion' => '/src/modulo/facturacion/facturacion/index.html',
+        'facturacion' => '/src/modulo/gerencia/comercial/control-muestras/index.html',
+        'aerosoles' => '/src/modulo/gerencia/comercial/control-muestras/index.html',
         'rrhh' => '/src/modulo/rrhh/rrhh/index.html',
         'recursos_humanos' => '/src/modulo/rrhh/rrhh/index.html',
         'general' => '/src/modulo/general/general/index.html',
@@ -51,11 +52,13 @@ function resolve_login_route(array $user): string
         'admin' => '/src/modulo/admin/admin/index.html',
     ];
 
-    $area = normalize_login_area((string)($user['area'] ?? ''));
+    $area = DevolucionesAccess::esAreaFacturacion($user) ? 'facturacion'
+        : normalize_login_area((string)($user['area'] ?? ''));
     $preferida = $preferidas[$area] ?? null;
+    $codigoMuestras = in_array($area, ['facturacion', 'aerosoles'], true) ? $area . '_control_muestras' : null;
     if ($preferida) {
         foreach ($menus as $menu) {
-            if ($menu['url'] === $preferida) {
+            if ($menu['url'] === $preferida && ($codigoMuestras === null || $menu['codigo'] === $codigoMuestras)) {
                 return $preferida;
             }
         }

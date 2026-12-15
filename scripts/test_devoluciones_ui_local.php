@@ -137,8 +137,9 @@ let filtroSolicitado;
 window.fetch = async (url, options) => {
   const solicitudUrl = new URL(url, 'http://localhost');
   if (solicitudUrl.pathname === '/api/auth/me' && ACCESO) {
-    const menus = ACCESO.status===200 ? [menuDev,menuGeneral] : [menuGeneral];
-    return new Response(JSON.stringify({ok:true,user:{nombre:'Usuario TEST',menus},allMenus:menus}),{headers:{'Content-Type':'application/json'}});
+    const menus = ACCESO.explicito ? [menuDev,menuGeneral] : [menuGeneral];
+    return new Response(JSON.stringify({ok:true,user:{nombre:'Usuario TEST',is_admin:Number(ACCESO.explicito),menus},
+      allMenus:[menuDev,menuGeneral]}),{headers:{'Content-Type':'application/json'}});
   }
   const ruta = solicitudUrl.pathname.replace('/api/devoluciones','');
   const scopeSolicitado = solicitudUrl.searchParams.get('scope');
@@ -247,16 +248,11 @@ $asserts = <<<'JS'
     if (ACCESO) {
       await esperar(()=>q('#sidebarNav a[href="'+menuGeneral.url+'"]'),'menú general disponible');
       const enlace = q('#sidebarNav a[title="Devoluciones"]');
-      if (ACCESO.status === 403) {
-        await esperar(()=>el('estado-acceso').textContent.includes('no tiene acceso'),'403 desde URL directa');
-        verificar(!enlace,'sidebar sin Devoluciones para Ventas');
-        verificar(!el('puerta').hidden && el('bandeja').hidden && el('detalle').hidden,'403 oculta todos los datos del módulo');
-        verificar(lecturasBandeja===0,'403 evita consultar la bandeja');
-      } else {
-        await esperar(()=>!el('bandeja').hidden && lecturasBandeja===1,'bandeja de Administración');
-        verificar(enlace?.getAttribute('href')===menuDev.url,'sidebar permite Devoluciones para Administración');
-        verificar(el('puerta').hidden && !el('bandeja').hidden,'Administración ve la bandeja');
-      }
+      await esperar(()=>el('estado-acceso').textContent.includes('no tiene acceso'),'403 desde URL directa');
+      verificar(enlace?.classList.contains('is-locked') && enlace.getAttribute('href').includes('sin-acceso'),
+        'Devoluciones sigue visible y bloqueado en el catálogo');
+      verificar(!el('puerta').hidden && el('bandeja').hidden && el('detalle').hidden,'403 oculta todos los datos del módulo');
+      verificar(lecturasBandeja===0,'403 evita consultar la bandeja');
     } else {
     await esperar(()=>!el('bandeja').hidden && el('resultados').textContent,'bandeja');
     const contextoActual = document.body.dataset.devolucionesContexto;
@@ -469,7 +465,7 @@ $fact = file_get_contents($raiz . '/src/modulo/facturacion/facturacion/facturaci
 $sidebar = file_get_contents($raiz . '/src/assets/js/app-sidebar.js');
 $escenarios = [['facturacion', 1440], ['facturacion', 900], ['facturacion', 500],
     ['ventas', 1440], ['ventas', 500], ['bodega', 900], ['bodega', 500], ['laboratorio', 1440], ['laboratorio', 500],
-    ['facturacion', 1440, ['perfil'=>'administracion','status'=>200]], ['ventas', 1440, ['perfil'=>'ventas','status'=>403]]];
+    ['facturacion', 1440, ['perfil'=>'administracion','status'=>403,'explicito'=>true]], ['ventas', 1440, ['perfil'=>'ventas','status'=>403]]];
 foreach ($escenarios as $escenario) {
     [$area, $ancho] = $escenario;
     $acceso = $escenario[2] ?? null;

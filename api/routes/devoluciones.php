@@ -5,6 +5,9 @@ return static function (string $method, string $path, array $query, array $body,
     $service = $services['devoluciones'];
     try {
         $actor = require_current_user(false);
+        if (!DevolucionesAccess::habilitada()) {
+            throw new RuntimeException('Sin permiso para acceder a Devoluciones.', 403);
+        }
         $scope = $service->validarScope($actor, $query['scope'] ?? null);
         if ($method === 'GET' && $path === '/contexto') json_response(['ok' => true, 'datos' => $service->contexto($actor, $scope)]);
         if ($method === 'GET' && $path === '/catalogos') json_response(['ok' => true, 'datos' => $service->catalogos($actor)]);

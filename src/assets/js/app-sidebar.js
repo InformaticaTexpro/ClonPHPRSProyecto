@@ -24,6 +24,10 @@
   const VENTAS_SOLICITUDES_CP_URL = '/src/modulo/ventas/clientes-prospectos/index.html';
   const GERENCIA_VENDOR_SALES_URL = '/src/modulo/gerencia/comercial/ventas-vendedor/index.html';
   const GERENCIA_SAMPLE_CONTROL_URL = '/src/modulo/gerencia/comercial/control-muestras/index.html';
+  const FACTURACION_SAMPLE_CONTROL = 'facturacion_control_muestras';
+  const AEROSOLES_SAMPLE_CONTROL = 'aerosoles_control_muestras';
+  const SAMPLE_CONTROL_ALIASES = new Set([FACTURACION_SAMPLE_CONTROL, AEROSOLES_SAMPLE_CONTROL]);
+  const FACTURACION_URL_LEGADA = '/src/modulo/facturacion/facturacion/index.html';
   const GERENCIA_SALES_CONTEST_URL = '/src/modulo/gerencia/comercial/concurso-ventas/2026/index.html';
   const GERENCIA_SALES_CONTEST_LEGACY_URL = '/src/modulo/gerencia/comercial/concurso-ventas/index.html';
   const ADMIN_SALES_CONTEST_URL = '/src/modulo/admin/concurso-ventas/2026/index.html';
@@ -418,7 +422,8 @@
 
   function construirCatalogo(allMenus, esJefatura) {
     const catalogo = normalizarMenus(allMenus);
-    const map = new Map(catalogo.map(menu => [menu.url, menu]));
+    const aliasesMuestras = catalogo.filter(menu => SAMPLE_CONTROL_ALIASES.has(menu.codigo));
+    const map = new Map(catalogo.filter(menu => !SAMPLE_CONTROL_ALIASES.has(menu.codigo)).map(menu => [menu.url, menu]));
 
     if (esJefatura && !catalogo.some(menu => normalizarTexto(menu.grupo).toLowerCase() === 'ventas')) {
       map.set(VENTAS_DASHBOARD_URL, {
@@ -530,7 +535,7 @@
         });
     });
 
-    return Array.from(map.values());
+    return [...map.values(), ...aliasesMuestras];
   }
 
   function agruparMenus(menus) {
@@ -541,7 +546,6 @@
       if (!grupos.has(nombreGrupo)) {
         grupos.set(nombreGrupo, {
           nombre: nombreGrupo,
-          orden: Number.isFinite(menu.orden) ? menu.orden : 0,
           icono: GROUP_ICONS[nombreGrupo] || menu.icono || '📁',
           items: [],
         });
@@ -549,27 +553,16 @@
 
       const grupo = grupos.get(nombreGrupo);
       grupo.items.push(menu);
-      grupo.orden = Math.min(grupo.orden, Number.isFinite(menu.orden) ? menu.orden : 0);
       if (!grupo.icono && menu.icono) grupo.icono = menu.icono;
     });
 
-    const gruposOrdenados = Array.from(grupos.values())
+    const prioridadGrupo = nombre => nombre === 'General' ? 0 : nombre === 'Administración' ? 1 : 2;
+    return Array.from(grupos.values())
       .map(grupo => ({
         ...grupo,
         items: grupo.items.sort((a, b) => (a.orden - b.orden) || a.nombre.localeCompare(b.nombre, 'es')),
       }))
-      .sort((a, b) => (a.orden - b.orden) || a.nombre.localeCompare(b.nombre, 'es'));
-
-    const rrhhIndex = gruposOrdenados.findIndex(grupo => grupo.nombre === 'RRHH');
-    if (rrhhIndex >= 0) {
-      const [rrhh] = gruposOrdenados.splice(rrhhIndex, 1);
-      const produccionIndex = gruposOrdenados.findIndex(grupo => normalizarTexto(grupo.nombre).toLowerCase() === 'produccion');
-      const servicioIndex = gruposOrdenados.findIndex(grupo => normalizarTexto(grupo.nombre).toLowerCase() === 'servicio tecnico');
-      const destino = produccionIndex >= 0 ? produccionIndex + 1 : (servicioIndex >= 0 ? servicioIndex : gruposOrdenados.length);
-      gruposOrdenados.splice(destino, 0, rrhh);
-    }
-
-    return gruposOrdenados;
+      .sort((a, b) => (prioridadGrupo(a.nombre) - prioridadGrupo(b.nombre)) || a.nombre.localeCompare(b.nombre, 'es'));
   }
 
   function crearIndicePermisos(usuario) {
@@ -593,7 +586,8 @@
 
     const tieneCodigoPrincipal = (usuario?.vendedores || []).some(row =>
       String(row.cod_vendedor ?? '').trim() && String(row.tipo ?? '').trim().toUpperCase() === 'P');
-    const bloquearVentas = esJefatura && (!tieneCodigoPrincipal || !permitidos.some(menu => esMenuVentas(menu) && !esMenuSolicitudesCP(menu)));
+    const bloquearVentas = esJefatura && (!tieneCodigoPrincipal || !permitidos.some(menu =>
+      esMenuVentas(menu) && !esMenuSolicitudesCP(menu) && !esMenuDevoluciones(menu)));
     const esAdmin = Number(usuario?.is_admin) === 1;
     const esAdministracion = esAdmin || perfiles.some(perfil => (
       ['administracion', 'admin'].includes(normalizarTexto(perfil?.codigo ?? perfil).toLowerCase())
@@ -603,9 +597,10 @@
       codigos.add('jefatura_comercial');
       codigos.add('jefatura_comercial_ventas_vendedor');
       codigos.add('jefatura_comercial_historial');
+      codigos.add('gerencia_control_muestras');
     }
 
-    return { ids, codigos, urls, esJefatura, bloquearVentas };
+    return { ids, codigos, urls, esJefatura, bloquearVentas, area, usuarioId: usuario?.id ?? usuario?.sub };
   }
 
   function esMenuVentas(menu) {
@@ -618,21 +613,24 @@
       || /^\/src\/modulo\/(?:ventas|cobranza)\/clientes-prospectos(?:\/index\.html)?$/.test(menu?.url ?? '');
   }
 
+  function esMenuDevoluciones(menu) {
+    return menu?.codigo?.endsWith('_devoluciones')
+      || /^\/src\/modulo\/[^/]+\/devoluciones(?:\/|$)/.test(menu?.url ?? '');
+  }
+
   function tienePermiso(menu, indice) {
+    if (esMenuDevoluciones(menu)) return false;
+    if (menu.extra) return true;
     if (indice.esJefatura && esMenuSolicitudesCP(menu)) return false;
     if (indice.bloquearVentas && esMenuVentas(menu)) return false;
     return indice.ids.has(String(menu.id))
       || (menu.codigo && indice.codigos.has(menu.codigo))
       || (menu.permisoCodigo && indice.codigos.has(menu.permisoCodigo))
-      || indice.urls.has(menu.url);
+      || (menu.url !== GERENCIA_SAMPLE_CONTROL_URL && indice.urls.has(menu.url));
   }
 
   function itemActivo(item) {
     return rutaActual() === item.url;
-  }
-
-  function grupoActivo(grupo) {
-    return grupo.items.some(itemActivo);
   }
 
   function menuPorRuta(catalogo, pathname) {
@@ -692,10 +690,20 @@
   function validarAccesoPaginaActual(catalogo, usuario, indicePermisos) {
     const actual = rutaActual();
     if (!actual || actual === NO_ACCESS_URL) return;
+    if (actual === FACTURACION_URL_LEGADA && !indicePermisos.urls.has(actual)) {
+      window.location.href = urlSinAcceso({nombre:'Facturación'}, actual);
+      return;
+    }
 
-    const menuActual = menuPorRuta(catalogo, actual);
+    const menuActual = (actual === GERENCIA_SAMPLE_CONTROL_URL
+      ? catalogo.find(menu => menu.url === actual && tienePermiso(menu, indicePermisos))
+      : null) || menuPorRuta(catalogo, actual);
     if (indicePermisos.esJefatura && (esMenuSolicitudesCP(menuActual) || esMenuSolicitudesCP({url:actual}))) {
       window.location.href = urlSinAcceso(menuActual || {nombre:'Solicitudes C&P'}, actual);
+      return;
+    }
+    if (esMenuDevoluciones(menuActual) || esMenuDevoluciones({url: actual})) {
+      window.location.href = urlSinAcceso(menuActual || {nombre:'Devoluciones'}, actual);
       return;
     }
     if (indicePermisos.bloquearVentas && (actual.startsWith('/src/modulo/ventas/') || esMenuVentas(menuActual))) {
@@ -2003,7 +2011,7 @@
     }, true);
   }
 
-  function renderGrupo(grupo, indicePermisos, abierto, panelId) {
+  function renderGrupo(grupo, indicePermisos, abierto, panelId, esActivo) {
     const grupoTema = `nav-module--${normalizarTexto(grupo.nombre).toLowerCase().replace(/[^a-z0-9]+/g, '-') || 'default'}`;
     const configuracion = GROUP_SUBMENUS[grupo.nombre] || [];
     const codigosConfigurados = new Set(configuracion.flatMap(submenu => submenu.items.map(item => item.codigo)));
@@ -2017,11 +2025,11 @@
     const itemsDirectos = grupo.items.filter(item => !codigosConfigurados.has(item.codigo));
 
     const renderItem = item => {
-      const permitido = item.extra ? true : tienePermiso(item, indicePermisos);
+      const permitido = tienePermiso(item, indicePermisos);
       const href = permitido ? item.url : urlSinAcceso(item, rutaActual());
-      const activo = itemActivo(item);
+      const activo = esActivo(item);
       return `
-        <a class="nav-subitem ${activo ? 'active' : ''} ${permitido ? '' : 'is-locked'}" href="${href}" title="${escapeHtml(item.nombre)}"${activo ? ' aria-current="page"' : ''}>
+        <a class="nav-subitem ${activo ? 'active' : ''} ${permitido ? '' : 'is-locked'}" href="${href}" title="${escapeHtml(item.nombre)}"${activo ? ' aria-current="page"' : ''}${permitido && item.url === GERENCIA_SAMPLE_CONTROL_URL ? ` data-menu-muestras="${escapeHtml(item.codigo)}"` : ''}>
           ${renderIconMarkup(item.icono, '•', 'nav-item-icon')}
           <span class="nav-label">${item.nombre}</span>
           ${permitido ? '' : '<span class="nav-module-lock" title="Sin acceso">🔒</span>'}
@@ -2030,8 +2038,8 @@
     };
 
     const renderYearContainer = item => {
-      const active = itemActivo(item);
-      const permitido = item.extra ? true : tienePermiso(item, indicePermisos);
+      const active = esActivo(item);
+      const permitido = tienePermiso(item, indicePermisos);
       return `
         <div class="nav-subgroup ${active ? 'is-open' : ''}">
           <div class="nav-subgroup-row">
@@ -2050,9 +2058,9 @@
     };
 
     const renderSubmenu = submenu => {
-      const submenuAbierto = submenu.items.some(itemActivo);
+      const submenuAbierto = submenu.items.some(esActivo);
       const destino = submenu.items[0];
-      const permitido = submenu.items.some(item => item.extra ? true : tienePermiso(item, indicePermisos));
+      const permitido = submenu.items.some(item => tienePermiso(item, indicePermisos));
       const esConcurso = grupo.nombre === 'Gerencia' && submenu.id === 'comercial';
       return `
         <div class="nav-subgroup ${submenuAbierto ? 'is-open' : ''}">
@@ -2092,12 +2100,23 @@
     const nav = document.getElementById('sidebarNav');
     if (!nav) return;
 
-    const grupos = agruparMenus(catalogo.filter(menu =>
-      menu.grupo !== 'Jefatura Comercial' || tienePermiso(menu, indicePermisos)));
-    const activo = grupos.find(grupoActivo);
+    const visibles = catalogo.filter(menu => menu.codigo !== 'facturacion');
+    const grupos = agruparMenus(visibles);
+    const accesosMuestras = visibles.filter(menu => menu.url === GERENCIA_SAMPLE_CONTROL_URL && tienePermiso(menu, indicePermisos));
+    const claveMuestras = 'texpro_control_muestras_' + (indicePermisos.usuarioId ?? '');
+    let muestrasElegido;
+    if (rutaActual() === GERENCIA_SAMPLE_CONTROL_URL) {
+      try { muestrasElegido = sessionStorage.getItem(claveMuestras); } catch {}
+    }
+    const muestrasActivo = accesosMuestras.find(menu => menu.codigo === muestrasElegido)
+      || accesosMuestras.find(menu => menu.codigo === indicePermisos.area + '_control_muestras')
+      || accesosMuestras.find(menu => menu.codigo === FACTURACION_SAMPLE_CONTROL) || accesosMuestras[0];
+    const esActivo = item => itemActivo(item)
+      && (item.url !== GERENCIA_SAMPLE_CONTROL_URL || item.codigo === muestrasActivo?.codigo);
+    const activo = grupos.find(grupo => grupo.items.some(esActivo));
     const html = grupos.length ? `
       <span class="nav-section-title">MENÚ</span>
-      ${grupos.map((grupo, indice) => renderGrupo(grupo, indicePermisos, grupo === activo, `sidebar-panel-${indice}`)).join('')}
+      ${grupos.map((grupo, indice) => renderGrupo(grupo, indicePermisos, grupo === activo, `sidebar-panel-${indice}`, esActivo)).join('')}
     ` : '<div class="nav-empty">Sin menús activos</div>';
     if (menuRenderizado === html) return;
     let scrollTop = null;
@@ -2110,6 +2129,11 @@
     menuRenderizado = html;
     nav.innerHTML = html;
     if (scrollTop !== null && nav.scrollTop !== scrollTop) nav.scrollTop = scrollTop;
+    nav.querySelectorAll('[data-menu-muestras]').forEach(link => {
+      link.addEventListener('click', () => {
+        try { sessionStorage.setItem(claveMuestras, link.dataset.menuMuestras); } catch {}
+      });
+    });
 
     nav.querySelectorAll('button.nav-module-btn').forEach(btn => {
       btn.addEventListener('click', () => {

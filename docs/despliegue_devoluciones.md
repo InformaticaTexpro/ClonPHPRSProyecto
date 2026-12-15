@@ -113,14 +113,11 @@ En la ventana autorizada, repetir el respaldo y las comprobaciones de inventario
 Configurar el entorno de PHP del VPS antes de abrir el acceso.
 
 ```dotenv
-DEVOLUCIONES_ALLOWED_PROFILES=administracion,admin
 CLIENT_SOLICITUD_MAIL_ENABLED=true
 CLIENT_SOLICITUD_MAIL_TEST_MODE=false
 ```
 
-`DEVOLUCIONES_ALLOWED_PROFILES` acepta códigos de perfiles activos separados por comas, con espacios y mayúsculas opcionales. Basta con que la cuenta tenga un perfil de la lista. `is_admin` conserva el acceso administrativo. Los scopes, permisos de negocio y asociaciones activas de menú siguen aplicándose. Con una lista explícita, el campo `usuario.area` por sí solo no concede acceso. Verificar que las cuentas de cada área tengan el perfil y menú habilitados antes de incorporar el código a la lista.
-
-En LOCAL, dejar ausente o vacía la variable conserva el acceso por área existente. Para probar perfiles activos explícitos usar `administracion,admin,facturacion,gerencia,ventas,bodega,laboratorio`. Para habilitar un área posteriormente en VPS, agregar su código a la misma variable, recargar la configuración de PHP según el entorno y comprobar `/api/auth/me`, la URL directa y `/api/devoluciones/contexto` con una cuenta de esa área. El cambio de variable se puede revertir sin tocar MySQL.
+Devoluciones permanece temporalmente bloqueado en local y en VPS/producción como acceso interior en todos los módulos donde figura. La regla incluye a administradores y cuentas con permisos explícitos, cuyas asignaciones se conservan. Tras el despliegue y la verificación en VPS, la habilitación local por área se abordará en un cambio separado.
 
 Verificar el almacenamiento persistente de adjuntos. Si corresponde, fijar `DEVOLUCIONES_STORAGE_DIR` a un directorio privado fuera de la raíz web, con los permisos de lectura/escritura del proceso PHP y respaldado junto con MySQL. Mantener la cuenta Softland con acceso de solo lectura. Mantener las credenciales Graph del correo de C&P en la configuración del servidor y probar el envío únicamente en la ventana autorizada del despliegue.
 
@@ -128,5 +125,5 @@ Verificar el almacenamiento persistente de adjuntos. Si corresponde, fijar `DEVO
 
 - C&P: verificar creación, bandeja, historial, gestión y liberación según los roles y estados vigentes. Confirmar que Ventas queda fuera de la gestión global.
 - Correo C&P: confirmar que el envío inicial llega a los dos responsables actuales de Cobranzas y que el reenvío de una observada respeta sus preferencias. Comprobar que las respuestas que notifican llegan al vendedor originador registrado en la solicitud o ciclo. Mantener los correos desactivados durante los ensayos locales.
-- Devoluciones: verificar menú, URL directa, API y acceso a adjuntos con Administración/Admin e `is_admin`. Confirmar bloqueo de Facturación, Gerencia, Ventas, Bodega y Laboratorio con la allowlist inicial.
+- Devoluciones: verificar que todas las entradas del catálogo estén bloqueadas. Confirmar que el acceso directo, la API y los adjuntos se rechacen incluso para administradores y cuentas con permisos explícitos.
 - Softland: validar una consulta de solo lectura con la cuenta prevista y mantener el ERP fuera de cualquier migración.

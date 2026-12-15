@@ -120,7 +120,6 @@ document.addEventListener('DOMContentLoaded', async () => {
 const MODULOS = [
   { nombre: 'Ventas Asignadas', icon: '📊', url: '../../ventas/ventas/index.html',              area: ['ventas', 'gerencia'] },
   { nombre: 'Historial',        icon: '📋', url: '../../ventas/historial-cliente/index.html',  area: ['ventas', 'gerencia'] },
-  { nombre: 'Facturación',      icon: '🧾', url: '../../facturacion/facturacion/index.html',   area: ['facturacion', 'contabilidad', 'gerencia'] },
   { nombre: 'Bodega',           icon: '🏭', url: '../../bodega/bodega/index.html',              area: ['bodega', 'produccion', 'gerencia'] },
   { nombre: 'Producción',       icon: '⚙️', url: '../../produccion/produccion/index.html',     area: ['produccion', 'gerencia'] },
   { nombre: 'Serv. TEC',        icon: '🛠️', url: '../../servtecnico/servicio-tecnico/index.html', area: ['servicio-tecnico', 'servicio', 'gerencia'] },

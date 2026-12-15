@@ -219,7 +219,7 @@ final class AuthService
             'SELECT
                 m.id, m.codigo, m.nombre, m.url, m.icono, m.grupo, m.orden
              FROM menu m
-             WHERE m.activo = 1
+             WHERE m.activo = 1 AND m.codigo <> \'facturacion\'
              ORDER BY m.orden ASC, m.grupo ASC, m.nombre ASC'
         );
 
@@ -235,16 +235,15 @@ final class AuthService
             ];
         }, $perfiles), static fn ($perfil) => $perfil['id'] !== null));
 
-        // El sidebar también muestra el catálogo de módulos sin permiso como accesos bloqueados.
-        if (!DevolucionesAccess::permite(['is_admin' => $isAdmin, 'perfiles' => $perfiles])) {
+        // El catálogo conserva Devoluciones en todos los entornos.
+        if (!DevolucionesAccess::habilitada()) {
             $otrosMenus = static fn(array $menu): bool => !DevolucionesAccess::esMenu($menu);
             $menus = array_values(array_filter($menus, $otrosMenus));
             $menusDirectos = array_values(array_filter($menusDirectos, $otrosMenus));
-            $allMenus = array_values(array_filter($allMenus, $otrosMenus));
         }
         if ($isAdmin) {
             // Módulos cuyas rutas autorizan también por is_admin.
-            $administrativeMenus = ['facturacion_devoluciones', 'rrhh_ventas_diferidas'];
+            $administrativeMenus = ['facturacion_control_muestras', 'aerosoles_control_muestras', 'rrhh_ventas_diferidas'];
             $menus = self::unique_menus(array_merge($menus, array_filter($allMenus,
                 static fn(array $menu): bool => in_array($menu['codigo'], $administrativeMenus, true))));
         }

@@ -118,7 +118,7 @@
   }
 
   function resolverRutaPrincipalUsuarioLocal(usuario) {
-    const menus = ordenarMenus(usuario?.menus);
+    const menus = ordenarMenus(usuario?.menus).filter(menu => menu.codigo !== 'facturacion');
     if (!menus.length) return null;
 
     const area = normalizarTexto(usuario?.area);
@@ -132,7 +132,8 @@
       gerencia_dashboard_finanzas: ['/src/modulo/gerencia/comercial/dashboard-finanzas/index.html', 'gerencia_dashboard_finanzas'],
       produccion: ['/src/modulo/produccion/produccion/index.html', 'produccion'],
       bodega: ['/src/modulo/bodega/bodega/index.html', 'bodega'],
-      facturacion: ['/src/modulo/facturacion/facturacion/index.html', 'facturacion'],
+      facturacion: ['/src/modulo/gerencia/comercial/control-muestras/index.html', 'facturacion_control_muestras'],
+      aerosoles: ['/src/modulo/gerencia/comercial/control-muestras/index.html', 'aerosoles_control_muestras'],
       rrhh: ['/src/modulo/rrhh/rrhh/index.html', 'rrhh'],
       'recursos-humanos': ['/src/modulo/rrhh/rrhh/index.html', 'rrhh'],
       contabilidad: ['/src/modulo/contabilidad/contabilidad/index.html', 'contabilidad'],
