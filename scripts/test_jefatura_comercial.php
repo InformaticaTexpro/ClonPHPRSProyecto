@@ -8,6 +8,7 @@ require_once __DIR__.'/../api/src/SharedServiceHelpers.php';
 require_once __DIR__.'/../api/src/AnalyticsService.php';
 require_once __DIR__.'/../api/src/VentasService.php';
 require_once __DIR__.'/../api/src/JefaturaComercialService.php';
+require_once __DIR__.'/../api/src/NotasVentaService.php';
 require_once __DIR__.'/../api/src/AdminService.php';
 require_once __DIR__.'/../api/src/GerenciaService.php';
 require_once __DIR__.'/../api/src/CobranzaService.php';
@@ -191,7 +192,8 @@ final class JefaturaFixtureSoftland extends PDO
         if ($alias === 'enc') $this->dashboardSalesQueries++;
         if (str_contains($sql, 'AS ventaDocumento')) $this->sharedDocumentsQueries++;
         if(!preg_match("/$alias.Estado\\s*<>\\s*'A'/",$sql)) throw new LogicException('Filtro de anulación ausente');
-        $monthly = str_contains($sql,'MONTH(enc.Fecha)');
+        $monthly = str_contains($sql,'MONTH(enc.Fecha) = ?');
+        $groupedByMonth = str_contains($sql,'MONTH(enc.Fecha) AS mes');
         if(!str_contains($sql,"WHEN $alias.Tipo = 'N' THEN -ABS") || (!$monthly && !preg_match("/$alias.Fecha\\s*<\\s*\\?/",$sql))) throw new LogicException('Fórmula o rango SQL incorrecto');
         if ($monthly) {
             [$month,$year] = array_slice($params,-2);
@@ -224,7 +226,7 @@ final class JefaturaFixtureSoftland extends PDO
                     $result[$code]??=['codigoVendedor'=>$code,'cuentaCategoria'=>$label,'total'=>0];$result[$code]['total']+=$amount;
                 }
             } else {
-                $key=$company ? substr($date,0,7).'|'.$code : $code;
+                $key=$company || $groupedByMonth ? substr($date,0,7).'|'.$code : $code;
                 $result[$key]??=['codigoVendedor'=>$code,'venta'=>0,'anio'=>(int)substr($date,0,4),'mes'=>(int)substr($date,5,2)];
                 $result[$key]['venta']+=$amount;
             }
@@ -290,7 +292,7 @@ try {
     $analytics=new AnalyticsService($db);$ventas=new VentasService($db,$analytics);$admin=new AdminService($db);
     $gerencia=new GerenciaService($db,$analytics);
     $service=new JefaturaComercialService($scope,$analytics,$ventas,$gerencia,
-        new CobranzaService($db,$analytics,new ClienteClasificacionOverrideService($db)));
+        new CobranzaService($db,$analytics,new ClienteClasificacionOverrideService($db)),new NotasVentaService($db));
     $actor=['id'=>1,'perfiles'=>[['codigo'=>'jefe_comercial','activo'=>true]],'menus'=>array_map(static fn($m)=>['codigo'=>$m],['jefatura_comercial','jefatura_comercial_ventas_vendedor','jefatura_comercial_historial'])];
     $administrator=['id'=>8,'is_admin'=>1];
     $get=static fn($p,$q=[])=>$service->route($actor,'GET',$p,$q);
@@ -600,7 +602,7 @@ try {
         VALUES ('2026-02','RECUPERADO','EXCLUIR','222222222','FIXTURE')");
     $expect($get('/dashboard/analitica',$period)['clientes'],['nuevos'=>1,'recuperados'=>0],'El total supervisado aplica exclusiones vigentes de Cobranzas');
     $expect(array_column($get('/vendedores-principales')['vendedores'],'usuarioId'),[2,3],'Selector comercial restringido al equipo');
-    foreach (['','/guias-pendientes','/clientes-nuevos','/cotizaciones','/muestras-detalle'] as $suffix) {
+    foreach (['','/guias-pendientes','/clientes-nuevos','/cotizaciones','/muestras-detalle','/historico-mensual'] as $suffix) {
         $error(403,fn()=>$get('/ventas-vendedor'.$suffix,['vendedorId'=>4,'mes'=>1,'anio'=>2026]));
     }
     $error(403,fn()=>$get('/ventas-vendedor',['vendedor_usuario_id'=>4,'mes'=>1,'anio'=>2026]));
@@ -622,6 +624,69 @@ try {
     $pdo->exec("DELETE FROM usuario_vendedor WHERE usuario_id=2 AND cod_vendedor='88'");
     $softland->individualReport=false;
     $expect($softland->ranges[0],['2026-01-15','2026-02-01'],'Desde inclusivo y fin del mes exclusivo');
+    $historicoRuta = '/ventas-vendedor/historico-mensual';
+    $error(403, fn()=>$getAsAdmin($historicoRuta,['vendedorId'=>2]));
+    $error(403, fn()=>$service->route(array_replace($actor,['menus'=>[['codigo'=>'jefatura_comercial']]]),
+        'GET',$historicoRuta,['vendedorId'=>2]));
+    $hoyHistorico = new DateTimeImmutable('today',new DateTimeZone('America/Santiago'));
+    $anioHistorico = (int)$hoyHistorico->format('Y');
+    $mesHistorico = (int)$hoyHistorico->format('n');
+    $mesAnterior = $hoyHistorico->setDate($anioHistorico-1,$mesHistorico,1);
+    $corteAnterior = $mesAnterior->setDate($anioHistorico-1,$mesHistorico,min((int)$hoyHistorico->format('j'),(int)$mesAnterior->format('t')));
+    $manana = $hoyHistorico->modify('+1 day')->format('Y-m-d');
+    $softland->extraDocs = [
+        [101,'20',$hoyHistorico->format('Y-m-d'),'F','V',92.25],
+        [102,'10',$manana,'F','V',9999],
+        [103,'20',$corteAnterior->format('Y-m-d'),'F','V',48.5],
+        [104,'90',$hoyHistorico->format('Y-m-d'),'F','V',9999],
+    ];
+    $diaPosterior = $corteAnterior->modify('+1 day');
+    if ((int)$diaPosterior->format('Y') === $anioHistorico-1) {
+        $softland->extraDocs[] = [105,'20',$diaPosterior->format('Y-m-d'),'F','V',900];
+    }
+    $consultasAntes = $softland->dashboardSalesQueries;
+    $historico = $get($historicoRuta,['vendedorId'=>2,'anio'=>2020,'mes'=>1]);
+    $expect($historico['anios'],range($anioHistorico-2,$anioHistorico),'Tres años según Santiago, independientes del filtro del gráfico');
+    $expect(array_column($historico['meses'],'nombre'),['Ene','Feb','Mar','Abr','May','Jun','Jul','Ago','Sep','Oct','Nov','Dic'],'Doce meses ordenados');
+    $expect($softland->dashboardSalesQueries-$consultasAntes,(int)$corteAnterior->format('j') === (int)$corteAnterior->format('t') ? 3 : 4,
+        'Tres consultas base agrupadas y solo una adicional si el corte homólogo es parcial');
+    $equipoHistorico = [2=>array_values(array_filter(
+        array_column($scope->supervisedUsers(1),null,'id')[2]['codigos'], static fn($r)=>in_array(trim($r['tipo']),['P','C'],true)))];
+    foreach ($historico['anios'] as $anio) {
+        $esperado = 0.0;
+        foreach ($historico['meses'] as $fila) {
+            $mes = $fila['mes'];
+            if ($anio === $anioHistorico && $mes > $mesHistorico) {
+                $expect($fila[$anio],0.0,'Mes futuro tiene monto cero');
+                continue;
+            }
+            $inicio = sprintf('%04d-%02d-01',$anio,$mes);
+            $fin = (new DateTimeImmutable($inicio))->modify('+1 month')->format('Y-m-d');
+            if ($anio === $anioHistorico) $fin = min($fin,$manana);
+            $filas = $analytics->conRelacionesComerciales(2,$equipoHistorico[2],
+                fn()=> $analytics->ventasAtribuidasPorEquipo($equipoHistorico,$mes,$anio,[$inicio,$fin],true)[2]);
+            $valor = (float)array_sum(array_column($filas,'venta'));
+            $expect($fila[$anio],$valor,"Conciliación P/C y compartidas $inicio");
+            $esperado += $valor;
+        }
+        $expect($historico['totales'][$anio],$esperado,"Total sin redondear $anio");
+    }
+    $baseHomologa = array_sum(array_column(array_slice($historico['meses'],0,$mesHistorico-1),$anioHistorico-1))
+        + $analytics->conRelacionesComerciales(2,$equipoHistorico[2],fn()=>[
+            (int)$corteAnterior->format('j') === (int)$corteAnterior->format('t')
+                ? $historico['meses'][$mesHistorico-1][$anioHistorico-1]
+                : $analytics->ventaMensualAtribuidaHasta(2,$corteAnterior)])[0];
+    $expect($historico['corteHomologo'],$corteAnterior->format('Y-m-d'),'Corte homólogo inclusivo');
+    if ((int)$diaPosterior->format('Y') === $anioHistorico-1) {
+        $expect($historico['totales'][$anioHistorico-1] > $baseHomologa,true,'El total anual previo incluye ventas posteriores al corte homólogo');
+    }
+    $expect($historico['variaciones'][$anioHistorico.'_vs_'.($anioHistorico-1)],
+        ($historico['totales'][$anioHistorico]-$baseHomologa)/$baseHomologa*100,'Variación contra período homólogo');
+    $baseCompleta = $historico['totales'][$anioHistorico-2];
+    $expect($historico['variaciones'][($anioHistorico-1).'_vs_'.($anioHistorico-2)],
+        $baseCompleta == 0.0 ? null : ($historico['totales'][$anioHistorico-1]-$baseCompleta)/$baseCompleta*100,
+        'Los años anteriores se comparan completos; sin base devuelve null');
+    $softland->extraDocs = [];
     $expect(in_array(['2026-02-01','2026-02-11'],$softland->ranges,true),true,'Hasta inclusivo exacto');
     $expect([$a['cumplimiento'],$dashboard['total']['cumplimiento'],$b['cumplimiento']],[-130/220*100,520/220*100,null],'Cumplimiento por cociente, sin meta nulo');
     $expect($a['meses']['2026-01']['cumplimiento'],-330/120*100,'Cumplimiento mensual');
@@ -718,7 +783,7 @@ try {
             }
         }
         $batchService=new JefaturaComercialService(new JefaturaComercialScopeService($batchDb),$batch,$ventas,$gerencia,
-            new CobranzaService($batchDb,$batch,new ClienteClasificacionOverrideService($batchDb)));
+            new CobranzaService($batchDb,$batch,new ClienteClasificacionOverrideService($batchDb)),new NotasVentaService($batchDb));
         $started=hrtime(true);
         $actual=$batchService->route($actor,'GET','/dashboard',['desde'=>$from,'hasta'=>$until]);
         printf("Dashboard principal %s en fixture: %.2f ms\n",$label,(hrtime(true)-$started)/1e6);

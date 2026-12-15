@@ -9,6 +9,7 @@ final class JefaturaComercialService
     private const DASHBOARD = 'jefatura_comercial';
     private const VENTAS = 'jefatura_comercial_ventas_vendedor';
     private const HISTORIAL = 'jefatura_comercial_historial';
+    private const NOTAS_VENTA = 'jefatura_comercial_notas_venta';
     private JefaturaClientesClasificados $clasificados;
 
     public function __construct(
@@ -16,7 +17,8 @@ final class JefaturaComercialService
         private AnalyticsService $analytics,
         private VentasService $ventas,
         private GerenciaService $gerencia,
-        private CobranzaService $cobranza
+        private CobranzaService $cobranza,
+        private NotasVentaService $notasVenta
     ) {
         $this->clasificados = new JefaturaClientesClasificados();
     }
@@ -36,15 +38,19 @@ final class JefaturaComercialService
             preg_match('#^/clientes-clasificados/([a-f0-9]{64})/documentos(?:/([FND])/([1-9][0-9]*)/productos)?$#D',$path,$classified) === 1 => self::DASHBOARD,
             $path === '/ventas-vendedor' => self::VENTAS,
             in_array($path, ['/vendedores-principales', '/ventas-vendedor/guias-pendientes', '/ventas-vendedor/muestras-detalle',
-                '/ventas-vendedor/clientes-nuevos', '/ventas-vendedor/cotizaciones'], true) => self::VENTAS,
+                '/ventas-vendedor/clientes-nuevos', '/ventas-vendedor/cotizaciones', '/ventas-vendedor/historico-mensual'], true) => self::VENTAS,
             preg_match('#^/ventas-vendedor/(\d+)$#',$path,$match) === 1 => self::VENTAS,
             in_array($path,['/clientes','/cliente-info','/historial-cliente'],true) => self::HISTORIAL,
+            preg_match('#^/notas-venta(/contexto|/filtros|/resumen|/clientes|/detalle/[0-9]+)?$#D', $path, $notaRuta) === 1 => self::NOTAS_VENTA,
             default => throw new RuntimeException('Ruta de Jefatura Comercial no encontrada.',404),
         };
-        if (!$esAdmin && (!$perfil || ($permiso === null ? !array_intersect([self::DASHBOARD,self::VENTAS,self::HISTORIAL],$menus) : !in_array($permiso,$menus,true)))) {
+        if (!$esAdmin && (!$perfil || ($permiso === null ? !array_intersect([self::DASHBOARD,self::VENTAS,self::HISTORIAL,self::NOTAS_VENTA],$menus) : !in_array($permiso,$menus,true)))) {
             throw new RuntimeException('Sin acceso a Jefatura Comercial.',403);
         }
         $this->verificarConexionCliente();
+        if ($permiso === self::NOTAS_VENTA) {
+            return $this->notasVentaSupervisadas($id, $notaRuta[1] ?? '/', $query);
+        }
         $periodo = array_key_exists('desde',$query) || array_key_exists('hasta',$query)
             ? $this->periodo($query,$permiso === self::DASHBOARD || $path === '/contexto') : null;
         $team = array_column($this->scope->supervisedUsers($id),null,'id');
@@ -53,15 +59,7 @@ final class JefaturaComercialService
             return ['ok' => true, 'vendedores' => $vendors, 'periodo' => $this->periodo([],true)];
         }
         if ($path === '/vendedores-principales') {
-            $vendors = [];
-            foreach ($team as $user) {
-                $relations = $this->relaciones($user);
-                if (!$relations) continue;
-                $principal = array_filter($relations, static fn(array $code): bool => strtoupper(trim($code['tipo'])) === 'P');
-                $vendors[] = ['usuarioId' => (int)$user['id'], 'nombre' => $user['nombre'],
-                    'codigoPrincipal' => (reset($principal) ?: $relations[0])['cod_vendedor']];
-            }
-            return ['ok' => true, 'vendedores' => $vendors];
+            return ['ok' => true, 'vendedores' => $this->vendedoresPrincipales($team)];
         }
         if ($permiso === self::HISTORIAL) {
             if ($path === '/historial-cliente') $query = ($periodo ?? $this->periodo($query))+$query;
@@ -90,6 +88,10 @@ final class JefaturaComercialService
             }
             $relations = $this->relaciones($team[$vendorId]);
             $section = substr($path, strlen('/ventas-vendedor/'));
+            if ($section === 'historico-mensual') {
+                return $this->analytics->conRelacionesComerciales($vendorId, $relations,
+                    fn(): array => $this->historicoMensual($vendorId));
+            }
             return $this->gerencia->conRelacionesComerciales($vendorId, $relations,
                 fn(): array => $this->analytics->conRelacionesComerciales($vendorId, $relations,
                     fn(): array => $this->gerencia->detalleComercialVendedor($vendorId, $section, $query)));
@@ -134,9 +136,82 @@ final class JefaturaComercialService
         if (connection_aborted()) throw new RuntimeException('El cliente cerró la solicitud.', 499);
     }
 
+    private function vendedoresPrincipales(array $team): array
+    {
+        $vendors = [];
+        foreach ($team as $user) {
+            $relations = $this->relaciones($user);
+            if (!$relations) continue;
+            $principal = array_filter($relations, static fn(array $code): bool => strtoupper(trim($code['tipo'])) === 'P');
+            $vendors[] = ['usuarioId' => (int)$user['id'], 'nombre' => $user['nombre'],
+                'codigoPrincipal' => (reset($principal) ?: $relations[0])['cod_vendedor']];
+        }
+        return $vendors;
+    }
+
+    private function notasVentaSupervisadas(int $supervisor, string $path, array $query): array
+    {
+        $team = array_column($this->scope->supervisedUsers($supervisor), null, 'id');
+        if ($path === '/contexto') {
+            return ['ok' => true, 'vendedores' => $this->vendedoresPrincipales($team)];
+        }
+        $vendor = $query['vendedorId'] ?? null;
+        if ($vendor !== 'todos') {
+            $vendorId = is_int($vendor) || is_string($vendor)
+                ? filter_var($vendor, FILTER_VALIDATE_INT, ['options' => ['min_range' => 1]]) : false;
+            if ($vendorId === false) {
+                throw new RuntimeException('Seleccione un vendedor válido.', 422);
+            }
+            if (!isset($team[$vendorId])) {
+                throw new RuntimeException('Vendedor fuera del equipo supervisado.', 403);
+            }
+            $team = [$team[$vendorId]];
+        }
+        unset($query['vendedor']);
+        $relations = array_merge([], ...array_map($this->relaciones(...), array_values($team)));
+        $codes = array_values(array_unique(array_column($relations, 'cod_vendedor')));
+        return $this->notasVenta->consultarConCodigos($path, $query, $codes);
+    }
+
     private function relaciones(array $user): array
     {
         return array_values(array_filter($user['codigos'],static fn(array $row): bool => in_array(strtoupper(trim($row['tipo'])),['P','C'],true)));
+    }
+
+    private function historicoMensual(int $vendorId): array
+    {
+        $hoy = new DateTimeImmutable('today', new DateTimeZone('America/Santiago'));
+        $actual = (int)$hoy->format('Y');
+        $anterior = $actual - 1;
+        $anios = range($actual - 2, $actual);
+        $ventas = $totales = [];
+        foreach ($anios as $anio) {
+            $corte = $anio === $actual ? $hoy : $hoy->setDate($anio, 12, 31);
+            $ventas[$anio] = $this->analytics->ventasMensualesAtribuidas($vendorId, $anio, $corte);
+            $totales[$anio] = array_sum($ventas[$anio]);
+        }
+        $numeroMes = (int)$hoy->format('n');
+        $mesHomologo = $hoy->setDate($anterior, $numeroMes, 1);
+        $diaHomologo = min((int)$hoy->format('j'), (int)$mesHomologo->format('t'));
+        $corteHomologo = $mesHomologo->setDate($anterior, $numeroMes, $diaHomologo);
+        $comparable = array_sum(array_slice($ventas[$anterior], 0, $numeroMes - 1));
+        $comparable += $diaHomologo === (int)$mesHomologo->format('t')
+            ? $ventas[$anterior][$numeroMes]
+            : $this->analytics->ventaMensualAtribuidaHasta($vendorId, $corteHomologo);
+        $variacion = static fn(float $venta, float $base): ?float => $base == 0.0 ? null : ($venta - $base) / $base * 100;
+        $meses = [];
+        foreach (['Ene','Feb','Mar','Abr','May','Jun','Jul','Ago','Sep','Oct','Nov','Dic'] as $indice=>$nombre) {
+            $mes = $indice + 1;
+            $fila = ['mes'=>$mes, 'nombre'=>$nombre];
+            foreach ($anios as $anio) $fila[$anio] = $ventas[$anio][$mes];
+            $meses[] = $fila;
+        }
+        $variaciones = [
+            $actual.'_vs_'.$anterior => $variacion($totales[$actual], $comparable),
+            $anterior.'_vs_'.($actual - 2) => $variacion($totales[$anterior], $totales[$actual - 2]),
+        ];
+        return ['ok'=>true, 'vendedorId'=>$vendorId, 'corte'=>$hoy->format('Y-m-d'),
+            'corteHomologo'=>$corteHomologo->format('Y-m-d')] + compact('anios', 'meses', 'totales', 'variaciones');
     }
 
     private function periodo(array $query, bool $mesActual = false): array

@@ -163,6 +163,13 @@ window.fetch=async(url,opts={})=>{
       clientesNuevosCalendario:{anioAnterior:2025,anioSeleccionado:2026,codigos:[{codigo:'10',nombre:'Químicos'}]},
       cotizaciones:{total:{cantidad:4},mes:{cantidad:2}},muestras:{mes:{monto:23,folios:1}},guiasPendientes:{monto:35,folios:1}});
   }
+  else if(p==='/api/jefatura-comercial/ventas-vendedor/historico-mensual'){
+    if(q.get('vendedorId')!=='2'||q.has('mes')||q.has('anio')) throw new Error('Alcance incorrecto del histórico');
+    Object.assign(data,{anios:[2024,2025,2026],corte:'2026-12-15',corteHomologo:'2025-12-15',
+      meses:['Ene','Feb','Mar','Abr','May','Jun','Jul','Ago','Sep','Oct','Nov','Dic']
+        .map((nombre,i)=>({mes:i+1,nombre,2024:0,2025:i===0?10000000:0,2026:i===0?11240000:0})),
+      totales:{2024:0,2025:10000000,2026:11240000},variaciones:{'2026_vs_2025':12.4,'2025_vs_2024':null}});
+  }
   else if(p.endsWith('/clientes'))Object.assign(data,{clientes:q.get('q')==='Ajeno'?[]:[{CodAux:q.get('q')==='Fuera'?'FUERA':'CARTERA',NomAux:q.get('q')==='Fuera'?'Cartera revocada':'Cliente autorizado'}]});
   else if(p.endsWith('/cliente-info')||p.endsWith('/historial-cliente')){
     if(p.endsWith('/historial-cliente')){
@@ -236,6 +243,23 @@ $checks=<<<'JS'
       &&$('kpiDescuento').textContent==='26%'&&$('kpiProgresoPct').textContent==='168%','KPIs intactos de la interfaz compartida');
     assert(charts.length===3&&$('categoriasBody').textContent.includes('Químicos')&&$('codigosBody').textContent.includes('10')
       &&$('clientesNuevosBody').rows.length===12,'Evolución, categorías, códigos y calendario individual');
+    await wait(()=>!$('historicoMensualTabla').hidden);
+    const tablaHistorica=$('historicoMensualTabla');
+    const grafico=$('chartEvolucion').closest('.grafico-card').getBoundingClientRect();
+    const historico=$('historicoMensualTitulo').closest('.grafico-card').getBoundingClientRect();
+    assert(innerWidth>1100
+      ? Math.abs(grafico.top-historico.top)<1&&grafico.right<historico.left
+        &&grafico.width/(grafico.width+historico.width)>=.58&&grafico.width/(grafico.width+historico.width)<=.62
+      : grafico.bottom<historico.top&&Math.abs(grafico.left-historico.left)<1,
+      'Tarjetas alineadas en escritorio y apiladas en anchos menores');
+    assert(tablaHistorica.tBodies[0].rows.length===12&&tablaHistorica.tHead.rows[0].textContent==='Mes202420252026'
+      &&tablaHistorica.tFoot.rows[0].cells[0].textContent==='Total'
+      &&tablaHistorica.tBodies[0].rows[0].cells[3].textContent==='$11.240.000'
+      &&tablaHistorica.tFoot.rows[0].cells[3].textContent==='$11.240.000'
+      &&historico.right<=innerWidth,'Meses y total con importe completo y sin desborde');
+    const [porcentaje,sinBase]=$('historicoMensualVariaciones').querySelectorAll('dd');
+    assert(porcentaje.textContent.replace(/\s/g,'')==='+12,4%'&&getComputedStyle(sinBase,'::before').content==='"—"'
+      &&sinBase.getAttribute('aria-label')==='Sin base de comparación','Variación homóloga y base cero');
     assert($('kpiCotizacionesMesValor').textContent==='2'&&$('kpiMuestrasMesValor').textContent==='$23'
       &&$('kpiGuiasPendientes').getClientRects().length,'Cotizaciones, muestras y guías del vendedor');
     failVendor=true;

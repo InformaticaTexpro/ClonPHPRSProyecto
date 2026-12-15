@@ -589,6 +589,8 @@
     const bloquearVentas = esJefatura && (!tieneCodigoPrincipal || !permitidos.some(menu =>
       esMenuVentas(menu) && !esMenuSolicitudesCP(menu) && !esMenuDevoluciones(menu)));
     const esAdmin = Number(usuario?.is_admin) === 1;
+    const esJefeComercial = perfiles.some(perfil => perfil?.codigo === 'jefe_comercial'
+      && Boolean(perfil.activo ?? true) && String(perfil.activo) !== '0');
     const esAdministracion = esAdmin || perfiles.some(perfil => (
       ['administracion', 'admin'].includes(normalizarTexto(perfil?.codigo ?? perfil).toLowerCase())
     ));
@@ -600,7 +602,9 @@
       codigos.add('gerencia_control_muestras');
     }
 
-    return { ids, codigos, urls, esJefatura, bloquearVentas, area, usuarioId: usuario?.id ?? usuario?.sub };
+    const devolucionesHabilitada = usuario?.devoluciones_habilitada === true;
+    return { ids, codigos, urls, esJefatura, bloquearVentas, area, devolucionesHabilitada, esAdmin, esJefeComercial,
+      usuarioId: usuario?.id ?? usuario?.sub };
   }
 
   function esMenuVentas(menu) {
@@ -619,7 +623,10 @@
   }
 
   function tienePermiso(menu, indice) {
-    if (esMenuDevoluciones(menu)) return false;
+    if (esMenuDevoluciones(menu)) return indice.devolucionesHabilitada;
+    if (menu.codigo === 'jefatura_comercial_notas_venta') {
+      return indice.esAdmin || (indice.esJefeComercial && indice.codigos.has(menu.codigo));
+    }
     if (menu.extra) return true;
     if (indice.esJefatura && esMenuSolicitudesCP(menu)) return false;
     if (indice.bloquearVentas && esMenuVentas(menu)) return false;
@@ -703,7 +710,9 @@
       return;
     }
     if (esMenuDevoluciones(menuActual) || esMenuDevoluciones({url: actual})) {
-      window.location.href = urlSinAcceso(menuActual || {nombre:'Devoluciones'}, actual);
+      if (!indicePermisos.devolucionesHabilitada) {
+        window.location.href = urlSinAcceso(menuActual || {nombre:'Devoluciones'}, actual);
+      }
       return;
     }
     if (indicePermisos.bloquearVentas && (actual.startsWith('/src/modulo/ventas/') || esMenuVentas(menuActual))) {

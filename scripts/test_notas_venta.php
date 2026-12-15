@@ -1,7 +1,8 @@
 <?php
 declare(strict_types=1);
 
-foreach (['Env','SharedServiceHelpers','Security','VentasPropiasAccess','NotasVentaService'] as $class) {
+foreach (['Env','SharedServiceHelpers','Security','VentasPropiasAccess','NotasVentaService','AnalyticsService',
+    'VentasService','GerenciaService','CobranzaService','ClienteClasificacionOverrideService','JefaturaComercialService'] as $class) {
     require_once __DIR__."/../api/src/$class.php";
 }
 
@@ -63,7 +64,8 @@ $pdo->exec("CREATE TABLE usuario_vendedor(usuario_id INT,cod_vendedor TEXT,tipo 
         (308698,'F','V',382105,'2026-12-11',12),(308698,'F','V',382106,'2026-12-11',13),
         (308698,'S','A',9999,'2026-12-11',14),(308698,'F','A',9999,'2026-12-11',15),
         (308698,'D','V',9999,'2026-12-11',16),(308699,'F','V',9999,'2026-12-11',17);");
-$service = new NotasVentaService(new Database($pdo));
+$db = new Database($pdo);
+$service = new NotasVentaService($db);
 $actor = ['sub'=>1,'area'=>'Ventas','menus'=>[['codigo'=>VentasPropiasAccess::NOTAS_VENTA]]];
 $period = ['desde'=>'2026-12-01','hasta'=>'2026-12-31'];
 $get = static fn(string $path,array $query=[],?array $user=null): array => $service->route($user??$actor,'GET',$path,$query+$period);
@@ -155,6 +157,119 @@ $pdo->exec("WITH RECURSIVE nums(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM nums W
     WITH RECURSIVE nums(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM nums WHERE i<16)
     INSERT INTO nw_nventa(NVNumero,CodAux,VenCod) SELECT i,'TEST'||i,'09' FROM nums;");
 $check(count($find('Autocompletado'))===15,'Autocomplete limitado a 15 coincidencias');
+
+$pdo->exec("CREATE TABLE usuario(id INT,nombre TEXT,area TEXT,is_active INT);
+    CREATE TABLE usuario_perfil(usuario_id INT,perfil_id INT,activo INT);
+    CREATE TABLE perfil(id INT,codigo TEXT,activo INT);
+    CREATE TABLE jefatura_comercial_supervision(supervisor_usuario_id INT,vendedor_usuario_id INT,activo INT);
+    INSERT INTO usuario VALUES (1,'Ana','ventas',1),(2,'Externo','ventas',1),(4,'Beatriz','ventas',1),(5,'Inactivo','ventas',0);
+    INSERT INTO perfil VALUES (1,'ventas',1);
+    INSERT INTO usuario_perfil VALUES (1,1,1),(2,1,1),(4,1,1),(5,1,1);
+    INSERT INTO usuario_vendedor VALUES (4,'20','C'),(4,'40','C'),(4,'42','C'),(4,'41','T'),(5,'50','P'),(1,' 20 ','C');
+    INSERT INTO nw_nventa VALUES
+        (308705,'2026-12-14','A',0,70,70,'CLI','40',NULL,NULL,NULL,NULL,NULL,NULL),
+        (308706,'2026-12-15','A',0,30,30,'CLI2','42',NULL,NULL,NULL,NULL,NULL,NULL),
+        (308707,'2026-12-15','A',0,800,800,'CLI','41',NULL,NULL,NULL,NULL,NULL,NULL),
+        (308708,'2026-12-15','A',0,900,900,'CLI','50',NULL,NULL,NULL,NULL,NULL,NULL);
+    INSERT INTO jefatura_comercial_supervision VALUES (3,1,1),(3,4,1),(3,2,0),(3,5,1),(6,2,1);");
+$analytics = new AnalyticsService($db);
+$supervision = new JefaturaComercialService(new JefaturaComercialScopeService($db), $analytics,
+    new VentasService($db, $analytics), new GerenciaService($db, $analytics),
+    new CobranzaService($db, $analytics, new ClienteClasificacionOverrideService($db)), $service);
+$permiso = 'jefatura_comercial_notas_venta';
+$supervisor = ['sub'=>3,'perfiles'=>[['codigo'=>'jefe_comercial']], 'menus'=>[['codigo'=>$permiso]]];
+$admin = ['sub'=>6,'is_admin'=>1];
+$sinEquipo = ['sub'=>7,'is_admin'=>1];
+$getSupervision = static fn(string $path = '', array $query = [], ?array $user = null): array =>
+    $supervision->route($user ?? $supervisor, 'GET', '/notas-venta'.$path, $query + $period);
+$check($getSupervision('/contexto')['vendedores'] === [
+    ['usuarioId'=>1,'nombre'=>'Ana','codigoPrincipal'=>'09'],
+    ['usuarioId'=>4,'nombre'=>'Beatriz','codigoPrincipal'=>'20'],
+], 'Un registro por vendedor supervisado: P preferente y fallback C');
+$check(array_column($getSupervision('/contexto', [], $admin)['vendedores'], 'usuarioId') === [2]
+    && $getSupervision('/contexto', [], $sinEquipo)['vendedores'] === [],
+    'Admin usa sus supervisiones y entra con equipo vacío');
+$denied(fn()=>$getSupervision('/contexto', [], ['sub'=>1,'menus'=>[['codigo'=>$permiso]]]),403);
+$denied(fn()=>$getSupervision('/contexto', [], ['sub'=>3,'perfiles'=>$supervisor['perfiles'],'menus'=>$actor['menus']]),403);
+$denied(fn()=>$getSupervision('/contexto', [], []),401);
+$denied(fn()=>$getSupervision('/inexistente'),404);
+$denied(fn()=>$getSupervision('', ['vendedorId'=>['1']]),422);
+$denied(fn()=>$getSupervision(),422);
+$denied(fn()=>$getSupervision('', ['vendedorId'=>'1','desde'=>'2026-02-30']),422);
+foreach (['', '/filtros', '/resumen', '/clientes', '/detalle/308698'] as $path) {
+    $denied(fn()=>$getSupervision($path,['vendedorId'=>2,'vendedor'=>'09']),403);
+}
+$denied(fn()=>$getSupervision('/detalle/308704',['vendedorId'=>1]),404);
+$denied(fn()=>$getSupervision('', ['vendedorId'=>1], $admin),403);
+$check($getSupervision('', ['vendedorId'=>2], $admin)['notas'][0]['VenCod']==='70','Admin puede consultar un vendedor de su propio equipo');
+$equipo = ['vendedorId'=>'todos'];
+$notasEquipo = $getSupervision('', $equipo + ['vendedor'=>'70']);
+$check($notasEquipo['total'] === 5
+    && array_column($notasEquipo['notas'], 'NVNumero') === [308706,308705,308699,308698,308700],
+    'Todos incluye P/C del equipo sin repetir la nota del código compartido ni incluir relaciones externas');
+$check(array_column($notasEquipo['notas'], 'VenCod') === ['42','40','20','09','09'],
+    'El listado conserva los códigos reales de cada nota');
+$resumenEquipo = $getSupervision('/resumen', $equipo);
+$check($resumenEquipo['cantidadPeriodo'] === 5 && $resumenEquipo['netoPeriodo'] === 374000.0,
+    'Los indicadores del período usan el mismo conjunto de notas');
+$check(array_column($getSupervision('', ['vendedorId'=>4])['notas'], 'NVNumero') === [308706,308705,308699],
+    'La selección individual conserva solo los códigos del vendedor elegido');
+$check($getSupervision('', $equipo) === $notasEquipo,'Volver a Todos restablece el conjunto del equipo');
+$check($getSupervision('/clientes', $equipo + ['q'=>'FUERA'])['clientes'] === []
+    && $getSupervision('/detalle/308706', $equipo)['nota']['VenCod'] === '42', 'Clientes y detalle respetan el alcance de Todos');
+$denied(fn()=>$getSupervision('/detalle/308704', $equipo),404);
+$check(array_column($getSupervision('', $equipo, $admin)['notas'], 'VenCod') === ['70'],
+    'Todos para Admin solo incluye su propio equipo');
+$check($getSupervision('', $equipo, $sinEquipo)['total'] === 0
+    && $getSupervision('/resumen', $equipo, $sinEquipo)['cantidad'] === 0,
+    'Todos con equipo vacío no habilita acceso global');
+foreach ([
+    ['',[]], ['/filtros',[]], ['/resumen',[]], ['/clientes',['q'=>'cli']], ['/clientes',['q'=>'FUERA']],
+    ['/detalle/308698',[]], ['/detalle/308699',[]], ['', ['page'=>2,'limit'=>1,'orden'=>'neto','direccion'=>'asc']],
+    ['', ['estado'=>'A','clienteCod'=>'CLI']], ['/resumen',['estado'=>'P','cliente'=>'ENVASES']],
+] as [$path,$params]) {
+    $check(
+        $getSupervision($path, $params + ['vendedorId'=>1,'vendedor'=>'70']) === $get($path === '' ? '/' : $path, $params),
+        'Conciliación Ventas/Jefatura con P/C de Ana: '.$path.' '.json_encode($params)
+    );
+}
+$pdo->exec("INSERT INTO nw_nventa VALUES
+    (308709,'2026-12-16','N',0,40,40,'CLI','20',NULL,NULL,NULL,NULL,NULL,NULL),
+    (308710,'2026-12-17','N',0,999,999,'FUERA_P','70',NULL,NULL,NULL,NULL,NULL,NULL)");
+foreach ([
+    ['A,C,P', [308699,308698,308700], 4, 373900.0],
+    ['A,C,N,P', [308709,308699,308698,308700], 6, 373940.0],
+    ['N', [308709], 2, 40.0],
+    ['A,P', [308699,308698], 3, 373800.0],
+    ['', [], 0, 0.0],
+] as [$estados,$numeros,$historico,$neto]) {
+    $params = ['estados'=>$estados];
+    $ventas = $get('/', $params);
+    $resumen = $get('/resumen', $params);
+    $check(array_column($ventas['notas'],'NVNumero')===$numeros
+        && $ventas['total']===count($numeros)
+        && $resumen['ok'] === true && $resumen['cantidad'] === $historico
+        && $resumen['cantidadPeriodo'] === count($numeros) && (float)$resumen['netoPeriodo'] === $neto,
+        'Listado y los tres KPI respetan estados: '.$estados);
+    $check($getSupervision('', $params + ['vendedorId'=>1])===$ventas
+        && $getSupervision('/resumen', $params + ['vendedorId'=>1])===$resumen,
+        'Jefatura concilia con Ventas para el mismo alcance: '.$estados);
+}
+$check($get('/', ['estados'=>' n , N '])===$get('/', ['estado'=>'N'])
+    && $get('/', ['estados'=>'A,P','estado'=>'N'])===$get('/', ['estados'=>'A,P']),
+    'Estados múltiples normalizan y deduplican, y estado singular se conserva');
+foreach (['X','A,','A,,N','N) OR 1=1',['A','P']] as $invalido) {
+    $denied(fn()=>$get('/', ['estados'=>$invalido]),422);
+    $denied(fn()=>$getSupervision('/resumen', ['estados'=>$invalido,'vendedorId'=>'todos']),422);
+}
+$check($getSupervision('', $equipo + ['estados'=>'A,C,P'])['total']===5
+    && array_column($getSupervision('', $equipo + ['estados'=>'N'])['notas'],'NVNumero')===[308709]
+    && $getSupervision('/resumen', $equipo + ['estados'=>'N'])['netoPeriodo']===40.0
+    && $getSupervision('', $equipo + ['estados'=>''])['total']===0,
+    'Todos mis vendedores cruza los estados con el alcance P/C del equipo');
+$check(array_column($getSupervision('', ['vendedorId'=>4,'estados'=>'N','clienteCod'=>'CLI','numero'=>'308709'])['notas'],'NVNumero')===[308709]
+    && $getSupervision('', ['vendedorId'=>4,'estados'=>'A,P','clienteCod'=>'CLI','numero'=>'308709'])['total']===0,
+    'Estados se combinan con vendedor individual, cliente y número exactos');
 echo "OK $checks verificaciones de Notas de Venta, Softland simulado con SQLite.\n";
 
 if (in_array('--mysql',$argv,true)) {
@@ -180,6 +295,17 @@ if (in_array('--mysql',$argv,true)) {
                 ===['ventas_cotizaciones','ventas_notas_venta','ventas_devoluciones'],"Ubicación del menú al ejecutar $run");
             $check($mysql->query('SELECT perfil_id FROM perfil_menu WHERE activo=1 ORDER BY perfil_id')->fetchAll(PDO::FETCH_COLUMN)
                 ===[1,2,3,4],"Permisos idempotentes al ejecutar $run");
+        }
+        $migration = file_get_contents(__DIR__.'/../database/migrations/crear_menu_jefatura_comercial_notas_venta.sql');
+        $ventasAntes = $mysql->query("SELECT * FROM menu WHERE grupo='Ventas' OR codigo LIKE 'ventas_%' ORDER BY id")->fetchAll();
+        foreach ([1,2] as $run) {
+            foreach (explode(';',$migration) as $sql) if (trim($sql)!=='') $mysql->exec($sql);
+            $check($mysql->query("SELECT nombre,grupo,url,orden,activo FROM menu WHERE codigo='jefatura_comercial_notas_venta'")->fetchAll(PDO::FETCH_NUM)
+                ===[['Notas de Ventas','Jefatura Comercial','/src/modulo/jefatura-comercial/notas-venta/index.php',5,1]], "Menú Jefatura $run");
+            $check($mysql->query("SELECT perfil_id FROM perfil_menu pm JOIN menu m ON m.id=pm.menu_id
+                WHERE m.codigo='jefatura_comercial_notas_venta' AND pm.activo=1")->fetchAll(PDO::FETCH_COLUMN)===[5], "Permiso Jefatura $run");
+            $check($mysql->query("SELECT * FROM menu WHERE grupo='Ventas' OR codigo LIKE 'ventas_%' ORDER BY id")->fetchAll()===$ventasAntes,
+                "Menús de Ventas intactos $run");
         }
         echo 'OK '.($checks-$before)." verificaciones de migración en MySQL local temporal.\n";
     } finally {

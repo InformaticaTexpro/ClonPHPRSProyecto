@@ -9,6 +9,7 @@
   let graficoEvolucion = null;
   let graficoCategorias = null;
   let graficoClientesNuevos = null;
+  let historicoController;
   let cargando = false;
   let secuencia = 0;
   let secuenciaCotizaciones = 0;
@@ -57,9 +58,9 @@
     };
   }
 
-  async function apiGet(path) {
+  async function apiGet(path, signal) {
     if (jefatura) {
-      const body = await window.TexproJefaturaApi.request(path);
+      const body = await window.TexproJefaturaApi.request(path, { signal });
       return body.data ?? body;
     }
     const response = await fetch(`${API_BASE}${path}`, { headers: { Authorization: `Bearer ${token()}`, Accept: 'application/json' } });
@@ -107,6 +108,7 @@
   }
 
   function limpiarResultados(mensaje) {
+    historicoController?.abort();
     muestrasDisponibles = false;
     cerrarMuestras(false);
     ['muestrasHistoricoBody', 'muestrasHistoricoFoot', 'muestrasTopBody'].forEach(id => { $(id).innerHTML = ''; });
@@ -551,6 +553,41 @@
     $('headerIndicadores').textContent = `${MESES[Number($('monthFilter').value) - 1]} ${$('yearFilter').value}`;
   }
 
+  async function cargarHistoricoMensual(vendedorId) {
+    const tabla = $('historicoMensualTabla');
+    const estado = $('historicoMensualEstado');
+    const variaciones = $('historicoMensualVariaciones');
+    const { signal } = historicoController = new AbortController();
+    estado.hidden = false;
+    estado.textContent = 'Cargando ventas mensuales…';
+    tabla.hidden = variaciones.hidden = true;
+    try {
+      const data = await apiGet('/ventas-vendedor/historico-mensual?' + new URLSearchParams({ vendedorId }), signal);
+      if (signal.aborted) return;
+      const porcentaje = new Intl.NumberFormat('es-CL', { style: 'percent', signDisplay: 'exceptZero',
+        minimumFractionDigits: 1, maximumFractionDigits: 1 });
+      const columnas = fila => data.anios.map(anio => {
+        const monto = escapeHtml(formatCLP(fila[anio]));
+        return `<td title="${monto}">${monto}</td>`;
+      }).join('');
+      tabla.tHead.innerHTML = '<tr><th scope="col">Mes</th>' + data.anios.map(anio => `<th scope="col">${escapeHtml(anio)}</th>`).join('') + '</tr>';
+      tabla.tBodies[0].innerHTML = data.meses.map(fila =>
+        `<tr><th scope="row">${escapeHtml(fila.nombre)}</th>${columnas(fila)}</tr>`).join('');
+      tabla.tFoot.innerHTML = `<tr><th scope="row">Total</th>${columnas(data.totales)}</tr>`;
+      variaciones.innerHTML = Object.entries(data.variaciones).map(([periodo, valor], indice) => {
+        const aclaracion = indice === 0 ? ` title="Acumulados hasta ${escapeHtml(data.corte)} y ${escapeHtml(data.corteHomologo)}"` : '';
+        const monto = valor === null
+          ? '<dd class="jc-historico-sin-base" aria-label="Sin base de comparación"></dd>'
+          : '<dd>' + porcentaje.format(valor / 100) + '</dd>';
+        return `<div${aclaracion}><dt>${escapeHtml(periodo.replace('_vs_', ' vs '))}</dt>${monto}</div>`;
+      }).join('');
+      estado.hidden = true;
+      tabla.hidden = variaciones.hidden = false;
+    } catch (error) {
+      if (!signal.aborted) estado.textContent = error.message || 'No fue posible cargar las ventas mensuales.';
+    }
+  }
+
   async function actualizar() {
     if (cargando) return;
     const vendedorId = Number($('vendedorFilter').value);
@@ -566,7 +603,10 @@
     try {
       const params = new URLSearchParams({ vendedorId: String(vendedorId), mes: $('monthFilter').value, anio: $('yearFilter').value });
       const data = await apiGet(`/ventas-vendedor?${params}`);
-      if (cargaActual === secuencia) render(data);
+      if (cargaActual === secuencia) {
+        render(data);
+        if (jefatura) void cargarHistoricoMensual(vendedorId);
+      }
     } catch (error) {
       if (cargaActual === secuencia) limpiarResultados(error.message || 'No fue posible cargar la información.');
     } finally {

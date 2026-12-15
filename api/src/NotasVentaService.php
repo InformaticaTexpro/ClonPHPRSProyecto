@@ -35,6 +35,16 @@ final class NotasVentaService
         }
         $codes = $global ? null : array_values(array_unique(array_column(
             VentasPropiasAccess::relacionesPropias(['vendedores'=>$this->vendorRelationsFromUserId($id)]), 'cod_vendedor')));
+        return $this->consultar($path, $query, $codes);
+    }
+
+    public function consultarConCodigos(string $path, array $query, array $codes): array
+    {
+        return $this->consultar($path, $query, $codes);
+    }
+
+    private function consultar(string $path, array $query, ?array $codes): array
+    {
         $codes = $codes === null ? null : $this->normalizeVendorCodes($codes);
         if (preg_match('#^/detalle/([0-9]+)$#D', $path, $match)) {
             return $this->detalle($this->numero($match[1]), $codes);
@@ -145,11 +155,10 @@ final class NotasVentaService
             $where[] = 'n.nvFem >= ? AND n.nvFem < ?';
             array_push($params,...$dates);
         }
-        $state = strtoupper(trim((string)($query['estado'] ?? '')));
-        if ($state !== '') {
-            if (!isset(self::ESTADOS[$state])) throw new RuntimeException('Estado de Nota de Venta inválido.', 422);
-            $where[] = 'n.nvEstado = ?';
-            $params[] = $state;
+        $states = $this->estadosFiltro($query);
+        if ($states !== null) {
+            $where[] = $states ? 'n.nvEstado IN (' . implode(',', array_fill(0, count($states), '?')) . ')' : '1=0';
+            array_push($params, ...$states);
         }
         $client = trim((string)($query['cliente'] ?? ''));
         $clientCode = trim((string)($query['clienteCod'] ?? ''));
@@ -169,6 +178,22 @@ final class NotasVentaService
             $params[] = $this->numero($number);
         }
         return [implode(' AND ', $where), $params];
+    }
+
+    private function estadosFiltro(array $query): ?array
+    {
+        $multiple = array_key_exists('estados', $query);
+        $value = $multiple ? $query['estados'] : ($query['estado'] ?? '');
+        if (!is_string($value)) throw new RuntimeException('Estado de Nota de Venta inválido.', 422);
+        if (trim($value) === '') return $multiple ? [] : null;
+
+        $states = [];
+        foreach ($multiple ? explode(',', $value) : [$value] as $raw) {
+            $state = strtoupper(trim($raw));
+            if (!isset(self::ESTADOS[$state])) throw new RuntimeException('Estado de Nota de Venta inválido.', 422);
+            $states[$state] = true;
+        }
+        return array_keys($states);
     }
 
     private function detalle(int $numero, ?array $codes): array

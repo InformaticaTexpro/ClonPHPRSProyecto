@@ -2509,13 +2509,15 @@ final class AnalyticsService
         ];
     }
 
-    private function filasVentaDashboard(array $vendCodes, int $mes, int $anio, ?array $rango = null, bool $corporativo = true): array
+    private function filasVentaDashboard(array $vendCodes, int $mes, int $anio, ?array $rango = null, bool $corporativo = true, bool $agruparMes = false): array
     {
         $pool = $this->softland();
         $saleExpression = $this->commercialAmountSql('enc.Tipo', 'm.TotLinea');
         $realExpression = $this->commercialAmountSql('enc.Tipo', 'm.CantFacturada * ISNULL(t.PrecioVta, 0)');
+        $mesSelect = $agruparMes ? 'MONTH(enc.Fecha) AS mes, ' : '';
+        $mesGroup = $agruparMes ? ', MONTH(enc.Fecha)' : '';
         $sql = sprintf(
-            "SELECT LTRIM(RTRIM(enc.CodVendedor)) AS codigoVendedor,
+            "SELECT {$mesSelect}LTRIM(RTRIM(enc.CodVendedor)) AS codigoVendedor,
                     SUM(CONVERT(decimal(38, 6), %s)) AS venta,
                     SUM(%s) AS ventaReal
              FROM [PRODIN].[softland].[iw_gsaen] enc
@@ -2528,7 +2530,7 @@ final class AnalyticsService
                AND enc.Estado <> 'A'
                AND enc.CodVendedor IN (%s)
                AND %s
-             GROUP BY LTRIM(RTRIM(enc.CodVendedor))",
+             GROUP BY LTRIM(RTRIM(enc.CodVendedor)){$mesGroup}",
             $saleExpression,
             $realExpression,
             implode(',', array_fill(0, count($vendCodes), '?')),
@@ -2545,6 +2547,39 @@ final class AnalyticsService
     {
         return $this->applySharedSalesToVendorRows($this->filasVentaDashboard($codes, $mes, $anio, $rango, $corporativo),
             $mes, $anio, $codes, $this->vendorCodeTypeMapFromUserId($userId), $rango);
+    }
+
+    public function ventasMensualesAtribuidas(int $userId, int $anio, DateTimeImmutable $hasta): array
+    {
+        $totales = array_fill(1, 12, 0.0);
+        $codes = $this->getVendorCodes($userId);
+        if (!$codes) return $totales;
+
+        $inicio = $this->monthStart($anio, 1);
+        $fin = $hasta->modify('+1 day')->format('Y-m-d');
+        $ultimoMes = (int)$hasta->format('n');
+        $porMes = [];
+        foreach ($this->filasVentaDashboard($codes, 1, $anio, [$inicio, $fin], agruparMes: true) as $row) {
+            $porMes[(int)$row['mes']][] = $row;
+        }
+        $tipos = $this->vendorCodeTypeMapFromUserId($userId);
+        for ($mes = 1; $mes <= $ultimoMes; $mes++) {
+            $inicioMes = $this->monthStart($anio, $mes);
+            $finMes = (new DateTimeImmutable($inicioMes))->modify('+1 month')->format('Y-m-d');
+            $rango = $fin < $finMes ? [$inicioMes, $fin] : null;
+            $filas = $this->applySharedSalesToVendorRows($porMes[$mes] ?? [], $mes, $anio, $codes, $tipos, $rango);
+            $totales[$mes] = (float)array_sum(array_column($filas, 'venta'));
+        }
+        return $totales;
+    }
+
+    public function ventaMensualAtribuidaHasta(int $userId, DateTimeImmutable $hasta): float
+    {
+        $codes = $this->getVendorCodes($userId);
+        if (!$codes) return 0.0;
+        $rango = [$hasta->format('Y-m-01'), $hasta->modify('+1 day')->format('Y-m-d')];
+        $filas = $this->filasAtribuidasDashboard($userId, $codes, (int)$hasta->format('n'), (int)$hasta->format('Y'), $rango);
+        return (float)array_sum(array_column($filas, 'venta'));
     }
 
     public function resumen(array $payload, array $query): array

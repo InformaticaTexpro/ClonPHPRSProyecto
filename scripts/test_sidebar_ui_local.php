@@ -28,6 +28,7 @@ const rutaMuestras='/src/modulo/gerencia/comercial/control-muestras/index.html';
 const rutaFactAnterior='/src/modulo/facturacion/facturacion/index.html';
 const rutaFactDevoluciones='/src/modulo/facturacion/devoluciones/index.html';
 const rolMuestras=params.get('muestras');
+const devolucionesLocal=params.has('local');
 const esFactura=['facturacion','fact-con','ambos'].includes(rolMuestras);
 const veFactura=esFactura||rolMuestras==='admin';
 const veAerosoles=['aerosoles','gerencia-aerosoles','admin'].includes(rolMuestras);
@@ -108,6 +109,7 @@ window.fetch = async (url) => {
       rolMuestras.startsWith?.('aerosoles')?'Aerosoles':rolMuestras.startsWith?.('gerencia')?'Gerencia':
         ({ventas:'Ventas',bodega:'Bodega',laboratorio:'Laboratorio'})[rolMuestras]||'Otra área';
     const data = {ok:true,user:{id:rolMuestras||100,nombre:'Ana Prueba',area,is_admin:isAdmin,
+      devoluciones_habilitada:rolMuestras==='otra'&&!devolucionesLocal?undefined:devolucionesLocal,
       perfiles:isJefatura?[{codigo:'jefe_comercial'},{codigo:'ventas'}]:[], vendedores,
       menus:rolMuestras?[...habituales.filter(menu=>!entradasDevoluciones.includes(menu)),
         ...(['admin','fact-con'].includes(rolMuestras)?entradasDevoluciones:[])]
@@ -203,12 +205,19 @@ $checks = <<<'JS'
       }
       for(const entrada of entradasDevoluciones){
         const item=enlace(entrada.grupo,entrada.nombre);
-        verificar(item.classList.contains('is-locked') && item.querySelector('.nav-module-lock')
-          && new URL(item.href).pathname==='/src/modulo/varios/sin-acceso/index.html',
-          'Devoluciones sigue bloqueado en '+entrada.grupo);
+        verificar(item.classList.contains('is-locked')===!devolucionesLocal
+          && Boolean(item.querySelector('.nav-module-lock'))===!devolucionesLocal
+          && new URL(item.href).pathname===(devolucionesLocal?entrada.url:'/src/modulo/varios/sin-acceso/index.html'),
+          'Devoluciones respeta la disponibilidad del servidor en '+entrada.grupo);
       }
-      if(entradasDevoluciones.some(menu=>menu.url===original)) return;
-      if(['otra','ventas','bodega','laboratorio'].includes(rolMuestras)){
+      if(entradasDevoluciones.some(menu=>menu.url===original)){
+        if(devolucionesLocal){
+          verificar(q('a[aria-current="page"]')?.getAttribute('href')===original,'URL directa de Devoluciones disponible en local');
+          parent.postMessage('devoluciones '+rolMuestras,location.origin);
+        }
+        return;
+      }
+      if(original===menus[0].url){
         parent.postMessage('muestras '+rolMuestras,location.origin);
         return;
       }
@@ -584,8 +593,13 @@ $checks = <<<'JS'
     await navegar(original+'?muestras=ventas&grupo-nuevo','muestras ventas');
     await navegar(rutaMuestras+'?muestras=facturacion&permiso-adicional','muestras facturacion');
     await navegar(rutaMuestras+'?muestras=facturacion&probar-candado',rutaMuestras);
-    for(const {url} of entradasDevoluciones){
-      for(const rol of ['otra','admin','fact-con']) await navegar(url+'?muestras='+rol,url);
+    for(const {url,grupo} of entradasDevoluciones){
+      const area={Facturación:'facturacion',Ventas:'ventas',Bodega:'bodega',Laboratorio:'laboratorio'}[grupo];
+      for(const rol of ['otra','admin','fact-con',area]) await navegar(url+'?muestras='+rol,url);
+      await navegar(url+'?muestras=otra&local','devoluciones otra');
+    }
+    for(const rol of ['admin','facturacion','ventas','bodega','laboratorio','aerosoles','gerencia','otra']){
+      await navegar(original+'?muestras='+rol+'&local','muestras '+rol);
     }
     await navegar(menusVentas.at(-1).url+'?muestras=ventas&caso=sin-p',menusVentas.at(-1).url);
     await navegar(rutaMuestras+'?muestras=sin-permiso',rutaMuestras);

@@ -76,6 +76,7 @@ final class AuthService
                 'perfiles' => $menusData['perfiles'],
                 'menus' => $menusData['menus'],
                 'menus_directos' => $menusData['menusDirectos'] ?? [],
+                'devoluciones_habilitada' => DevolucionesAccess::habilitada(),
             ])),
             'allMenus' => $menusData['allMenus'],
         ];

@@ -178,7 +178,8 @@ function probarEntornos(string $base, string $tokenSecret, string $config, PDO $
     global $comprobaciones;
     $pdo->exec("INSERT INTO usuario (id,nombre,email,area,is_admin) VALUES
         (9,'Gerencia prueba','gerencia@example.invalid','gerencia',0), (10,'Admin prueba','perfiladmin@example.invalid','admin',0),
-        (11,'Admin sistema','sistema@example.invalid','otro',1), (12,'Área sin perfil','legacy@example.invalid','otro',0);
+        (11,'Admin sistema','sistema@example.invalid','otro',1), (12,'Área sin perfil','legacy@example.invalid','otro',0),
+        (13,'Aerosoles prueba','aerosoles@example.invalid','aerosoles',0);
         INSERT INTO perfil (id,codigo,activo,nombre,descripcion) VALUES (2,'facturacion',1,'Facturación',''), (3,'ventas',1,'Ventas',''), (4,'administracion',1,'Administración',''),
         (5,'laboratorio',1,'Laboratorio',''), (6,'gerencia',1,'Gerencia',''), (7,'admin',1,'Admin','');
         INSERT INTO usuario_perfil VALUES (1,2,1),(2,3,1),(4,4,1),(7,5,1),(9,6,1),(10,7,1),(12,4,0);");
@@ -200,7 +201,7 @@ function probarEntornos(string $base, string $tokenSecret, string $config, PDO $
     comprobar($operacionAntes === $operacion(), 'reaplicar migraciones conserva expedientes, historiales, Calidad y correlativos');
     comprobar((int)$pdo->query("SELECT COUNT(*) FROM menu WHERE codigo LIKE '%_devoluciones'")->fetchColumn() === 4, 'cuatro entradas sin duplicados');
 
-    $actores = [1=>'facturacion',2=>'ventas',3=>'bodega',4=>'administracion',7=>'laboratorio',9=>'gerencia',10=>'admin',11=>'is_admin',12=>'area_sin_perfil'];
+    $actores = [1=>'facturacion',2=>'ventas',3=>'bodega',4=>'administracion',7=>'laboratorio',9=>'gerencia',10=>'admin',11=>'is_admin',12=>'area_sin_perfil',13=>'aerosoles'];
     $tokens = [];
     foreach ($actores as $usuario=>$perfil) {
         $tokens[$usuario] = Security::jwt_encode_session(['sub'=>$usuario], $tokenSecret);
@@ -217,11 +218,12 @@ function probarEntornos(string $base, string $tokenSecret, string $config, PDO $
     $asignacionesAntes = $asignaciones();
     foreach (['local', 'production'] as $nombre) {
         file_put_contents($config, $nombre);
+        $local = $nombre === 'local';
         foreach ($actores as $usuario=>$perfil) {
             $scope = in_array($perfil,['ventas','bodega','laboratorio'],true) ? $perfil : 'facturacion';
-            comprobar(peticion($base, '/contexto?scope=' . $scope, $tokens[$usuario])[0] === 403, "$nombre contexto $perfil");
+            comprobar(peticion($base, '/contexto?scope=' . $scope, $tokens[$usuario])[0] === ($local ? 200 : 403), "$nombre contexto $perfil");
             foreach (['facturacion','ventas','bodega','laboratorio'] as $entrada) {
-                comprobar(peticion($base, '/?scope=' . $entrada, $tokens[$usuario])[0] === 403,
+                comprobar(peticion($base, '/?scope=' . $entrada, $tokens[$usuario])[0] === ($local ? 200 : 403),
                     "$nombre bandeja $entrada para $perfil");
             }
             [$status, $body] = peticion($auth, '/me', $tokens[$usuario]);
@@ -231,12 +233,25 @@ function probarEntornos(string $base, string $tokenSecret, string $config, PDO $
             sort($catalogoDevoluciones);
             $efectivos = array_column($filtrar($respuesta['user']['menus']), 'codigo');
             sort($efectivos);
-            comprobar($status === 200 && $efectivos === []
+            comprobar($status === 200 && $respuesta['user']['devoluciones_habilitada'] === $local
+                && ($local || $efectivos === [])
                 && $catalogoDevoluciones === ['bodega_devoluciones', 'facturacion_devoluciones', 'laboratorio_devoluciones', 'ventas_devoluciones']
-                && !$filtrar($respuesta['user']['menus_directos']), "$nombre menús $perfil (HTTP $status)");
+                && (bool)$filtrar($respuesta['user']['menus_directos']) === ($local && $usuario === 1), "$nombre menús $perfil (HTTP $status)");
             comprobar(in_array('general', array_column($respuesta['allMenus'], 'codigo'), true), "$nombre conserva menú ajeno para $perfil");
         }
-        foreach ([1, 11] as $usuario) {
+        if ($local) {
+            foreach ([2, 3, 7, 9, 12] as $usuario) {
+                comprobar(peticion($base, '/?scope=facturacion', $tokens[$usuario], '{}')[0] === 403,
+                    "local conserva la autorización de creación para {$actores[$usuario]}");
+            }
+            foreach ([1, 2, 3, 12] as $usuario) {
+                comprobar(peticion($base, "/$id/calidad?scope=laboratorio", $tokens[$usuario], '{}')[0] === 403,
+                    "local conserva la autorización de Calidad para {$actores[$usuario]}");
+            }
+            comprobar(peticion($base, '/contexto?scope=invalido', $tokens[1])[0] === 422,
+                'local llega a la validación interna del scope');
+        }
+        foreach ($local ? [] : [1, 11] as $usuario) {
             foreach (['/','/catalogos','/documentos',"/$id","/$id/historial","/$id/recepciones","/$id/movimientos",
                 "/$id/resoluciones","/$id/adjuntos",$adjunto,'/?scope=ventas','/?scope=bodega','/?scope=laboratorio','/?scope=facturacion',
                 '/contexto?scope=invalido'] as $ruta) {
@@ -304,7 +319,10 @@ function probarHttp(string $schema, PDO $pdo, int $id, int $itemId): void
         comprobar($status === 401, 'ruta API exige autenticación');
         $token = Security::jwt_encode_session(['sub'=>1], $secret);
         $pdo->exec(file_get_contents(dirname(__DIR__) . '/database/migrations/crear_menu_facturacion_control_muestras.sql'));
-        comprobar(peticion($base, '/contexto?scope=facturacion', $token)[0] === 403, 'API bloquea Facturación sin permiso específico');
+        comprobar(peticion($base, '/contexto?scope=facturacion', $token)[0] === 403, 'API bloquea un entorno sin APP_ENV explícito');
+        file_put_contents($config, 'local');
+        comprobar(peticion($base, '/contexto?scope=facturacion', $token)[0] === 200, 'API local habilita Facturación sin permiso específico');
+        file_put_contents($config, 'production');
         $pdo->exec("INSERT INTO usuario_menu SELECT 1,id,1 FROM menu WHERE codigo='facturacion_devoluciones'");
         $png = dirname(__DIR__) . '/src/assets/images/Isotipo-TEXPRO_fondo_blanco.png';
         [$status] = peticion($base, "/$id/adjuntos", $token, [

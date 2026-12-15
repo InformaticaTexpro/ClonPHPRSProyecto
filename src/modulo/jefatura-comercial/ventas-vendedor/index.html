@@ -13,7 +13,7 @@
   <link rel="stylesheet" href="../../gerencia/comercial/guias-pendientes.css?v=1.0.0" />
   <link rel="stylesheet" href="../../gerencia/comercial/ventas-vendedor/ventas-vendedor.css?v=1.6.0" />
   <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.0/dist/chart.umd.min.js"></script>
-  <link rel="stylesheet" href="../jefatura.css" />
+  <link rel="stylesheet" href="../jefatura.css?v=1.2" />
 </head>
 <body data-jefatura="ventas-vendedor">
   <aside class="sidebar" id="sidebar">
@@ -67,7 +67,19 @@
           </article>
         </section>
 
-        <section class="grafico-seccion"><article class="grafico-card"><div class="grafico-header"><h3 class="grafico-titulo" id="graficoTitulo">Evolución Mensual</h3></div><div class="grafico-wrapper"><canvas id="chartEvolucion"></canvas></div></article></section>
+        <section class="grafico-seccion jc-vendedor-mensual">
+          <article class="grafico-card"><div class="grafico-header"><h3 class="grafico-titulo" id="graficoTitulo">Evolución Mensual</h3></div><div class="grafico-wrapper"><canvas id="chartEvolucion"></canvas></div></article>
+          <article class="grafico-card jc-vendedor-historico" aria-labelledby="historicoMensualTitulo">
+            <div class="grafico-header"><h3 class="grafico-titulo" id="historicoMensualTitulo">Ventas mensuales — últimos 3 años</h3></div>
+            <p id="historicoMensualEstado" role="status"></p>
+            <div class="jc-historico-scroll">
+              <table id="historicoMensualTabla" aria-labelledby="historicoMensualTitulo" hidden>
+                <thead></thead><tbody></tbody><tfoot></tfoot>
+              </table>
+            </div>
+            <dl id="historicoMensualVariaciones" class="jc-historico-variaciones" hidden></dl>
+          </article>
+        </section>
 
         <section class="cartera-seccion" aria-labelledby="carteraTitulo">
           <div class="cartera-header"><h3 class="cartera-titulo" id="carteraTitulo">Cartera de Clientes</h3><span class="cartera-subtitulo">Segmentación consolidada para todos los códigos asociados</span></div>
@@ -140,7 +152,7 @@
   <script src="../../../assets/js/app-sidebar.js?v=1.1.1"></script>
   <script src="../../gerencia/comercial/guias-pendientes.js?v=1.0.0"></script>
   <script src="../api.js"></script>
-  <script src="../../gerencia/comercial/ventas-vendedor/ventas-vendedor.js?v=1.9.2"></script>
+  <script src="../../gerencia/comercial/ventas-vendedor/ventas-vendedor.js?v=1.9.4"></script>
   <script src="../../../assets/js/inactividad.js?v=3.0.0"></script>
 </body>
 </html>

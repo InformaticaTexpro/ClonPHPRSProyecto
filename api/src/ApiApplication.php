@@ -43,6 +43,7 @@ final class ApiApplication
         $dashboardService = new DashboardService($database);
         $ventasService = new VentasService($database, $analyticsService);
         $indicadoresService = new IndicadoresService();
+        $notasVentaService = new NotasVentaService($database);
 
         $services = [
             'cliente_solicitudes' => new ClienteSolicitudesService($database),
@@ -61,7 +62,7 @@ final class ApiApplication
             'vendedores' => $vendedoresService,
             'laboratorio' => $laboratorioService,
             'cotizaciones' => $cotizacionesService,
-            'notas_venta' => new NotasVentaService($database),
+            'notas_venta' => $notasVentaService,
             'soporte_ti' => $soporteTiService,
             'dashboard' => $dashboardService,
             'gerencia' => $gerenciaService,
@@ -71,7 +72,7 @@ final class ApiApplication
             'adquisiciones' => $adquisicionesService,
             'ventas' => $ventasService,
             'jefatura_comercial' => new JefaturaComercialService(
-                new JefaturaComercialScopeService($database), $analyticsService, $ventasService, $gerenciaService, $cobranzaService
+                new JefaturaComercialScopeService($database), $analyticsService, $ventasService, $gerenciaService, $cobranzaService, $notasVentaService
             ),
             'indicadores' => $indicadoresService,
         ];

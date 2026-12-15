@@ -39,19 +39,26 @@ const responses={
 };
 const menus=Array.from({length:18},(_,i)=>({id:i+1,codigo:'fixture_'+i,grupo:'Prueba '+i,nombre:'Módulo '+i,
   url:'/src/modulo/demo'+i+'/index.html'}));
+const supervised=document.body.hasAttribute('data-notas-venta-jefatura');
+const jefaturaMenu={id:20,codigo:'jefatura_comercial_notas_venta',grupo:'Jefatura Comercial',nombre:'Notas de Ventas',
+  url:'/src/modulo/jefatura-comercial/notas-venta/index.php'};
+let sidebarUser={nombre:'Jefatura',perfiles:[{codigo:'jefe_comercial'}],menus:[jefaturaMenu]};
 sessionStorage.setItem('texpro_sidebar_scroll','72');
 localStorage.setItem('token','fixture-notas');
 window.fetch=(url,{signal}={})=>new Promise((resolve,reject)=>{
   const parsed=new URL(url,'https://fixture.local');
   if (parsed.pathname==='/api/auth/me') {
-    resolve(new Response(JSON.stringify({ok:true,user:{nombre:'Ventas',menus},allMenus:menus})));
+    resolve(new Response(JSON.stringify(supervised
+      ? {ok:true,user:sidebarUser,allMenus:[...menus,jefaturaMenu]}
+      : {ok:true,user:{nombre:'Ventas',menus},allMenus:menus})));
     return;
   }
-  if (!parsed.pathname.startsWith('/api/notas-venta')) {
+  const path=parsed.pathname.replace('/api/jefatura-comercial/notas-venta','/api/notas-venta');
+  if (!path.startsWith('/api/notas-venta')) {
     resolve(new Response(JSON.stringify({ok:true})));
     return;
   }
-  pending.push({parsed,signal,reject,resolve:()=>resolve(new Response(JSON.stringify(responses[parsed.pathname])))});
+  pending.push({parsed,signal,reject,resolve:(data=responses[path])=>resolve(new Response(JSON.stringify(data)))});
 });
 const link=document.createElement('a');
 link.textContent='Otro módulo';
@@ -62,6 +69,76 @@ let ordinary=0;
 link.addEventListener('click',event=>{if(!event.defaultPrevented)ordinary++;event.preventDefault();});
 const errors=[];
 window.addEventListener('unhandledrejection',event=>errors.push(event.reason));
+async function verifyStateChecks(check, wait, resolveDefaults) {
+  const details=$('filtroEstado'), summary=details.querySelector('summary'), master=$('nvTodosEstados');
+  const option=code=>$('nvEstadosOpciones').querySelector('input[value="'+code+'"]');
+  const title=()=>$('filtroEstadoTexto').textContent;
+  const rows=[
+    {...note,estado:'A',neto:1}, {...note,NVNumero:number+1,estado:'C',neto:10},
+    {...note,NVNumero:number+2,estado:'N',neto:100}, {...note,NVNumero:number+3,estado:'P',neto:1000}
+  ];
+  const apply=async codes=>{
+    $('btnActualizar').click();
+    const [list,kpis,filters]=pending.splice(0);
+    check(list.parsed.searchParams.get('estados')===codes&&kpis.parsed.searchParams.get('estados')===codes,
+      'Listado y KPI usan la misma selección explícita: '+codes);
+    if(supervised) check(list.parsed.searchParams.get('vendedorId')===$('filtroVendedor').value
+      &&kpis.parsed.searchParams.get('vendedorId')===$('filtroVendedor').value,'Estados conservan alcance supervisado');
+    const filtered=rows.filter(row=>codes.split(',').includes(row.estado));
+    const neto=filtered.reduce((total,row)=>total+row.neto,0);
+    list.resolve({ok:true,total:filtered.length,limit:20,page:1,notas:filtered});
+    kpis.resolve({ok:true,cantidadPeriodo:filtered.length,cantidad:filtered.length*2,netoPeriodo:neto});
+    filters.resolve();
+    await wait(()=>$('mainWrapper').getAttribute('aria-busy')==='false');
+    check($('kpiPeriodoCount').textContent===String(filtered.length)
+      &&$('kpiTotalCount').textContent===String(filtered.length*2)
+      &&$('kpiNetoPeriodo').textContent===new Intl.NumberFormat('es-CL',{style:'currency',currency:'CLP'}).format(neto)
+      &&[...$('tbodyNotasVenta').querySelectorAll('.nv-estado')].map(n=>n.textContent).join('|')
+        ===filtered.map(row=>responses['/api/notas-venta/filtros'].estados[row.estado]).join('|'),
+      'Vista y los tres KPI concilian para '+codes);
+  };
+  check(title()==='3 estados seleccionados'&&['A','C','P'].every(code=>option(code).checked)
+    &&!option('N').checked&&!master.checked&&!$('tbodyNotasVenta').querySelector('.nv-estado--N'),'Predeterminado A/C/P excluye Nulas');
+  summary.click();
+  const box=option('N').getBoundingClientRect();
+  check(details.open&&option('N').contains(document.elementFromPoint(box.left+box.width/2,box.top+box.height/2)),
+    'El desplegable se puede usar por encima del resto de filtros');
+  option('N').focus();
+  option('N').dispatchEvent(new KeyboardEvent('keydown',{key:'Escape',bubbles:true}));
+  check(!details.open&&document.activeElement===summary,'Escape cierra y devuelve el foco');
+  summary.click();
+  $('filtroHasta').click();
+  check(!details.open,'Un clic fuera cierra el desplegable');
+  summary.click();
+  option('N').click();
+  check(master.checked&&title()==='Todos los estados'&&pending.length===0,'Marcar Nula activa Todos y espera Actualizar');
+  await apply('A,C,N,P');
+  summary.click();
+  master.click();
+  check(!master.checked&&title()==='Sin estados seleccionados','Desmarcar Todos desmarca todas las opciones');
+  await apply('');
+  summary.click();
+  option('N').click();
+  check(title()==='Nula','Un solo estado muestra el nombre');
+  await apply('N');
+  summary.click();
+  option('N').click();
+  option('A').click();
+  option('P').click();
+  check(!master.checked&&title()==='2 estados seleccionados','Dos estados muestran el contador');
+  await apply('A,P');
+  summary.click();
+  master.click();
+  check(title()==='Todos los estados'&&['A','C','N','P'].every(code=>option(code).checked),'El maestro marca las cuatro opciones');
+  if(supervised) $('filtroVendedor').value='4';
+  $('btnLimpiarFiltros').click();
+  check(!master.checked&&!option('N').checked&&title()==='3 estados seleccionados'
+    &&pending[0].parsed.searchParams.get('estados')==='A,C,P'
+    &&$('filtroVendedor').value===(supervised?'todos':'')
+    &&(!supervised||pending[0].parsed.searchParams.get('vendedorId')==='todos'),'Limpiar vuelve a los filtros iniciales');
+  resolveDefaults();
+  await wait(()=>$('mainWrapper').getAttribute('aria-busy')==='false');
+}
 JS;
 $checks = <<<'JS'
 (async()=>{
@@ -81,6 +158,7 @@ $checks = <<<'JS'
     const start=dateParts.year+'-'+dateParts.month+'-01', end=dateParts.year+'-'+dateParts.month+'-'+dateParts.day;
     check(pending.every(({parsed})=>parsed.searchParams.get('desde')===start && parsed.searchParams.get('hasta')===end
       &&!['mes','anio','scope'].some(key=>parsed.searchParams.has(key))),'Período inicial y API solo Desde/Hasta');
+    check(pending.slice(0,2).every(({parsed})=>parsed.searchParams.get('estados')==='A,C,P'),'Listado y resumen excluyen Nulas de inicio');
     check(!['filtroMes','filtroAnio','filtroScope'].some(id=>$(id))&&$('filtroDesde').type==='date'&&$('filtroHasta').type==='date','Filtros de fecha sin alcance mensual/histórico');
     await window.appSidebarReady;
     const nav=$('sidebarNav'), sidebar=$('sidebar');
@@ -137,7 +215,7 @@ $checks = <<<'JS'
     check($('tbodyNotasVenta').closest('table').tHead.rows[0].cells.length===8
       &&!$('tbodyNotasVenta').closest('table').tHead.textContent.includes('Total')
       &&!$('tbodyNotasVenta').textContent.includes('$444.822'),'Tabla principal exclusivamente neta');
-    check($('filtroEstado').options.length===5&&$('filtroVendedor').options[1].value==='09','Filtros de estados y vendedor');
+    check($('nvEstadosOpciones').querySelectorAll('input').length===4&&$('filtroVendedor').options[1].value==='09','Filtros de estados y vendedor');
     const filterGrid=document.querySelector('.nv-filtros');
     const left=id=>Math.round($(id).getBoundingClientRect().left);
     check(getComputedStyle(filterGrid).textAlign==='left'&&left('filtroDesde')===left('filtroCliente')
@@ -145,6 +223,7 @@ $checks = <<<'JS'
     link.click();
     check(ordinary===1&&!dialog.open,'Sin peticiones activas navega normalmente');
     if(innerWidth<=768 && document.body.classList.contains('sidebar-drawer-open')) $('headerMenuBtn').click();
+    await verifyStateChecks(check, wait, ()=>pending.splice(0).forEach(request=>request.resolve()));
     const sortButtons=[...document.querySelectorAll('thead [data-orden]')];
     const sort=key=>sortButtons.find(button=>button.dataset.orden===key);
     check(sortButtons.length===7&&!sortButtons[0].closest('tr').lastElementChild.querySelector('button')
@@ -244,11 +323,122 @@ $checks = str_replace('__SYNTAX__',json_encode($syntax,JSON_THROW_ON_ERROR|JSON_
 $fixture = $dir.'/index.html';
 file_put_contents($fixture,str_replace('</body>','<style>'.$styles.'</style><script>'.$mock.'</script><script>'.$sidebar.';</script><script>'.$guard
     .'</script><script>'.$app.'</script><script>'.$checks.'</script></body>',$markup));
+$supervisedChecks = <<<'JS'
+(async()=>{
+  const out=document.createElement('output');
+  out.id='result';
+  let count=0;
+  const check=(value,label)=>{if(!value)throw new Error(label);count++;};
+  const wait=async predicate=>{
+    for(let i=0;i<100;i++){if(predicate())return;await new Promise(resolve=>setTimeout(resolve,20));}
+    throw new Error('Tiempo agotado tras '+count+' verificaciones');
+  };
+  const prefix='/api/jefatura-comercial/notas-venta';
+  const requests=(id,paths)=>{
+    check(pending.map(item=>item.parsed.pathname).join('|')===paths.map(path=>prefix+path).join('|'),
+      'Usa la API de Jefatura para todas las operaciones');
+    check(pending.every(item=>item.parsed.searchParams.get('vendedorId')===id&&!item.parsed.searchParams.has('vendedor')),
+      'Cada operación envía la selección supervisada');
+  };
+  const resolveTeam=()=>{
+    pending.shift().resolve({ok:true,total:24,limit:20,page:1,notas:[note,{...note,NVNumero:308706,VenCod:'42'}]});
+    pending.shift().resolve({ok:true,cantidadPeriodo:24,netoPeriodo:374000,cantidad:205});
+    pending.shift().resolve();
+  };
+  try{
+    await wait(()=>pending.length===1);
+    check(pending[0].parsed.pathname===prefix+'/contexto'&&$('filtroVendedor').disabled,
+      'El selector espera al equipo antes de consultar');
+    pending.shift().resolve({ok:true,vendedores:[
+      {usuarioId:1,nombre:'Ana',codigoPrincipal:'09'}, {usuarioId:4,nombre:'Beatriz',codigoPrincipal:'40'}
+    ]});
+    await wait(()=>pending.length===3);
+    check([...$('filtroVendedor').options].map(option=>option.textContent).join('|')==='Todos mis vendedores|Ana (09)|Beatriz (40)'
+      &&$('filtroVendedor').value==='todos','Todos seleccionado de inicio y solo una opción por vendedor');
+    requests('todos',['','/resumen','/filtros']);
+    check(pending.slice(0,2).every(({parsed})=>parsed.searchParams.get('estados')==='A,C,P'),'Jefatura excluye Nulas de inicio');
+    check(pending.every(({parsed})=>parsed.searchParams.get('desde')===$('filtroDesde').value
+      &&parsed.searchParams.get('hasta')===$('filtroHasta').value),'Todos conserva las fechas iniciales');
+    resolveTeam();
+    await wait(()=>$('kpiNetoPeriodo').textContent.includes('374.000'));
+    check($('kpiPeriodoCount').textContent==='24'&&document.querySelector('[data-nv="308706"]').closest('tr').cells[4].textContent==='42',
+      'Indicadores de equipo y código real asociado de la nota');
+    await window.appSidebarReady;
+    check(document.querySelector('#sidebarNav a[title="Notas de Ventas"]').getAttribute('href')===jefaturaMenu.url,'Menú autorizado de Jefatura');
+    $('filtroCliente').value='env';
+    $('filtroCliente').dispatchEvent(new Event('input'));
+    await wait(()=>pending.length===1);
+    requests('todos',['/clientes']);
+    pending.shift().resolve();
+    await wait(()=>!$('nvClientes').hidden);
+    $('filtroVendedor').value='4';
+    $('filtroVendedor').dispatchEvent(new Event('change'));
+    await wait(()=>pending.length===3);
+    check($('nvClientes').hidden&&$('filtroCliente').value==='','Cambiar vendedor reinicia la selección de cliente');
+    requests('4',['','/resumen','/filtros']);
+    check(pending.slice(0,2).every(({parsed})=>parsed.searchParams.get('estados')==='A,C,P'),
+      'La selección individual conserva los estados seleccionados');
+    pending.shift().resolve({ok:true,total:21,limit:20,page:1,notas:[{...note,VenCod:'41'}]});
+    pending.splice(0).forEach(request=>request.resolve());
+    await wait(()=>document.querySelector('[data-nv]').closest('tr').cells[4].textContent==='41');
+    document.querySelector('[data-nv]').click();
+    await wait(()=>pending.length===1);
+    requests('4',['/detalle/'+number]);
+    pending.shift().resolve({...responses['/api/notas-venta/detalle/'+number],nota:{...note,VenCod:'41'}});
+    await wait(()=>$('modalGuias').textContent.includes('123456'));
+    check($('modalVendedor').textContent.startsWith('41')&&$('modalFacturas').textContent.includes('382105'),
+      'El modal conserva código asociado y documentos');
+    $('modalCotizacion').querySelector('button[data-close]').click();
+    document.querySelector('[data-orden="neto"]').click();
+    await wait(()=>pending.length===1);
+    requests('4',['']);
+    check(pending[0].parsed.searchParams.get('orden')==='neto','Ordenamiento compartido');
+    pending.shift().resolve();
+    await wait(()=>!$('nvNext').disabled);
+    $('nvNext').click();
+    await wait(()=>pending.length===1);
+    check(pending[0].parsed.searchParams.get('page')==='2'&&pending[0].parsed.searchParams.get('vendedorId')==='4',
+      'Paginación compartida dentro del vendedor');
+    pending.shift().resolve();
+    $('filtroVendedor').value='todos';
+    $('filtroVendedor').dispatchEvent(new Event('change'));
+    await wait(()=>pending.length===3);
+    requests('todos',['','/resumen','/filtros']);
+    check(pending[0].parsed.searchParams.get('page')==='1'&&pending[0].parsed.searchParams.get('orden')==='neto',
+      'Volver a Todos conserva el orden y reinicia la paginación');
+    resolveTeam();
+    await wait(()=>$('kpiPeriodoCount').textContent==='24');
+    check($('contadorNotasVenta').textContent==='24 registros','Volver a Todos recupera el total del equipo');
+    await verifyStateChecks(check, wait, resolveTeam);
+    check(document.documentElement.scrollWidth<=innerWidth,'Vista adaptable al ancho');
+    const menuNotas=()=>document.querySelector('#sidebarNav a[title="Notas de Ventas"]');
+    sidebarUser={nombre:'Ventas',area:'ventas',menus:[jefaturaMenu]};
+    window.dispatchEvent(new Event('texpro:auth-updated'));
+    await wait(()=>menuNotas().classList.contains('is-locked'));
+    check(menuNotas().getAttribute('href').includes('sin-acceso'),'Ventas no entra por un permiso directo sin perfil de Jefatura');
+    sidebarUser={nombre:'Admin',is_admin:1,menus:[]};
+    window.dispatchEvent(new Event('texpro:auth-updated'));
+    await wait(()=>!menuNotas().classList.contains('is-locked'));
+    check(menuNotas().getAttribute('href')===jefaturaMenu.url,'Admin mantiene el bypass de menú de Jefatura');
+    out.textContent='OK '+count;
+  }catch(error){out.textContent='ERROR '+error.message;}
+  document.body.append(out);
+})();
+JS;
+ob_start();
+require $root.'/src/modulo/jefatura-comercial/notas-venta/index.php';
+$supervisedMarkup = ob_get_clean();
+$supervisedMarkup = preg_replace('~<script\b[^>]*>.*?</script>|<link\b[^>]*>~s','',$supervisedMarkup);
+$supervisedFixture = $dir.'/jefatura.html';
+file_put_contents($supervisedFixture,str_replace('</body>','<style>'.$styles.'</style><script>'.$mock.'</script><script>'.$sidebar
+    .';</script><script>'.$guard.'</script><script>'.$app.'</script><script>'.$supervisedChecks.'</script></body>',$supervisedMarkup));
 $total=0;
-foreach ([[1440,'expandido'],[900,'expandido'],[500,'móvil'],[1440,'colapsado-cancelar'],[900,'colapsado-cancelar'],[500,'móvil-cancelar']] as [$width,$mode]) {
+foreach ([[1440,'expandido'],[900,'expandido'],[500,'móvil'],[1440,'colapsado-cancelar'],[900,'colapsado-cancelar'],[500,'móvil-cancelar'],
+    [1440,'jefatura'],[900,'jefatura'],[500,'jefatura']] as [$width,$mode]) {
+    $page = $mode === 'jefatura' ? $supervisedFixture : $fixture;
     $browser = proc_open([$chrome,'--headless','--disable-gpu','--disable-background-networking',
         '--window-size='.$width.',900','--virtual-time-budget=6000','--dump-dom','--user-data-dir='.$dir.'/profile-'.$width.'-'.rawurlencode($mode),
-        'file:///'.str_replace('\\','/',$fixture).'#'.rawurlencode($mode)], [1=>['pipe','w'],2=>['file',$dir.'/chrome.log','a']],$pipes);
+        'file:///'.str_replace('\\','/',$page).'#'.rawurlencode($mode)], [1=>['pipe','w'],2=>['file',$dir.'/chrome.log','a']],$pipes);
     $dom = stream_get_contents($pipes[1]);
     fclose($pipes[1]);
     proc_close($browser);
