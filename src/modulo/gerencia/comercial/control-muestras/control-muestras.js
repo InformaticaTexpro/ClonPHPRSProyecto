@@ -8,6 +8,7 @@
   const escape = value => String(value ?? '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;').replace(/'/g, '&#39;');
   const fecha = value => String(value || '').replace(/^(\d{4})-(\d{2})-(\d{2})$/, '$3/$2/$1');
   const colors = ['#00b284', '#45B7D1', '#F5A623', '#9b7fd3', '#F06543', '#4ECDC4', '#708090'];
+  const mesesCortos = ['Ene', 'Feb', 'Mar', 'Abr', 'May', 'Jun', 'Jul', 'Ago', 'Sep', 'Oct', 'Nov', 'Dic'];
   const charts = {};
   let vendedores = new Map();
   let filtros = null;
@@ -79,6 +80,25 @@
     });
   }
 
+  function renderEvolucionMensual(data) {
+    $('evolucionMensualTitulo').textContent = 'Evolución mensual — ' + data.anio;
+    if (typeof Chart === 'undefined') { $('evolucionMensualEstado').textContent = 'No fue posible cargar el gráfico.'; return; }
+    charts.evolucionMensual = new Chart($('chartEvolucionMensual'), {
+      type: 'bar',
+      data: { labels: mesesCortos, datasets: [
+        { label: 'Monto de Muestras', data: data.meses.map(row => row.montoMuestras), backgroundColor: colors[0] },
+        { label: 'Venta Potencial', data: data.meses.map(row => row.ventaPotencial), backgroundColor: colors[1] },
+      ] },
+      options: {
+        responsive: true, maintainAspectRatio: false, animation: false,
+        interaction: { mode: 'index', intersect: false },
+        scales: { x: { stacked: false, ticks: { autoSkip: false, maxRotation: 0 } }, y: { stacked: false, ticks: { callback: clp } } },
+        plugins: { legend: { position: 'bottom' }, datalabels: false,
+          tooltip: { callbacks: { label: context => context.dataset.label + ': ' + clp(context.parsed.y) } } },
+      },
+    });
+  }
+
   function closeDistribution(restore = false) {
     const modal = $('distribucionLayer').classList.contains('is-modal');
     $('distribucionLayer').hidden = true;
@@ -140,12 +160,14 @@
 
   function clearResults() {
     filtros = null; vendedores.clear();
+    $('exportarMuestrasVendedores').disabled = true;
     closeDistribution(); closeDetail(false);
     Object.keys(charts).forEach(destroy);
     ['kpiFolios', 'kpiMuestras', 'kpiPotencial', 'kpiDiferencia', 'kpiPorcentaje'].forEach(id => { $(id).textContent = '—'; });
     ['lineasBody', 'lineasFoot', 'vendedoresBody'].forEach(id => { $(id).innerHTML = ''; });
     $('controlAvisos').hidden = true;
     $('evolucionEstado').textContent = ''; $('lineasEstado').textContent = '';
+    $('evolucionMensualEstado').textContent = '';
   }
 
   function render(data) {
@@ -161,6 +183,33 @@
     $('lineasFoot').innerHTML = `<tr><th>TOTAL</th><th class="numero">${clp(r.valorMuestras)}</th><th class="numero">${pct(r.valorMuestras ? 100 : 0)}</th></tr>`;
     vendedores = new Map((data.vendedores || []).map(v => [Number(v.usuarioId), v]));
     renderVendedores();
+    renderEvolucionMensual(data.evolucionMensual);
+    $('exportarMuestrasVendedores').disabled = false;
+  }
+
+  async function exportarVendedores() {
+    const boton = $('exportarMuestrasVendedores');
+    if (!filtros || busy || boton.disabled) return;
+    const {signal} = mainAbort;
+    const seleccion = filtros;
+    boton.disabled = true;
+    let url;
+    const enlace = document.createElement('a');
+    try {
+      const data = await api('control-muestras', { ...seleccion, exportar: '1' }, signal);
+      if (signal.aborted) return;
+      url = URL.createObjectURL(window.ControlMuestrasExcel.generar(data));
+      enlace.href = url;
+      enlace.download = 'control_muestras_vendedores_' + seleccion.hasta + '.xlsx';
+      document.body.append(enlace);
+      enlace.click();
+    } catch {
+      if (!signal.aborted) $('controlEstado').textContent = 'No fue posible generar el archivo Excel.';
+    } finally {
+      enlace.remove();
+      if (url) setTimeout(() => URL.revokeObjectURL(url), 1000);
+      if (!signal.aborted) boton.disabled = false;
+    }
   }
 
   function renderVendedores() {
@@ -196,7 +245,7 @@
     try {
       clearResults(); $('controlEstado').textContent = 'Cargando Control de Muestras...';
       if (!catalogLoaded) {
-        const catalog = await api('vendedores-principales', {}, mainAbort.signal);
+        const catalog = await api('control-muestras/vendedores', {}, mainAbort.signal);
         if (current !== sequence) return;
         $('vendedorFilter').innerHTML = '<option value="">TODOS</option>' + catalog.vendedores.map(v => `<option value="${Number(v.usuarioId)}">${escape(v.nombre)} (${escape(v.codigoPrincipal)})</option>`).join('');
         catalogLoaded = true;
@@ -215,6 +264,7 @@
     $('desdeFilter').value = iso(new Date(now.getFullYear(), now.getMonth(), 1)); $('hastaFilter').value = iso(now);
     $('headerDate').textContent = now.toLocaleDateString('es-CL', { dateStyle: 'long' });
     $('controlFiltros').addEventListener('submit', actualizar);
+    $('exportarMuestrasVendedores').addEventListener('click', exportarVendedores);
     ['vendedorFilter', 'desdeFilter', 'hastaFilter'].forEach(id => $(id).addEventListener('change', () => { sequence += 1; mainAbort?.abort(); setLoading(false); clearResults(); $('controlEstado').textContent = 'Presione Actualizar para consultar los filtros seleccionados.'; }));
     document.querySelector('.control-vendedores thead').addEventListener('click', event => {
       const button = event.target.closest('[data-sort]');

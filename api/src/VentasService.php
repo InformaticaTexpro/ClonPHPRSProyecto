@@ -1,6 +1,8 @@
 <?php
 declare(strict_types=1);
 
+require_once __DIR__ . '/ControlMuestrasService.php';
+
 final class VentasService
 {
     use SharedServiceHelpers;
@@ -21,6 +23,8 @@ final class VentasService
             $method === 'GET' && $path === '/resumen-vendedores' => $this->resumenVendedores($payload, $query),
             $method === 'GET' && $path === '/evolucion' => $this->evolucion($payload, $query),
             $method === 'GET' && $path === '/meta' => $this->meta($payload, $query),
+            $method === 'GET' && preg_match('#^/muestras/(resumen|mes|historico)$#D', $path, $m)
+                => $this->muestras($payload, $m[1], $query),
             $method === 'GET' && $path === '/clientes' => $this->clientes($payload, $query),
             $method === 'GET' && $path === '/cliente-info' => $this->clienteInfo($payload, $query),
             $method === 'GET' && $path === '/historial-cliente' => $this->historialCliente($payload, $query),
@@ -29,6 +33,14 @@ final class VentasService
             $method === 'GET' && $path === '/descuentos' => $this->descuentos($payload, $query),
             default => throw new RuntimeException('Ruta de ventas no encontrada', 404),
         };
+    }
+
+    private function muestras(array $payload, string $vista, array $query): array
+    {
+        $usuarioId = $this->currentUserIdFromPayload($payload);
+        $codes = $this->normalizeVendorCodes(array_column($this->vendorRelationsFromUserId($usuarioId), 'cod_vendedor'));
+        $periodo = $vista !== 'historico' && (isset($query['mes']) || isset($query['anio'])) ? $this->monthYear($query) : null;
+        return (new ControlMuestrasService($this->db))->dashboard($codes, $vista, $query, $periodo);
     }
 
     private function buildCarteraExistsClause(string $codigosIn, string $aliasCliente = 'c'): string
