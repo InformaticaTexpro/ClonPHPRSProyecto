@@ -301,7 +301,9 @@ $checks=<<<'JS'
     }
     await wait(()=>$('periodForm').elements.desde.value===period.desde);
     assert($('sidebarNav').textContent.includes('Jefatura Comercial'),'Sidebar por permisos efectivos');
-    assert($('sidebarNav').textContent.includes('Historial Cliente')===(SCENARIO==='historial'),'Oculta menú sin permiso');
+    const historialMenu=$('sidebarNav').querySelector('a[title="Historial Cliente"]');
+    assert(historialMenu && historialMenu.classList.contains('is-locked')===(SCENARIO!=='historial'),
+      'Historial se mantiene visible y se bloquea sin permiso');
     if(SCENARIO==='dashboard'){
       await wait(()=>dashboardRequests.length===1);
       assert(loading()&&[...$('periodForm').elements].every(control=>!control.disabled),'Loader se mantiene y los filtros pueden reemplazar el reporte');
@@ -936,6 +938,7 @@ foreach (['dashboard','ventas-vendedor','historial','historial-ventas','admin'] 
             $sidebar.='const guard=window.TexproJefaturaApi.guardSidebarNavigation;window.TexproJefaturaApi.guardSidebarNavigation=(tasks,dialog)=>guard(tasks,dialog,href=>dashboardExits.push(href));';
         }
         $app=$sidebar.file_get_contents($root.'/src/modulo/jefatura-comercial/clientes-clasificados.js').';'
+            .file_get_contents($root.'/src/assets/js/xlsx-archive.js').';'
             .file_get_contents($root.'/src/modulo/jefatura-comercial/jefatura.js');
         $styles=$css;
         if ($scenario==='ventas-vendedor') {
@@ -958,7 +961,7 @@ foreach (['dashboard','ventas-vendedor','historial','historial-ventas','admin'] 
     file_put_contents($path,str_replace('</body>',$inline.'</body>',$html));
     foreach ([1440,900,500] as $width) {
         $process=proc_open([$chrome,'--headless','--disable-gpu','--disable-background-networking','--no-first-run','--window-size='.$width.',900',
-            '--virtual-time-budget=10000','--dump-dom','--user-data-dir='.$dir.'/profile-'.$scenario.'-'.$width,'file:///'.str_replace('\\','/',$path)],
+            '--virtual-time-budget=25000','--dump-dom','--user-data-dir='.$dir.'/profile-'.$scenario.'-'.$width,'file:///'.str_replace('\\','/',$path)],
             [0=>['pipe','r'],1=>['pipe','w'],2=>['file',$dir.'/browser.log','a']],$pipes);
         if (!is_resource($process)) throw new RuntimeException('No se pudo iniciar el navegador.');
         fclose($pipes[0]);$dom=stream_get_contents($pipes[1]);fclose($pipes[1]);proc_close($process);

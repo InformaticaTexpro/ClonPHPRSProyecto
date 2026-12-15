@@ -9,7 +9,7 @@
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link href="https://fonts.googleapis.com/css2?family=Montserrat:wght@400;500;600;700&family=Open+Sans:wght@400;500;600&display=swap" rel="stylesheet" />
   <link rel="stylesheet" href="../../../assets/styles/tokens.css?v=2.3.1" />
-  <link rel="stylesheet" href="dashboard.css?v=2.4.3" />
+  <link rel="stylesheet" href="dashboard.css?v=2.4.7" />
   <link rel="stylesheet" href="../../../assets/styles/concurso-detalle-modal.css?v=1.0.0" />
   <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.0/dist/chart.umd.min.js"></script>
   <script src="https://cdn.jsdelivr.net/npm/chartjs-plugin-datalabels@2.2.0/dist/chartjs-plugin-datalabels.min.js"></script>
@@ -385,6 +385,41 @@
         </div>
       </section>
 
+      <section class="tabla-seccion" id="seccionMuestrasVentas" aria-labelledby="muestrasTitulo">
+        <div class="tabla-card muestras-card">
+          <div class="tabla-header"><h3 class="tabla-titulo" id="muestrasTitulo">Muestras</h3></div>
+          <div class="muestras-resumen">
+            <button class="cartera-card cartera-card--cotizacion" type="button" id="muestrasAbrirMes">
+              <span class="cartera-card-label">Muestras del mes</span>
+              <strong class="cartera-card-count" id="muestrasMesMonto">—</strong>
+              <span class="cartera-card-desc" id="muestrasMesFolios"></span>
+              <span class="cartera-card-desc muestras-potencial">Venta Potencial PRODIN <strong id="muestrasMesPotencial">—</strong></span>
+            </button>
+            <button class="cartera-card cartera-card--cotizacion" type="button" id="muestrasAbrirHistorico">
+              <span class="cartera-card-label">Muestras históricas</span>
+              <strong class="cartera-card-count" id="muestrasHistoricoMonto">—</strong>
+              <span class="cartera-card-desc" id="muestrasHistoricoFolios"></span>
+              <span class="cartera-card-desc muestras-potencial">Venta Potencial PRODIN <strong id="muestrasHistoricoPotencial">—</strong></span>
+            </button>
+          </div>
+          <p class="muestras-estado" id="muestrasEstado" role="status"></p>
+          <section class="muestras-productos" aria-labelledby="muestrasProductosTitulo">
+            <div class="tabla-header"><h4 class="tabla-titulo" id="muestrasProductosTitulo">Productos solicitados del mes</h4></div>
+            <div class="tabla-wrapper">
+              <table class="dash-tabla">
+                <thead><tr>
+                  <th scope="col">Producto</th><th scope="col">Categoría</th><th scope="col">Cantidad</th>
+                  <th scope="col">Valor de Muestras</th><th scope="col">Venta Potencial PRODIN</th>
+                  <th scope="col">Diferencia</th><th scope="col">% Diferencia</th><th scope="col">Participación</th>
+                </tr></thead>
+                <tbody id="muestrasProductosMes"></tbody>
+                <tfoot id="muestrasProductosTotal"></tfoot>
+              </table>
+            </div>
+          </section>
+        </div>
+      </section>
+
       <section class="tabla-seccion">
         <div class="tabla-card">
           <div class="tabla-header"><h3 class="tabla-titulo">Ventas por Vendedor</h3></div>
@@ -480,10 +515,39 @@
     </div>
   </div>
 
-  <script src="../../../assets/js/app-sidebar.js?v=1.1.1"></script>
+  <dialog class="muestras-modal" id="muestrasModal" aria-labelledby="muestrasModalTitulo">
+    <div class="modal">
+      <header class="modal-header">
+        <h3 class="modal-titulo" id="muestrasModalTitulo">Muestras</h3>
+        <button class="modal-cerrar" type="button" id="muestrasCerrar" aria-label="Cerrar">×</button>
+      </header>
+      <div class="modal-body">
+        <form class="muestras-fechas" id="muestrasFechas" hidden>
+          <label>Desde <input class="filtro-select" type="date" id="muestrasDesde" required /></label>
+          <label>Hasta <input class="filtro-select" type="date" id="muestrasHasta" required /></label>
+          <button class="btn-buscar" type="submit">Actualizar</button>
+        </form>
+        <p class="muestras-estado" id="muestrasDetalleEstado" role="status"></p>
+        <div class="modal-tabla-wrapper">
+          <table class="modal-tabla">
+            <thead><tr><th scope="col">Categoría</th><th scope="col">Valor de Muestras</th><th scope="col">Venta Potencial PRODIN</th><th scope="col">Diferencia</th><th scope="col">Participación</th></tr></thead>
+            <tbody id="muestrasDetalleCategorias"></tbody>
+          </table>
+        </div>
+      </div>
+      <footer class="modal-footer">
+        <div><span class="modal-total-label">Total Muestras</span><strong id="muestrasDetalleMonto">—</strong></div>
+        <div><span class="modal-total-label">Total Venta Potencial</span><strong id="muestrasDetalleComercial">—</strong></div>
+        <div><span class="modal-total-label">Diferencia Total</span><strong id="muestrasDetalleDiferencia">—</strong></div>
+      </footer>
+    </div>
+  </dialog>
+
+  <script src="../../../assets/js/app-sidebar.js?v=1.1.5"></script>
   <script src="../ventas-request-guard.js"></script>
   <script src="../../../assets/js/concurso-detalle-modal.js?v=1.0.1"></script>
-  <script src="dashboard.js?v=2.4.4"></script>
+  <script src="muestras.js?v=1.0.3"></script>
+  <script src="dashboard.js?v=2.4.7"></script>
   <script src="notificaciones-ui.js?v=2.0.0"></script>
   <script src="../../../assets/js/inactividad.js?v=3.0.0"></script>
   <script src="../../../assets/js/indicadores-header.js?v=1.0.0"></script>

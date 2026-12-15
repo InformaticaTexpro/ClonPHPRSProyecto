@@ -133,7 +133,8 @@ final class DevolucionesService
         foreach ($actor['perfiles'] ?? [] as $perfil) {
             if (strtolower((string)($perfil['codigo'] ?? '')) === $area) return true;
         }
-        return strtolower(trim((string)($actor['area'] ?? ''))) === $area;
+        return $area === 'facturacion' ? DevolucionesAccess::esAreaFacturacion($actor)
+            : strtolower(trim((string)($actor['area'] ?? ''))) === $area;
     }
 
     private function exigir(array $actor, string ...$areas): void
@@ -180,7 +181,7 @@ final class DevolucionesService
 
     public function catalogos(array $actor): array
     {
-        $this->exigir($actor, 'facturacion', 'administracion', 'admin', 'gerencia', 'ventas', 'bodega', 'laboratorio');
+        $this->validarScope($actor, null);
         $datos = [];
         foreach (self::CATALOGOS as $clave => $tabla) {
             $datos[$clave] = $this->filas("SELECT * FROM $tabla WHERE activo=1 ORDER BY orden, id");
@@ -1055,22 +1056,15 @@ final class DevolucionesService
 
     public function validarScope(array $actor, mixed $scope): ?string
     {
-        if (!DevolucionesAccess::permite($actor)) {
-            throw new RuntimeException('Sin permiso para acceder a Devoluciones.', 403);
+        $this->usuario($actor);
+        if ($scope !== null && !in_array($scope, ['facturacion','ventas','bodega','laboratorio'], true)) {
+            throw new RuntimeException('Área de Devoluciones inválida.', 422);
         }
-        if ($scope === null) return null;
-        $roles = match ($scope) {
-            'facturacion' => ['facturacion','administracion','admin','gerencia'],
-            'ventas', 'bodega', 'laboratorio' => [$scope],
-            default => throw new RuntimeException('Área de Devoluciones inválida.', 422),
-        };
-        $this->exigir($actor, ...$roles);
         return $scope;
     }
 
     private function visibilidad(array $actor, ?string $scope): array
     {
-        $this->exigir($actor, 'facturacion', 'administracion', 'admin', 'gerencia', 'ventas', 'bodega', 'laboratorio');
         $this->validarScope($actor, $scope);
         if ($scope === 'facturacion' || ($scope === null && ($this->gestiona($actor) || $this->area($actor, 'admin') || $this->area($actor, 'gerencia')))) {
             return ['1=1', []];
@@ -1080,7 +1074,7 @@ final class DevolucionesService
         if ($scope === 'ventas' || ($scope === null && $this->area($actor, 'ventas'))) {
             if (VentasPropiasAccess::esJefatura($actor)) {
                 $params = array_values(array_unique(array_map('trim', array_column(VentasPropiasAccess::relacionesPropias($actor),'cod_vendedor'))));
-                $visibles[] = 'd.codigo_vendedor IN (' . implode(',',array_fill(0,count($params),'?')) . ')';
+                if ($params !== []) $visibles[] = 'd.codigo_vendedor IN (' . implode(',',array_fill(0,count($params),'?')) . ')';
             } else {
                 $visibles[] = '(EXISTS (SELECT 1 FROM usuario_vendedor v WHERE v.usuario_id=? AND TRIM(v.cod_vendedor)=d.codigo_vendedor)
                     OR EXISTS (SELECT 1 FROM devolucion_respaldo r WHERE r.devolucion_id=d.id
@@ -1098,7 +1092,7 @@ final class DevolucionesService
             $visibles[] = "(EXISTS (SELECT 1 FROM devolucion_item di WHERE di.devolucion_id=d.id AND $documental>0)
                 OR " . $this->calidadHistoricaSql() . ')';
         }
-        return ['(' . implode(' OR ', $visibles) . ')', $params];
+        return [$visibles ? '(' . implode(' OR ', $visibles) . ')' : '0=1', $params];
     }
 
     private function calidadHistoricaSql(): string

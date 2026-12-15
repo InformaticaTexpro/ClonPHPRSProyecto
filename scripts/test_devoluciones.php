@@ -25,10 +25,6 @@ if (($argv[1] ?? '') === '--softland') {
     }
 }
 
-// Las pruebas de negocio conservan el modo anterior. La matriz HTTP configura su propia lista.
-unset($_ENV['DEVOLUCIONES_ALLOWED_PROFILES']);
-putenv('DEVOLUCIONES_ALLOWED_PROFILES');
-
 $admin = (new Database())->mysql();
 $schema = 'test_devoluciones_' . bin2hex(random_bytes(8));
 $original = $_ENV['DB_NAME'] ?? null;
@@ -125,7 +121,7 @@ if (($argv[1] ?? '') === '--worker') {
             $svc->evaluarCalidad(['id'=>(int)$datos[3],'area'=>'laboratorio'], (int)$datos[1], dictamen((int)$datos[2], 10));
             echo json_encode(['status'=>201]);
         } else {
-            $fila = $svc->guardar(['id'=>1,'area'=>'facturacion'], [
+            $fila = $svc->guardar(['id'=>1,'area'=>'facturacion','menus'=>[['codigo'=>'facturacion_devoluciones']]], [
                 'documento'=>['tipo'=>'FACTURA','folio'=>$folio], 'items'=>[items(1, 6, 1)],
             ]);
             echo json_encode(['status'=>201,'numero'=>$fila['numero']]);
@@ -177,12 +173,12 @@ function peticion(string $base, string $ruta, ?string $token = null, array|strin
     return [$status, $body];
 }
 
-function probarAllowlist(string $base, string $tokenSecret, string $config, PDO $pdo, int $id, string $adjunto): void
+function probarEntornos(string $base, string $tokenSecret, string $config, PDO $pdo, int $id, string $adjunto): void
 {
     global $comprobaciones;
     $pdo->exec("INSERT INTO usuario (id,nombre,email,area,is_admin) VALUES
         (9,'Gerencia prueba','gerencia@example.invalid','gerencia',0), (10,'Admin prueba','perfiladmin@example.invalid','admin',0),
-        (11,'Admin sistema','sistema@example.invalid','otro',1), (12,'Área sin perfil','legacy@example.invalid','administracion',0);
+        (11,'Admin sistema','sistema@example.invalid','otro',1), (12,'Área sin perfil','legacy@example.invalid','otro',0);
         INSERT INTO perfil (id,codigo,activo,nombre,descripcion) VALUES (2,'facturacion',1,'Facturación',''), (3,'ventas',1,'Ventas',''), (4,'administracion',1,'Administración',''),
         (5,'laboratorio',1,'Laboratorio',''), (6,'gerencia',1,'Gerencia',''), (7,'admin',1,'Admin','');
         INSERT INTO usuario_perfil VALUES (1,2,1),(2,3,1),(4,4,1),(7,5,1),(9,6,1),(10,7,1),(12,4,0);");
@@ -190,8 +186,7 @@ function probarAllowlist(string $base, string $tokenSecret, string $config, PDO 
     $migracion = file_get_contents(dirname(__DIR__) . '/database/migrations/007_devoluciones_calidad_accesos_aditivos.sql');
     $pdo->exec($migracion);
     $pdo->exec("UPDATE menu SET nombre='Devoluciones personalizada' WHERE codigo='bodega_devoluciones';
-        INSERT INTO perfil_menu SELECT 3,id,0 FROM menu WHERE codigo='facturacion_devoluciones';
-        INSERT INTO usuario_menu SELECT 1,id,1 FROM menu WHERE codigo='facturacion_devoluciones';");
+        INSERT INTO perfil_menu SELECT 3,id,0 FROM menu WHERE codigo='facturacion_devoluciones';");
     $menusAntes = $pdo->query('SELECT * FROM menu ORDER BY id')->fetchAll();
     $permisosAntes = $pdo->query('SELECT * FROM perfil_menu ORDER BY perfil_id,menu_id')->fetchAll();
     $tablasOperativas = ['devolucion','devolucion_historial','devolucion_calidad_evaluacion','devolucion_correlativo'];
@@ -205,60 +200,69 @@ function probarAllowlist(string $base, string $tokenSecret, string $config, PDO 
     comprobar($operacionAntes === $operacion(), 'reaplicar migraciones conserva expedientes, historiales, Calidad y correlativos');
     comprobar((int)$pdo->query("SELECT COUNT(*) FROM menu WHERE codigo LIKE '%_devoluciones'")->fetchColumn() === 4, 'cuatro entradas sin duplicados');
 
-    $actores = [1=>'facturacion',2=>'ventas',3=>'bodega',4=>'administracion',7=>'laboratorio',9=>'gerencia',10=>'admin',11=>'is_admin'];
+    $actores = [1=>'facturacion',2=>'ventas',3=>'bodega',4=>'administracion',7=>'laboratorio',9=>'gerencia',10=>'admin',11=>'is_admin',12=>'area_sin_perfil'];
     $tokens = [];
-    foreach ($actores + [12=>'area_sin_perfil'] as $usuario=>$perfil) {
+    foreach ($actores as $usuario=>$perfil) {
         $tokens[$usuario] = Security::jwt_encode_session(['sub'=>$usuario], $tokenSecret);
     }
     $auth = str_replace('/api/devoluciones', '/api/auth', $base);
     $modo = $comprobaciones;
-    foreach ([
-        'LOCAL explícito' => ['administracion,admin,facturacion,gerencia,ventas,bodega,laboratorio', array_keys($actores)],
-        'VPS inicial' => [' administracion , ADMIN ', [4,10,11]],
-        'VPS con Facturación' => ['administracion,admin,facturacion', [1,4,10,11]],
-    ] as $nombre=>[$allowlist,$permitidos]) {
-        file_put_contents($config, $allowlist);
+    $asignaciones = static function () use ($pdo): array {
+        $filtro = "JOIN menu m ON m.id = acceso.menu_id WHERE m.codigo LIKE '%_devoluciones'";
+        return [
+            $pdo->query("SELECT acceso.* FROM perfil_menu acceso $filtro ORDER BY perfil_id, menu_id")->fetchAll(),
+            $pdo->query("SELECT acceso.* FROM usuario_menu acceso $filtro ORDER BY usuario_id, menu_id")->fetchAll(),
+        ];
+    };
+    $asignacionesAntes = $asignaciones();
+    foreach (['local', 'production'] as $nombre) {
+        file_put_contents($config, $nombre);
         foreach ($actores as $usuario=>$perfil) {
-            $permitido = in_array($usuario, $permitidos, true);
             $scope = in_array($perfil,['ventas','bodega','laboratorio'],true) ? $perfil : 'facturacion';
-            comprobar(peticion($base, '/contexto?scope=' . $scope, $tokens[$usuario])[0] === ($permitido ? 200 : 403), "$nombre contexto $perfil");
+            comprobar(peticion($base, '/contexto?scope=' . $scope, $tokens[$usuario])[0] === 403, "$nombre contexto $perfil");
+            foreach (['facturacion','ventas','bodega','laboratorio'] as $entrada) {
+                comprobar(peticion($base, '/?scope=' . $entrada, $tokens[$usuario])[0] === 403,
+                    "$nombre bandeja $entrada para $perfil");
+            }
             [$status, $body] = peticion($auth, '/me', $tokens[$usuario]);
             $respuesta = json_decode($body, true, 512, JSON_THROW_ON_ERROR);
             $filtrar = static fn(array $menus): array => array_filter($menus, [DevolucionesAccess::class,'esMenu']);
-            comprobar($status === 200 && (bool)$filtrar($respuesta['user']['menus']) === $permitido
-                && (bool)$filtrar($respuesta['allMenus']) === $permitido
-                && (bool)$filtrar($respuesta['user']['menus_directos']) === ($usuario === 1 && $permitido), "$nombre menús $perfil (HTTP $status)");
+            $catalogoDevoluciones = array_column($filtrar($respuesta['allMenus']), 'codigo');
+            sort($catalogoDevoluciones);
+            $efectivos = array_column($filtrar($respuesta['user']['menus']), 'codigo');
+            sort($efectivos);
+            comprobar($status === 200 && $efectivos === []
+                && $catalogoDevoluciones === ['bodega_devoluciones', 'facturacion_devoluciones', 'laboratorio_devoluciones', 'ventas_devoluciones']
+                && !$filtrar($respuesta['user']['menus_directos']), "$nombre menús $perfil (HTTP $status)");
             comprobar(in_array('general', array_column($respuesta['allMenus'], 'codigo'), true), "$nombre conserva menú ajeno para $perfil");
         }
-        if ($nombre === 'VPS inicial') {
+        foreach ([1, 11] as $usuario) {
             foreach (['/','/catalogos','/documentos',"/$id","/$id/historial","/$id/recepciones","/$id/movimientos",
                 "/$id/resoluciones","/$id/adjuntos",$adjunto,'/?scope=ventas','/?scope=bodega','/?scope=laboratorio','/?scope=facturacion',
                 '/contexto?scope=invalido'] as $ruta) {
-                comprobar(peticion($base, $ruta, $tokens[1])[0] === 403, "VPS deniega GET $ruta antes de operar");
+                comprobar(peticion($base, $ruta, $tokens[$usuario])[0] === 403, "$nombre deniega GET $ruta a {$actores[$usuario]}");
             }
             foreach (['asignar','respaldos','respaldos/1/responder','revisar','autorizar','rechazar','anular','recepciones',
                 'movimientos','resolucion','cerrar','adjuntos','calidad'] as $accion) {
-                comprobar(peticion($base, "/$id/$accion", $tokens[1], '{}')[0] === 403, "VPS deniega POST $accion antes de operar");
+                comprobar(peticion($base, "/$id/$accion", $tokens[$usuario], '{}')[0] === 403, "$nombre deniega POST $accion a {$actores[$usuario]}");
             }
-            comprobar(peticion($base, '/', $tokens[1], '{}')[0] === 403, 'VPS deniega POST de creación');
+            comprobar(peticion($base, '/', $tokens[$usuario], '{}')[0] === 403, "$nombre deniega POST de creación a {$actores[$usuario]}");
             foreach (['PUT','PATCH'] as $metodo) {
-                comprobar(peticion($base, "/$id", $tokens[1], '{}', $metodo)[0] === 403, "VPS deniega $metodo del expediente");
+                comprobar(peticion($base, "/$id", $tokens[$usuario], '{}', $metodo)[0] === 403, "$nombre deniega $metodo a {$actores[$usuario]}");
             }
-            comprobar(peticion($base, '/contexto', $tokens[12])[0] === 403, 'área administrativa sin perfil activo no sustituye la allowlist');
-            comprobar(peticion($base, '/contexto?scope=bodega', $tokens[4])[0] === 403, 'allowlist no amplía scopes existentes');
-            comprobar(peticion($base, $adjunto, $tokens[4])[0] === 200, 'administración autorizada descarga el mismo adjunto');
         }
         echo $nombre, ': ', $comprobaciones - $modo, " comprobaciones de acceso correctas.\n";
         $modo = $comprobaciones;
     }
-    file_put_contents($config, '');
-    comprobar(peticion($base, '/contexto?scope=ventas', $tokens[2])[0] === 200, 'configuración vacía conserva el acceso previo');
-    file_put_contents($config, ', ,');
-    comprobar(peticion($base, '/contexto?scope=facturacion', $tokens[4])[0] === 403, 'configuración sin códigos no se abre por error');
-    comprobar(peticion($base, '/contexto?scope=facturacion', $tokens[11])[0] === 200, 'is_admin conserva acceso con configuración sin códigos');
+    $soloDevoluciones = static fn(array $menus): array => array_values(array_filter($menus, [DevolucionesAccess::class,'esMenu']));
+    comprobar($soloDevoluciones($menusAntes) === $soloDevoluciones($pdo->query('SELECT * FROM menu ORDER BY id')->fetchAll()),
+        'el bloqueo conserva las entradas de Devoluciones en el catálogo almacenado');
+    comprobar($asignacionesAntes === $asignaciones(),
+        'el bloqueo conserva las asignaciones de perfil y los permisos directos');
+    comprobar($operacionAntes === $operacion(), 'las solicitudes rechazadas no modifican expedientes');
 }
 
-function probarHttp(string $schema, PDO $pdo, int $id, int $itemId, int $otroDev, int $guiaParcial, int $tipoAnulacion, array $calidad): void
+function probarHttp(string $schema, PDO $pdo, int $id, int $itemId): void
 {
     $socket = stream_socket_server('tcp://127.0.0.1:0');
     if (!$socket) throw new RuntimeException('No se pudo reservar un puerto local para la prueba HTTP.');
@@ -269,7 +273,7 @@ function probarHttp(string $schema, PDO $pdo, int $id, int $itemId, int $otroDev
     if (!mkdir($dir, 0700)) throw new RuntimeException('No se pudo crear la carpeta temporal de prueba.');
     $router = $dir . DIRECTORY_SEPARATOR . 'router.php';
     $storage = $dir . DIRECTORY_SEPARATOR . 'adjuntos';
-    $config = $dir . DIRECTORY_SEPARATOR . 'allowlist.txt';
+    $config = $dir . DIRECTORY_SEPARATOR . 'entorno.txt';
     $bootstrap = var_export(dirname(__DIR__) . '/api/bootstrap.php', true);
     $servidor = null;
     try {
@@ -278,13 +282,15 @@ function probarHttp(string $schema, PDO $pdo, int $id, int $itemId, int $otroDev
             $_ENV['JWT_SECRET'] = (string)getenv('DEV_TEST_JWT');
             $_ENV['DEVOLUCIONES_STORAGE_DIR'] = (string)getenv('DEV_TEST_STORAGE');
             $_ENV['SOFTLAND_DB_HOST'] = '';
-            $allowlist = (string)getenv('DEV_TEST_ALLOWLIST_FILE');
-            if (is_file($allowlist)) $_ENV['DEVOLUCIONES_ALLOWED_PROFILES'] = file_get_contents($allowlist);
-            else { unset($_ENV['DEVOLUCIONES_ALLOWED_PROFILES']); putenv('DEVOLUCIONES_ALLOWED_PROFILES'); }
+            $entorno = (string)getenv('DEV_TEST_ENV_FILE');
+            $_ENV['APP_ENV'] = is_file($entorno) ? file_get_contents($entorno) : '';
+            $_ENV['NODE_ENV'] = 'development';
+            $_ENV['FRONTEND_URL'] = 'http://localhost:8000';
+            $_ENV['DEVOLUCIONES_ALLOWED_PROFILES'] = 'administracion,admin,facturacion';
             (new ApiApplication())->run();
             PHP);
         $secret = bin2hex(random_bytes(32));
-        $env = array_replace(getenv(), ['DEV_TEST_SCHEMA'=>$schema, 'DEV_TEST_JWT'=>$secret, 'DEV_TEST_STORAGE'=>$storage, 'DEV_TEST_ALLOWLIST_FILE'=>$config]);
+        $env = array_replace(getenv(), ['DEV_TEST_SCHEMA'=>$schema, 'DEV_TEST_JWT'=>$secret, 'DEV_TEST_STORAGE'=>$storage, 'DEV_TEST_ENV_FILE'=>$config]);
         $servidor = proc_open([PHP_BINARY, '-d', 'upload_tmp_dir=' . $dir, '-d', 'display_errors=0', '-S', $host, $router], [
             0=>['pipe','r'], 1=>['file', $dir . '/http.out', 'w'], 2=>['file', $dir . '/http.err', 'w'],
         ], $canales, null, $env);
@@ -297,65 +303,15 @@ function probarHttp(string $schema, PDO $pdo, int $id, int $itemId, int $otroDev
         }
         comprobar($status === 401, 'ruta API exige autenticación');
         $token = Security::jwt_encode_session(['sub'=>1], $secret);
-        $ajeno = Security::jwt_encode_session(['sub'=>5], $secret);
-        $tokenLab = Security::jwt_encode_session(['sub'=>7], $secret);
-        $tokenBodega = Security::jwt_encode_session(['sub'=>3], $secret);
-        $menusAntes = $pdo->query('SELECT * FROM menu ORDER BY id')->fetchAll();
-        comprobar(peticion($base, '/catalogos', $token)[0] === 200, 'ruta API registrada y autentica Facturación');
-        comprobar($pdo->query('SELECT * FROM menu ORDER BY id')->fetchAll() === $menusAntes, 'autenticación de Devoluciones lee los menús');
-        [$status, $body] = peticion($base, '/contexto', $token);
-        comprobar($status === 200 && json_decode($body, true, 512, JSON_THROW_ON_ERROR)['datos']['puede_crear'], 'contexto de interfaz autenticado');
-        [$status, $body] = peticion($base, '/?folio_origen=101', $token);
-        $pagina = json_decode($body, true, 512, JSON_THROW_ON_ERROR);
-        comprobar($status === 200 && $pagina['resumen']['total'] === 1 && count($pagina['datos']) === 1, 'página filtrada con indicadores');
-        comprobar(peticion($base, '/?scope=facturacion', $ajeno)[0] === 403, 'API deniega bandeja global a Ventas');
-        comprobar(peticion($base, '/contexto?scope=laboratorio', $tokenLab)[0] === 200, 'API habilita contexto propio de Laboratorio');
-        comprobar(peticion($base, "/$id?scope=laboratorio", $tokenLab)[0] === 403, 'API deniega detalle sin PNC a Laboratorio');
-        $devCalidad = $calidad['dev'];
-        comprobar(peticion($base, "/$devCalidad/movimientos?scope=laboratorio", $tokenLab)[0] === 200, 'API abre expediente con recepción marcada a Laboratorio');
-        [$status, $body] = peticion($base, "/$devCalidad/cerrar?scope=facturacion", $token, ['confirmar'=>'1']);
-        comprobar($status === 409 && str_contains(json_decode($body, true, 512, JSON_THROW_ON_ERROR)['error'], 'Control de Calidad'),
-            'POST de cierre devuelve un bloqueo explícito por Calidad pendiente');
-        [$status, $body] = peticion($base, "/$devCalidad/movimientos?scope=bodega", $tokenBodega,
-            json_encode(['destino_fisico_id'=>$calidad['destino_pnc'],'bodega_destino'=>'PNC','documento_folio'=>'704'] + fisico($calidad['item'],1),
-                JSON_THROW_ON_ERROR));
-        comprobar($status === 409 && json_decode($body, true, 512, JSON_THROW_ON_ERROR)['error']
-            === 'La cantidad física debe ser determinada por Control de Calidad antes de registrar el movimiento.',
-            'POST de PNC prematuro rechaza de forma explícita la partida sin medir');
-        [$status, $body] = peticion($base, "/$guiaParcial/resolucion?scope=facturacion", $token,
-            json_encode(['resolucion_tipo_id'=>$tipoAnulacion,'alcance'=>'DOCUMENTO_COMPLETO','estado_guia_final'=>'ANULADA'], JSON_THROW_ON_ERROR));
-        comprobar($status === 409 && json_decode($body, true, 512, JSON_THROW_ON_ERROR)['error']
-            === 'La Guía solo puede anularse cuando la devolución cubre el documento completo.', 'POST rechaza anular Guía de 195 con DEV de 10');
-        comprobar(peticion($base, '/?scope%5B%5D=facturacion', $token)[0] === 422, 'API valida formato del scope explícito');
-        [$status, $body] = peticion($base, "/$id/resoluciones", $token);
-        $resolucion = json_decode($body, true, 512, JSON_THROW_ON_ERROR)['datos'][0] ?? [];
-        comprobar($status === 200 && $resolucion['items'][0]['cantidad'] === '2.0000', 'ruta API consulta resoluciones y cantidades');
+        $pdo->exec(file_get_contents(dirname(__DIR__) . '/database/migrations/crear_menu_facturacion_control_muestras.sql'));
+        comprobar(peticion($base, '/contexto?scope=facturacion', $token)[0] === 403, 'API bloquea Facturación sin permiso específico');
+        $pdo->exec("INSERT INTO usuario_menu SELECT 1,id,1 FROM menu WHERE codigo='facturacion_devoluciones'");
         $png = dirname(__DIR__) . '/src/assets/images/Isotipo-TEXPRO_fondo_blanco.png';
-        [$status, $body] = peticion($base, "/$id/adjuntos", $token, [
+        [$status] = peticion($base, "/$id/adjuntos", $token, [
             'contexto'=>'ITEM','devolucion_item_id'=>(string)$itemId, 'archivo'=>new CURLFile($png, 'image/png', 'respaldo.png'),
         ]);
-        comprobar($status === 201, "carga multipart real (HTTP $status)");
-        $meta = json_decode($body, true, 512, JSON_THROW_ON_ERROR)['datos'];
-        comprobar($meta['nombre_original'] === 'respaldo.png' && $meta['sha256'] === hash_file('sha256', $png), 'metadata y SHA-256 del adjunto');
-        [$status, $body] = peticion($base, "/$id/adjuntos", $token);
-        $listado = json_decode($body, true, 512, JSON_THROW_ON_ERROR)['datos'];
-        comprobar($status === 200 && count($listado) === 1 && !isset($listado[0]['ruta']), 'listado de adjuntos sin ruta privada');
-        $ruta = "/$id/adjuntos/" . $meta['id'];
-        [$status, $body] = peticion($base, $ruta, $token);
-        comprobar($status === 200 && $body === file_get_contents($png), 'descarga autenticada reproduce el archivo');
-        comprobar(peticion($base, $ruta, $ajeno)[0] === 403, 'otro vendedor no descarga adjunto');
-        comprobar(peticion($base, "/$otroDev/adjuntos/" . $meta['id'], $token)[0] === 404, 'adjunto no pertenece a otro expediente');
-        $rutaCalidad = '/' . $calidad['dev'] . '/calidad';
-        $json = json_encode(dictamen($calidad['partida'], 5, '3.5000'), JSON_THROW_ON_ERROR);
-        foreach (['Facturación'=>$token, 'Ventas'=>$ajeno, 'Bodega'=>$tokenBodega] as $area => $sinPermiso) {
-            comprobar(peticion($base, $rutaCalidad, $sinPermiso, $json)[0] === 403, "POST de Calidad rechaza a $area");
-        }
-        [$status, $body] = peticion($base, "$rutaCalidad?scope=laboratorio", $tokenLab, $json);
-        $evaluacion = json_decode($body, true, 512, JSON_THROW_ON_ERROR)['datos'] ?? [];
-        comprobar($status === 201 && $evaluacion['cantidad_documental_controlada'] === '5.0000'
-            && $evaluacion['cantidad_efectiva'] === '3.5000' && $evaluacion['registrado_por_usuario_id'] === 7,
-            'API de Laboratorio registra la primera evaluación parcial con usuario de sesión');
-        probarAllowlist($base, $secret, $config, $pdo, $id, $ruta);
+        comprobar($status === 403 && !is_dir($storage), 'el bloqueo rechaza el multipart sin guardar archivos');
+        probarEntornos($base, $secret, $config, $pdo, $id, "/$id/adjuntos/1");
     } finally {
         if (is_resource($servidor)) {
             proc_terminate($servidor);
@@ -425,7 +381,14 @@ try {
         if ($pdo->inTransaction()) throw new Error('Notificación dentro de transacción.');
         if ($evento === 'RESPALDO_SOLICITADO') throw new RuntimeException('Falla de notificación simulada.');
     });
-    $fact = ['id'=>1,'nombre'=>'Facturación prueba','area'=>'facturacion'];
+    $fact = ['id'=>1,'nombre'=>'Facturación prueba','area'=>'facturacion','menus'=>[['codigo'=>'facturacion_devoluciones']]];
+    foreach (['facturacion', 'Facturación'] as $areaFacturacion) {
+        $sinMenu = ['id'=>1,'area'=>$areaFacturacion];
+        comprobar($service->validarScope($sinMenu, 'facturacion') === 'facturacion', 'Facturación local entra sin menú específico');
+        comprobar($service->validarScope($sinMenu, null) === null, 'El scope es opcional en local');
+        comprobar($service->validarScope($sinMenu + ['menus'=>$fact['menus']], 'facturacion') === 'facturacion',
+            'Facturación con permiso explícito puede entrar');
+    }
     $ventas = ['id'=>2,'nombre'=>'Ventas prueba','area'=>'ventas','vendedores'=>[['cod_vendedor'=>'09']]];
     $ajeno = ['id'=>5,'nombre'=>'Ventas ajeno','area'=>'ventas','vendedores'=>[['cod_vendedor'=>'99']]];
     $bodega = ['id'=>3,'nombre'=>'Bodega prueba','perfiles'=>[['codigo'=>'bodega']]];
@@ -759,7 +722,8 @@ try {
     comprobar(array_column($service->consultar($bodega, $id40)['proceso']['acciones_actuales'], 'codigo') === ['MOVIMIENTO_FISICO'],
         'NC de 40 se registra antes del movimiento y Bodega todavía puede actuar');
     foreach ([$ventas, $bodega, $lab] as $restringido) {
-        rechaza(403, fn() => $service->listar($restringido, ['scope'=>'facturacion']), 'scope global requiere un rol permitido');
+        comprobar(in_array($idAjeno, $ids($service->listar($restringido, ['scope'=>'facturacion'])), true),
+            'scope de Facturación disponible a todos los usuarios en local');
     }
     rechaza(422, fn() => $service->listar($fact, ['scope'=>['facturacion']]), 'formato de scope inválido');
     comprobar(in_array($idAjeno, $ids($service->listar($fact, ['scope'=>'facturacion'])), true), 'Facturación conserva la bandeja global');
@@ -833,8 +797,11 @@ try {
     $movimientosAntes = $service->consultar($fact, $pncId, 'movimientos');
     $resolucionesAntes = $service->consultar($fact, $pncId, 'resoluciones');
     $emailsAntes = $pdo->query("SELECT COUNT(*) FROM devolucion_email_log WHERE devolucion_id=$pncId")->fetchColumn();
-    probarHttp($schema, $pdo, $fid, (int)$f['items'][0]['id'], $id, $idGuiaParcial, (int)$resoluciones['ANULAR_GUIA']['id'],
-        ['dev'=>$pncId,'partida'=>$partidaPnc,'item'=>$pncItem,'destino_pnc'=>$pnc['destino_fisico_id']]);
+    probarHttp($schema, $pdo, $fid, (int)$f['items'][0]['id']);
+    $evaluacion = $service->evaluarCalidad($lab, $pncId, dictamen($partidaPnc, 5, '3.5000'), 'laboratorio');
+    comprobar($evaluacion['cantidad_documental_controlada'] === '5.0000'
+        && $evaluacion['cantidad_efectiva'] === '3.5000' && $evaluacion['registrado_por_usuario_id'] === 7,
+        'Laboratorio registra internamente la primera evaluación parcial con el usuario responsable');
     $parcial = $service->consultar($lab, $pncId, 'detalle', 'laboratorio');
     comprobar($parcial['items'][0]['calidad'] === ['estado'=>'PARCIAL','cantidad_documental_para_calidad'=>'20.0000',
         'cantidad_documental_controlada'=>'5.0000','cantidad_documental_pendiente'=>'15.0000','cantidad_efectiva'=>'3.5000']

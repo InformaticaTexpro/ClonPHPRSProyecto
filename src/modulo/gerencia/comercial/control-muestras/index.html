@@ -44,7 +44,12 @@
         <article class="grafico-card"><h2 class="grafico-titulo">Evolución de Muestras</h2><p class="control-chart-estado" id="evolucionEstado"></p><div class="control-chart"><canvas id="chartEvolucion" role="img" aria-label="Evolución diaria de muestras y venta potencial"></canvas></div></article>
         <article class="grafico-card"><h2 class="grafico-titulo">Distribución por Línea</h2><p class="control-chart-estado" id="lineasEstado"></p><div class="control-distribucion"><div class="control-donut"><canvas id="chartLineas" role="img" aria-label="Distribución del valor de muestras por línea"></canvas></div><div class="control-tabla"><table class="dash-tabla"><thead><tr><th>Línea</th><th class="numero">Monto</th><th class="numero">Participación</th></tr></thead><tbody id="lineasBody"></tbody><tfoot id="lineasFoot"></tfoot></table></div></div></article>
       </section>
-      <section class="tabla-seccion"><div class="tabla-header"><h2 class="grafico-titulo">Detalle por Vendedor</h2></div><div class="control-tabla"><table class="dash-tabla control-vendedores"><thead><tr><th aria-sort="none"><button class="control-sort" data-sort="vendedor" type="button">Vendedor <span class="control-sort-icon" aria-hidden="true">↕</span></button></th><th class="numero" aria-sort="none"><button class="control-sort" data-sort="folios" type="button">Folios <span class="control-sort-icon" aria-hidden="true">↕</span></button></th><th class="numero" aria-sort="descending"><button class="control-sort" data-sort="valorMuestras" type="button">Valor de Muestras <span class="control-sort-icon" aria-hidden="true">↓</span></button></th><th class="numero" aria-sort="none"><button class="control-sort" data-sort="ventaPotencial" type="button">Venta Potencial PRODIN <span class="control-sort-icon" aria-hidden="true">↕</span></button></th><th class="numero" aria-sort="none"><button class="control-sort" data-sort="diferencia" type="button">Diferencia <span class="control-sort-icon" aria-hidden="true">↕</span></button></th><th class="numero" aria-sort="none"><button class="control-sort" data-sort="porcentajeDiferencia" type="button">% Diferencia <span class="control-sort-icon" aria-hidden="true">↕</span></button></th><th class="control-accion">Acción</th></tr></thead><tbody id="vendedoresBody"></tbody></table></div></section>
+      <section class="tabla-seccion"><div class="tabla-header"><h2 class="grafico-titulo">Detalle por Vendedor</h2><button class="btn-buscar" type="button" id="exportarMuestrasVendedores" disabled>Exportar Excel</button></div><div class="control-tabla"><table class="dash-tabla control-vendedores"><thead><tr><th aria-sort="none"><button class="control-sort" data-sort="vendedor" type="button">Vendedor <span class="control-sort-icon" aria-hidden="true">↕</span></button></th><th class="numero" aria-sort="none"><button class="control-sort" data-sort="folios" type="button">Folios <span class="control-sort-icon" aria-hidden="true">↕</span></button></th><th class="numero" aria-sort="descending"><button class="control-sort" data-sort="valorMuestras" type="button">Valor de Muestras <span class="control-sort-icon" aria-hidden="true">↓</span></button></th><th class="numero" aria-sort="none"><button class="control-sort" data-sort="ventaPotencial" type="button">Venta Potencial PRODIN <span class="control-sort-icon" aria-hidden="true">↕</span></button></th><th class="numero" aria-sort="none"><button class="control-sort" data-sort="diferencia" type="button">Diferencia <span class="control-sort-icon" aria-hidden="true">↕</span></button></th><th class="numero" aria-sort="none"><button class="control-sort" data-sort="porcentajeDiferencia" type="button">% Diferencia <span class="control-sort-icon" aria-hidden="true">↕</span></button></th><th class="control-accion">Acción</th></tr></thead><tbody id="vendedoresBody"></tbody></table></div></section>
+      <section class="tabla-seccion grafico-card" id="controlEvolucionMensual" aria-labelledby="evolucionMensualTitulo">
+        <h2 class="grafico-titulo" id="evolucionMensualTitulo">Evolución mensual</h2>
+        <p class="control-chart-estado" id="evolucionMensualEstado" role="status"></p>
+        <div class="control-chart"><canvas id="chartEvolucionMensual" role="img" aria-label="Monto de muestras y venta potencial por mes"></canvas></div>
+      </section>
       </div>
       </div>
     </main>
@@ -68,8 +73,10 @@
     </section>
   </div>
   <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.0/dist/chart.umd.min.js"></script>
-  <script src="../../../../assets/js/app-sidebar.js?v=1.1.1"></script>
-  <script src="./control-muestras.js?v=1.2.0"></script>
+  <script src="../../../../assets/js/app-sidebar.js?v=1.1.6"></script>
+  <script src="../../../../assets/js/xlsx-archive.js"></script>
+  <script src="./control-muestras-excel.js?v=1.0.1"></script>
+  <script src="./control-muestras.js?v=1.2.4"></script>
   <script src="../../../../assets/js/inactividad.js?v=3.0.0"></script>
 </body>
 </html>

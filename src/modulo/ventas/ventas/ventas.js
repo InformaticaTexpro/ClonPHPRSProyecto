@@ -1181,7 +1181,6 @@
   const MODULOS = [
     { nombre:'Dashboard',           icon:'🏠', url:'../dashboard/index.html',                       area: null },
     { nombre:'Historial Cliente',   icon:'📋', url:'../historial-cliente/index.html',               area:['ventas','gerencia'] },
-    { nombre:'Facturación',         icon:'🧾', url:'../../facturacion/facturacion/index.html',      area:['facturacion','contabilidad','gerencia'] },
     { nombre:'Bodega',              icon:'🏭', url:'../../bodega/bodega/index.html',                area:['bodega','produccion','gerencia'] },
     { nombre:'RRHH',                icon:'👥', url:'../../rrhh/remuneraciones/index.html',          area:['rrhh','gerencia'] },
     { nombre:'Asignar Ventas',      icon:'🤝', url:'index.html',                                    area:['ventas','gerencia'] },
