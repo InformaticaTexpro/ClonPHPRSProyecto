@@ -19,13 +19,30 @@ const menu = {id:1,codigo:'facturacion_control_guias',nombre:'Control de Guías'
 const cargas = [{id:1,anio:2026,mes:12,fecha_captura:'2026-12-15',nombre_archivo:'Diciembre.xlsx',usuario:'Ana',
   cantidad_registros:2,vigente:1,created_at:'2026-12-15 10:25:00'}];
 const vigente = {fecha:'2026-12-01',monto:1000000,estado:'Vigente'};
+const guia = (folio, softland, sii, resultado) => {
+  const validaciones = ['folio','fecha','estado','monto'].map(campo => {
+    const valor = fuente => fuente ? campo==='folio' ? folio : fuente[campo] : null;
+    const a = valor(softland), b = valor(sii);
+    const coincide = softland && sii && resultado!=='pendiente_sii' ? a===b : null;
+    return {campo,softland:a,sii:b,coincide,...(campo==='monto'&&coincide===false?{diferencia:a-b}:{})};
+  });
+  return {tipo:'guia',folio,softland,sii,resultado,corte:'2026-12-15',
+    validaciones,diferencias:validaciones.filter(item=>item.coincide===false),
+    anulada:[softland?.estado,sii?.estado].includes('Anulada')};
+};
 const filas = [
-  {tipo:'guia',folio:42510,softland:vigente,sii:vigente,diferencias:[],anulada:false},
+  guia(42510,vigente,vigente,'conforme'),
   {tipo:'salto',folio:42511,hasta:42512},
-  {tipo:'guia',folio:42513,softland:vigente,sii:{...vigente,estado:'Anulada',monto:0},
-    diferencias:['Estado diferente','Monto diferente'],anulada:true},
-  {tipo:'guia',folio:42514,softland:null,sii:vigente,diferencias:['Existe en SII pero no en Softland'],anulada:false},
+  guia(42513,vigente,{fecha:'2026-12-02',estado:'Anulada',monto:973000},'diferencias'),
+  guia(42514,null,vigente,'solo_sii'),
+  guia(42515,vigente,null,'solo_softland'),
+  guia(42516,{...vigente,fecha:'2026-12-18'},null,'pendiente_sii'),
 ];
+const previa = {cargas:[],filas:filas.filter(row=>row.tipo==='salto'||row.softland).map(row =>
+  row.tipo==='salto' ? row : {...guia(row.folio,row.softland,null,'pendiente_sii'),corte:null}),
+  kpi:{softland:4,sii:null,conformes:null,diferencias:null,faltantes:2,anuladas:0}};
+let liberarConciliacion;
+const esperaSii = new Promise(resolve=>{liberarConciliacion=resolve;});
 const peticiones=[];
 localStorage.setItem('token','fixture-guias');
 window.fetch = async (url, options={}) => {
@@ -43,9 +60,13 @@ window.fetch = async (url, options={}) => {
   if (['sin','denegado'].includes(rol)) return new Response('{}',{status:403});
   if (rol==='expirado'||(rol==='renovar'&&localStorage.getItem('token')!=='fixture-renovado')) return new Response('{}',{status:401});
   if (path.endsWith('/contexto')) return ok({hoy:'2026-12-15'});
-  if (path.endsWith('/control')) return rol==='fallo' ? new Response(JSON.stringify({
+  if (path.endsWith('/softland')) return rol==='fallo' ? new Response(JSON.stringify({
     error:'No fue posible consultar Softland. El control no puede ejecutarse porque falta una de las fuentes.'
-  }),{status:503}) : ok({cargas,filas,kpi:{softland:2,sii:3,conformes:1,diferencias:2,faltantes:2,anuladas:1}});
+  }),{status:503}) : ok(previa);
+  if (path.endsWith('/control')) {
+    await esperaSii;
+    return ok(rol==='sin-carga' ? previa : {cargas,filas,kpi:{softland:4,sii:3,conformes:1,diferencias:3,faltantes:2,anuladas:1}});
+  }
   if (options.method==='POST') {
     if (options.body.get('archivo')?.name!=='SII.xlsx' || options.body.get('fechaCaptura')!=='2026-12-15') {
       return new Response(JSON.stringify({error:'Multipart incorrecto'}),{status:422});
@@ -71,11 +92,13 @@ $checks = <<<'JS'
     await wait(()=>!el('cgConsultar').disabled);
     assert(el('sidebarNav').querySelector('a[href="'+menu.url+'"]'),'Menú Facturación habilitado');
     assert(el('cgDesde').value==='2026-12-01'&&el('cgHasta').value==='2026-12-15','Período inicial');
+    el('cgHasta').value='2026-12-20';
     el('cgConsultar').click();
     if(rol==='fallo'){
       await wait(()=>el('cgEstado').hasAttribute('data-error'));
       assert(el('cgEstado').textContent.includes('No fue posible consultar Softland')
-        &&el('cgKpi').children.length===0&&localStorage.getItem('token')==='fixture-guias','Fallo sin KPI ni logout');
+        &&el('cgKpi').children.length===0&&el('cgFilas').rows.length===0
+        &&!peticiones.some(item=>item.path.endsWith('/control'))&&localStorage.getItem('token')==='fixture-guias','Fallo sin KPI, cruce inverso ni logout');
       el('cgAbrirHistorial').click();
       await wait(()=>el('cgHistorialFilas').rows.length===1);
       assert(el('cgHistorialFilas').textContent.includes('Diciembre.xlsx'),'La carga sigue disponible');
@@ -84,18 +107,63 @@ $checks = <<<'JS'
       return;
     }
     await wait(()=>el('cgFilas').textContent.includes('42513'));
-    assert(el('cgFilas').rows.length===4&&el('cgFilas').rows[1].textContent.includes('42511'),'Correlativo entre las guías');
+    assert(el('cgFilas').rows.length===5&&el('cgFilas').rows[1].textContent.includes('42511'),'Correlativo visible antes de SII');
     assert(el('cgFilas').textContent.includes('$1.000.000'),'Montos CLP completos');
+    assert(el('cgEstado').textContent.includes('Consultando cargas SII')&&el('cgFilas').textContent.includes('Pendiente SII')
+      &&peticiones.findIndex(item=>item.path.endsWith('/softland'))<peticiones.findIndex(item=>item.path.endsWith('/control')),
+      'Softland se muestra antes de recibir conciliación SII');
+    const detalle = el('cgDetalle');
+    const cerrar = () => detalle.querySelector('[data-cerrar]').click();
+    const abrir = folio => el('cgFilas').querySelector('button[aria-label^="Folio '+folio+':"]').click();
+    liberarConciliacion();
+    if(rol==='sin-carga'){
+      await wait(()=>el('cgEstado').textContent.includes('No existe una carga SII'));
+      assert(!el('cgEstado').hasAttribute('data-error')&&el('cgFilas').rows.length===5,'Sin carga SII mantiene guías y correlativos');
+      assert([...el('cgKpi').querySelectorAll('strong')].map(node=>node.textContent).join('|')==='4|—|—|—|2|0',
+        'Sin SII solo se calculan indicadores Softland');
+      abrir(42516);
+      assert(detalle.open&&detalle.textContent.includes('No existe una carga SII vigente para el mes'),'Detalle pendiente sin carga');
+      cerrar();
+      result.textContent='OK '+checks;
+      document.body.append(result);
+      return;
+    }
+    await wait(()=>el('cgFilas').rows.length===6);
     assert(el('cgVigentes').textContent.includes('Diciembre.xlsx')&&el('cgKpi').children.length===6,'Versión vigente e indicadores');
     const page=document.querySelector('.cg-page'), scroll=document.querySelector('.cg-scroll');
     assert(document.documentElement.scrollWidth<=innerWidth&&scroll.getBoundingClientRect().right<=innerWidth,
       'La tabla no genera un desborde global');
     assert(innerWidth>600||getComputedStyle(page.querySelector('form')).flexDirection==='column','Filtros adaptables');
     assert(innerWidth>600||scroll.scrollWidth>scroll.clientWidth,'Scroll horizontal contenido en móvil');
-    const detalle=el('cgFilas').querySelector('details');
-    detalle.querySelector('summary').click();
-    assert(detalle.open&&detalle.querySelectorAll('li').length===2,'Detalle de diferencias múltiples');
-    for(const [filtro,cantidad] of [['conformes',1],['diferencias',2],['faltantes',2],['anuladas',1],['todas',4]]){
+    assert(!el('cgFilas').rows[0].querySelector('button'),'El resultado conforme no requiere detalle');
+    abrir(42513);
+    assert(detalle.open&&detalle.querySelectorAll('li').length===3&&el('cgDetalleFilas').rows.length===4,
+      'Detalle de diferencias múltiples y cuatro validaciones');
+    const explicacion=el('cgDetalleExplicacion');
+    assert(explicacion.textContent.includes('Vigente')&&explicacion.textContent.includes('Anulada'),'Detalle de estado');
+    assert(explicacion.textContent.includes('$1.000.000')&&explicacion.textContent.includes('$973.000')
+      &&explicacion.textContent.includes('$27.000'),'Detalle de montos con diferencia al peso');
+    assert(explicacion.textContent.includes('01-12-2026')&&explicacion.textContent.includes('02-12-2026'),'Detalle de fechas');
+    const rect=detalle.getBoundingClientRect();
+    assert(innerWidth===Number(new URLSearchParams(location.search).get('ancho'))&&rect.width<=560
+      &&rect.left>=0&&rect.right<=innerWidth&&rect.bottom<=innerHeight,
+      'Modal compacto dentro de la ventana '+JSON.stringify({innerWidth,innerHeight,rect}));
+    assert(detalle.querySelector('.cg-scroll').scrollWidth===detalle.querySelector('.cg-scroll').clientWidth,
+      'Tabla de detalle cabe con montos completos');
+    cerrar();
+    assert(!detalle.open,'El botón Cerrar cierra el modal');
+    abrir(42514);
+    assert(detalle.open&&explicacion.textContent.includes('dentro del rango consultado'),'Detalle inverso SII a Softland');
+    detalle.dispatchEvent(new MouseEvent('click',{clientX:1,clientY:1}));
+    assert(!detalle.open,'Clic sobre el fondo cierra el modal');
+    abrir(42515);
+    assert(detalle.open&&explicacion.textContent.includes('cubre hasta el 15-12-2026'),'Detalle de folio ausente dentro del corte');
+    cerrar();
+    abrir(42516);
+    assert(detalle.open&&explicacion.textContent.includes('18-12-2026')&&explicacion.textContent.includes('15-12-2026')
+      &&el('cgDetalleFilas').textContent.includes('Sin verificar'),'Detalle de pendiente posterior al corte');
+    cerrar();
+    for(const [filtro,cantidad] of [['conformes',1],['diferencias',3],['faltantes',3],['anuladas',1],['pendiente_sii',1],['todas',6]]){
       el('cgFiltro').value=filtro;
       el('cgFiltro').dispatchEvent(new Event('change'));
       assert(el('cgFilas').rows.length===cantidad,'Filtro '+filtro);
@@ -144,8 +212,8 @@ fclose($pipes[0]);
 $total = 0;
 try {
     foreach ([[1440,'admin'],[900,'permiso'],[500,'permiso'],[1440,'sin'],
-        [1440,'denegado'],[1440,'expirado'],[1440,'renovar'],[1440,'fallo']] as [$width,$rol]) {
-        $url="http://$host/src/modulo/facturacion/control-guias/index.html?rol=$rol";
+        [1440,'denegado'],[1440,'expirado'],[1440,'renovar'],[1440,'fallo'],[1440,'sin-carga']] as [$width,$rol]) {
+        $url="http://$host/src/modulo/facturacion/control-guias/index.html?rol=$rol&ancho=$width";
         $proc=proc_open([$chrome,'--headless','--disable-gpu','--disable-background-networking','--no-first-run',
             "--window-size=$width,900",'--virtual-time-budget=8000','--dump-dom',"--user-data-dir=$dir/profile-$width-$rol",$url],
             [1=>['pipe','w'],2=>['file',"$dir/chrome.log",'a']],$browser);
