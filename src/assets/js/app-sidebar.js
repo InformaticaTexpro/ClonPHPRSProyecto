@@ -624,6 +624,9 @@
 
   function tienePermiso(menu, indice) {
     if (esMenuDevoluciones(menu)) return indice.devolucionesHabilitada;
+    if (menu.codigo === 'facturacion_control_guias') {
+      return indice.esAdmin || indice.codigos.has(menu.codigo);
+    }
     if (menu.codigo === 'jefatura_comercial_notas_venta') {
       return indice.esAdmin || (indice.esJefeComercial && indice.codigos.has(menu.codigo));
     }

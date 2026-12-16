@@ -1,0 +1,87 @@
+<!doctype html>
+<html lang="es">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Texpro - Control de Guías</title>
+  <link rel="icon" href="../../../assets/images/Isotipo-TEXPRO_fondo_blanco.png">
+  <link rel="stylesheet" href="../../../assets/styles/tokens.css">
+  <link rel="stylesheet" href="../../ventas/dashboard/dashboard.css">
+  <link rel="stylesheet" href="control-guias.css?v=3">
+</head>
+<body>
+  <aside class="sidebar" id="sidebar">
+    <div class="sidebar-header"><img src="../../../assets/images/Isotipo-TEXPRO_fondo_blanco.png" alt="Texpro" class="sidebar-logo"><span class="sidebar-brand">TEXPRO</span><button class="sidebar-toggle" id="sidebarToggle" aria-label="Colapsar menú">☰</button></div>
+    <nav class="sidebar-nav" id="sidebarNav"></nav>
+    <div class="sidebar-footer"><div class="sidebar-user"><div class="user-avatar" id="userAvatar">?</div><div class="user-info"><span class="user-name" id="userName"></span><span class="user-area" id="userArea"></span></div></div><button class="btn-logout" id="btnLogout"><span>⎋</span><span class="btn-logout-text">Cerrar sesión</span></button></div>
+  </aside>
+  <div class="main-wrapper" id="mainWrapper">
+    <header class="main-header"><div class="header-left"><button class="header-menu-btn" id="headerMenuBtn" aria-label="Menú móvil">☰</button><h1 class="header-title">Control de Guías</h1></div></header>
+    <main class="main-content cg-page">
+      <section class="grafico-card cg-acciones" aria-label="Período y archivo SII">
+        <form id="cgPeriodo">
+          <label>Desde<input class="filtro-select" id="cgDesde" type="date" required></label>
+          <label>Hasta<input class="filtro-select" id="cgHasta" type="date" required></label>
+          <button class="btn-buscar" id="cgConsultar" type="submit" disabled>Consultar</button>
+        </form>
+        <div class="cg-botones">
+          <button class="btn-buscar" id="cgAbrirCarga" type="button" disabled>Cargar nueva versión SII</button>
+          <button class="btn-buscar cg-secundario" id="cgAbrirHistorial" type="button" disabled>Historial de cargas</button>
+        </div>
+      </section>
+      <p id="cgEstado" role="status" aria-live="polite"></p>
+      <section class="grafico-card cg-vigentes" aria-labelledby="cgTituloVigentes">
+        <h2 class="grafico-titulo" id="cgTituloVigentes">Versiones SII vigentes</h2>
+        <ul id="cgVigentes"><li>Consulta un período para ver sus versiones.</li></ul>
+      </section>
+      <section id="cgKpi" class="cg-kpis" aria-label="Indicadores"></section>
+      <section class="grafico-card">
+        <div class="cg-resultado">
+          <h2 class="grafico-titulo">Comparación Softland y SII</h2>
+          <label>Resultado
+            <select class="filtro-select" id="cgFiltro">
+              <option value="todas">Todas</option><option value="conformes">Conformes</option>
+              <option value="diferencias">Con diferencias</option><option value="faltantes">Faltantes</option>
+              <option value="anuladas">Anuladas</option><option value="pendiente_sii">Pendiente SII</option>
+            </select>
+          </label>
+        </div>
+        <div class="cg-scroll" tabindex="0" role="region" aria-label="Tabla de comparación">
+          <table class="dash-tabla cg-tabla">
+            <thead><tr><th>Folio</th><th>Fecha Softland</th><th>Fecha SII</th><th>Estado Softland</th><th>Estado SII</th><th>Neto Softland</th><th>Neto SII</th><th>Resultado</th></tr></thead>
+            <tbody id="cgFilas"><tr><td colspan="8">Sin resultados consultados.</td></tr></tbody>
+          </table>
+        </div>
+      </section>
+    </main>
+  </div>
+  <dialog id="cgCarga" aria-labelledby="cgTituloCarga">
+    <form id="cgFormularioCarga" enctype="multipart/form-data">
+      <h2 id="cgTituloCarga">Cargar nueva versión SII</h2>
+      <label>Fecha de captura<input class="filtro-select" name="fechaCaptura" id="cgCaptura" type="date" required></label>
+      <label>Excel del SII (.xlsx, hasta 20 MB)<input name="archivo" type="file" accept=".xlsx" required></label>
+      <p>El archivo debe contener un solo mes. La nueva versión reemplaza a la vigente y conserva el historial.</p>
+      <p id="cgEstadoCarga" role="status" aria-live="polite"></p>
+      <div class="cg-botones"><button class="btn-buscar" id="cgGuardar" type="submit">Cargar</button><button class="btn-buscar cg-secundario" type="button" data-cerrar="cgCarga">Cerrar</button></div>
+    </form>
+  </dialog>
+  <dialog id="cgHistorial" aria-labelledby="cgTituloHistorial">
+    <h2 id="cgTituloHistorial">Historial de cargas</h2>
+    <p id="cgEstadoHistorial" role="status"></p>
+    <div class="cg-scroll" tabindex="0" role="region" aria-label="Tabla de historial">
+      <table class="dash-tabla cg-tabla"><thead><tr><th>Fecha carga</th><th>Período</th><th>Archivo</th><th>Usuario</th><th>Registros</th><th>Versión</th></tr></thead><tbody id="cgHistorialFilas"></tbody></table>
+    </div>
+    <button class="btn-buscar cg-secundario" type="button" data-cerrar="cgHistorial">Cerrar</button>
+  </dialog>
+  <dialog id="cgDetalle" aria-labelledby="cgTituloDetalle">
+    <h2 id="cgTituloDetalle"></h2>
+    <div class="cg-scroll" tabindex="0" role="region" aria-label="Detalle de comparación">
+      <table class="dash-tabla cg-tabla-detalle"><thead><tr><th>Validación</th><th>Softland</th><th>SII</th><th>Resultado</th></tr></thead><tbody id="cgDetalleFilas"></tbody></table>
+    </div>
+    <div id="cgDetalleExplicacion"></div>
+    <button class="btn-buscar cg-secundario" type="button" data-cerrar="cgDetalle" autofocus>Cerrar</button>
+  </dialog>
+  <script src="../../../assets/js/app-sidebar.js"></script>
+  <script src="control-guias.js?v=3"></script>
+</body>
+</html>
