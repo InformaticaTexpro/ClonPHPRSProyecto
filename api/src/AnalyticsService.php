@@ -442,6 +442,11 @@ final class AnalyticsService
                 ['CodAux' => (string)$code, 'Identidad' => $resolvedIdentity]);
             return $firsts;
         }
+        if (count($clientCodes) > 1000) {
+            $firsts = [];
+            foreach (array_chunk($clientCodes, 1000) as $lote) $firsts += $this->firstPurchasesByRut($lote);
+            return $firsts;
+        }
         $values = implode(',', array_fill(0, count($clientCodes), '(?)'));
         $ctes = self::newClientHistoryCtes("SELECT CONVERT(varchar(80), CodAux) AS CodAux FROM (VALUES $values) c(CodAux)");
         $ctes = $this->fuenteHistoriaComercial($ctes);
@@ -455,16 +460,17 @@ final class AnalyticsService
         return $firsts;
     }
 
-    /** Concurso exclusivamente: criterio del calendario + venta neta atribuida por cliente. */
-    public function concursoClientes(array $relations, int $mes, ?int $detailUser = null, ?string $clientCode = null, bool $includeFolios = false, bool $allDetails = false): array
+    /** Clasificación comercial efectiva y venta calificadora. Concurso usa el mes completo. */
+    public function concursoClientes(array $relations, int $mes, ?int $detailUser = null, ?string $clientCode = null, bool $includeFolios = false, bool $allDetails = false,
+        ?array $rango = null, int $anio = 2026): array
     {
         $this->concursoDiagnosticosOverride = $this->concursoTrazabilidadOverride = [];
         if ($mes < 1 || $mes > 12) throw new RuntimeException('Mes inválido.', 400);
         $parameters = ConcursoReglasMeta::load();
         $newRules = $parameters['clientesNuevos'];
         $recoveredRules = $parameters['clientesRecuperados'];
-        $desde = sprintf('2026-%02d-01', $mes);
-        $hasta = (new DateTimeImmutable($desde))->modify('+1 month')->format('Y-m-d');
+        $periodo = sprintf('%04d-%02d', $anio, $mes);
+        [$desde, $hasta] = $rango ?? [$periodo.'-01', (new DateTimeImmutable($periodo.'-01'))->modify('+1 month')->format('Y-m-d')];
         $owners = $types = $summary = $recoveredDaysByUser = [];
         $defaultRecoveredDays = (int)$recoveredRules['diasMinimosSinCompra'];
         foreach ($relations as $relation) {
@@ -477,7 +483,12 @@ final class AnalyticsService
                 $this->concursoRecoveredDaysForArea((string)($relation['area'] ?? ''), $defaultRecoveredDays));
         }
         if (!$owners) return ['resumen' => [], 'clientes' => []];
-        $overrides = $this->overridesCartera?->listar(['periodo' => sprintf('2026-%02d', $mes), 'activo' => 1]) ?? [];
+        $overrides = $this->overridesCartera?->listar(['periodo' => $periodo, 'activo' => 1]) ?? [];
+        if ($rango !== null) {
+            $overrides = array_filter($overrides, static fn(array $fila): bool =>
+                $fila['accion'] !== 'INCLUIR' || empty($fila['fecha_documento'])
+                || ($fila['fecha_documento'] >= $desde && $fila['fecha_documento'] < $hasta));
+        }
 
         $candidateSql = "SELECT DISTINCT CodAux FROM {$this->fuenteVentaComercial('[PRODIN].[softland].[iw_gsaen]',false)} ventas
             WHERE Tipo = 'F' AND Estado <> 'A' AND Fecha >= ? AND Fecha < ?";
@@ -661,7 +672,7 @@ final class AnalyticsService
                 'califica' => $qualifies, 'puntosBase' => $basePoints, 'puntos' => 0.0,
                 'motivo' => $entry['ventaCalificadora'] < $minimum ? 'VENTA < $' . number_format($minimum, 0, ',', '.') : ''];
         }
-        $classified = $this->concursoAplicarClasificacionEfectiva([...$classified,...$deferred], $monthly, $clients, $firstsByRut, $overrides, $mes, $clientCode, $newRules, $recoveredRules);
+        $classified = $this->concursoAplicarClasificacionEfectiva([...$classified,...$deferred], $monthly, $clients, $firstsByRut, $overrides, $periodo, $clientCode, $newRules, $recoveredRules);
         // Distribuir solo después de retirar eventos excluidos y forzar categorías sobre ventas reales.
         foreach ($classified as $entry) {
             $id = $entry['usuarioId'];
@@ -704,10 +715,9 @@ final class AnalyticsService
     }
 
     private function concursoAplicarClasificacionEfectiva(array $classified, array $monthly, array $clients, array $firsts, array $overrides,
-        int $month, ?string $clientCode, array $newRules, array $recoveredRules): array
+        string $period, ?string $clientCode, array $newRules, array $recoveredRules): array
     {
         if (!$overrides) return $classified;
-        $period = sprintf('2026-%02d', $month);
         $ruts = [];
         foreach ($firsts as $code => $first) {
             if (str_starts_with($first['Identidad'], 'RUT:')) {
@@ -2222,6 +2232,209 @@ final class AnalyticsService
         return $result;
     }
 
+    public function resumenComercialMuestras(array $equipo, array $relaciones, array $rango): array
+    {
+        $ventas = [];
+        foreach ($this->rangosComercialesMuestras($rango) as [$mes,$anio,$periodo]) {
+            foreach ($this->ventasAtribuidasPorEquipo($equipo, $mes, $anio, $periodo, true) as $id => $filas) {
+                $ventas[$id] = ($ventas[$id] ?? 0.0) + round(array_sum(array_column($filas, 'venta')));
+            }
+        }
+        $clientes = $this->clientesComercialesMuestras($relaciones, $rango);
+        $resultado = [];
+        foreach ($equipo as $id => $_) {
+            $nuevos = $clientes[$id]['nuevos'] ?? [];
+            $recuperados = $clientes[$id]['recuperados'] ?? [];
+            $resultado[$id] = [
+                'venta'=>$ventas[$id] ?? 0.0,
+                'clientesNuevos'=>count($nuevos),
+                'ventaClientesNuevos'=>array_sum(array_column($nuevos, 'ventaClp')),
+                'clientesRecuperados'=>count($recuperados),
+                'ventaClientesRecuperados'=>array_sum(array_column($recuperados, 'ventaClp')),
+            ];
+        }
+        return $resultado;
+    }
+
+    private function rangosComercialesMuestras(array $rango): iterable
+    {
+        for ($inicio = $rango[0]; $inicio < $rango[1]; $inicio = $fin) {
+            $fecha = new DateTimeImmutable($inicio);
+            $fin = min($rango[1], $fecha->modify('first day of next month')->format('Y-m-d'));
+            yield [(int)$fecha->format('n'), (int)$fecha->format('Y'), [$inicio,$fin]];
+        }
+    }
+
+    public function clientesComercialesMuestras(array $relaciones, array $rango): array
+    {
+        [$documentos, $sinDetalle] = $this->documentosComercialesMuestras($relaciones, $rango);
+        $periodos = [];
+        foreach ($documentos as $documento) $periodos[substr($documento['fecha'],0,7)] = true;
+        $eventos = [];
+        foreach ($this->rangosComercialesMuestras($rango) as [$mes,$anio,$periodo]) {
+            if (!isset($periodos[substr($periodo[0],0,7)])) continue;
+            $clasificacion = $this->concursoClientes($relaciones, $mes, allDetails:true, rango:$periodo, anio:$anio);
+            array_push($eventos, ...$clasificacion['clientes']);
+        }
+        $resultado = [];
+        foreach ($sinDetalle as $id => $_) $resultado[$id]['ajustesSinDetalle'] = true;
+        if (!$eventos) return $resultado;
+        $codigos = array_merge(array_column($eventos, 'clienteCodigo'), array_column($documentos, 'clienteCodigo'));
+        $identidades = $this->firstPurchasesByRut(array_values(array_unique($codigos)));
+        $identidad = static fn(string $codigo): string => $identidades[$codigo]['Identidad'] ?? 'COD:'.$codigo;
+        $ventas = $grupos = [];
+        foreach ($documentos as $documento) {
+            $codigo = $documento['clienteCodigo'];
+            $ventas[$documento['usuarioId']][$codigo] = ($ventas[$documento['usuarioId']][$codigo] ?? 0.0) + $documento['venta'];
+            $grupos[$documento['usuarioId']][$identidad($codigo)][$codigo] = true;
+        }
+        foreach ($eventos as $evento) {
+            $id = $evento['usuarioId'];
+            $codigo = (string)$evento['clienteCodigo'];
+            $tipo = $evento['categoria'];
+            $clave = $tipo === 'nuevos' ? $identidad($codigo) : $codigo;
+            $codigosCliente = $tipo === 'nuevos' ? array_keys($grupos[$id][$clave] ?? []) : [$codigo];
+            if (array_intersect_key($sinDetalle[$id] ?? [], array_fill_keys($codigosCliente, true))) continue;
+            $venta = array_sum(array_intersect_key($ventas[$id] ?? [], array_fill_keys($codigosCliente, true)));
+            if ($venta <= 0.000001) continue;
+            $principal = $tipo === 'nuevos' ? (string)($identidades[$codigo]['CodAuxPrimero'] ?? $codigo) : $codigo;
+            $resultado[$id][$tipo][$principal] ??= [
+                'codigo'=>$principal, 'cliente'=>$evento['cliente'], 'ultimaCompra'=>$evento['ultimaCompra'],
+                'venta'=>$venta, 'ventaClp'=>round($venta), 'codigos'=>array_map('strval', $codigosCliente),
+            ];
+        }
+        return $resultado;
+    }
+
+    public function productosComercialesMuestras(array $relaciones, array $rango, array $cliente): array
+    {
+        [$lineas] = $this->documentosComercialesMuestras($relaciones, $rango, $cliente['codigos']);
+        $productos = [];
+        foreach ($lineas as $linea) {
+            $codigo = $linea['productoCodigo'];
+            $productos[$codigo] ??= ['codigo'=>$codigo, 'producto'=>$linea['producto'], 'cantidad'=>0.0, 'venta'=>0.0];
+            $productos[$codigo]['cantidad'] += $linea['cantidad'];
+            $productos[$codigo]['venta'] += $linea['venta'];
+        }
+        $completo = abs(array_sum(array_column($productos, 'venta')) - $cliente['venta']) < 0.000001;
+        return ['productos'=>$completo ? array_values($productos) : [], 'desgloseDisponible'=>$completo];
+    }
+
+    private function documentosComercialesMuestras(array $relaciones, array $rango, array $clientes = []): array
+    {
+        $filas = $sinDetalle = [];
+        foreach ($this->rangosComercialesMuestras($rango) as [$mes,$anio,$periodo]) {
+            [$documentos,$ajustes] = $this->atribuirDocumentosMuestras($relaciones, $mes, $anio, $periodo, $clientes);
+            array_push($filas, ...$documentos);
+            foreach ($ajustes as $id=>$codigos) $sinDetalle[$id] = ($sinDetalle[$id] ?? []) + $codigos;
+        }
+        return [$filas,$sinDetalle];
+    }
+
+    private function atribuirDocumentosMuestras(array $relaciones, int $mes, int $anio, array $rango, array $clientes): array
+    {
+        $owners = $types = $base = [];
+        foreach ($relaciones as $relacion) {
+            $codigo = (string)$relacion['codigoAsociado'];
+            $id = (int)$relacion['usuarioId'];
+            if ($codigo === '') continue;
+            $key = $this->sharedCodeKey($codigo);
+            $owners[$key][$id] = true;
+            $types[$id][$key] = $relacion['tipo'];
+            $base[strtoupper($codigo)][$id] = true;
+        }
+        $codigos = array_unique(array_column($relaciones, 'codigoAsociado'));
+        if (!$owners) return [[], []];
+        $inicioMes = $this->monthStart($anio, $mes);
+        $mesCompleto = $rango === [$inicioMes, (new DateTimeImmutable($inicioMes))->modify('+1 month')->format('Y-m-d')];
+        $asignaciones = $this->fetchSharedAssignments($codigos, $mes, $anio, $mesCompleto ? null : $rango);
+        $compartidas = [];
+        foreach ($asignaciones as $asignacion) {
+            $origen = $asignacion['codVendedorOrigen'];
+            $codigos[] = $origen;
+            $clave = $this->sharedCodeKey($origen).'|'.$this->sharedFolioKey($asignacion['folio']);
+            $compartidas[$clave][] = $asignacion + ['destino'=>$asignacion['codVendedorDestino']];
+        }
+        $documentos = $this->filasDocumentoMuestras($this->normalizeVendorCodes($codigos), $rango, $clientes);
+        $porFolio = [];
+        foreach ($documentos as $documento) {
+            $clave = $this->sharedCodeKey($documento['codigoVendedor']).'|'.$this->sharedFolioKey($documento['folio']);
+            $porFolio[$clave][$documento['tipo'].'|'.$documento['NroInt']][] = $documento;
+        }
+        $filas = $sinDetalle = [];
+        foreach ($porFolio + $compartidas as $folio => $_) {
+            $docs = $porFolio[$folio] ?? [];
+            $shares = $compartidas[$folio] ?? [];
+            foreach ($docs as $lineas) {
+                $doc = $lineas[0];
+                $codigo = $this->sharedCodeKey($doc['codigoVendedor']);
+                $directos = $base[strtoupper($doc['codigoVendedor'])] ?? [];
+                $distribuibles = [];
+                $total = array_sum(array_column($lineas, 'original'));
+                foreach ($shares as $i => $share) {
+                    $factor = max(0.0,min(100.0,(float)$share['porcentaje'])) / 100;
+                    if (count($docs) === 1 && ($share['tipoDocumento'] ?? $doc['tipo']) === $doc['tipo']
+                        && ($share['nroint_diferido'] ?? $doc['NroInt']) == $doc['NroInt']
+                        && abs((float)$share['monto_asignado'] - $total * $factor) < 0.000001) {
+                        $distribuibles[] = $share;
+                        unset($shares[$i]);
+                    }
+                }
+                $propietarios = $owners;
+                $propietarios[$codigo] = $directos;
+                foreach ($lineas as $linea) {
+                    foreach ($this->clientDocumentAttributions($linea, $propietarios, $types, $distribuibles) as $id => $atribucion) {
+                        $filas[] = array_replace($linea, ['usuarioId'=>$id, 'venta'=>$atribucion['amount'],
+                            'cantidad'=>(float)($linea['cantidad'] ?? 0) * $atribucion['factor']]);
+                    }
+                }
+            }
+            foreach ($shares as $share) {
+                if (abs((float)$share['monto_asignado']) < 0.000001) continue;
+                $afectados = ($owners[$this->sharedCodeKey($share['codVendedorOrigen'])] ?? [])
+                    + ($owners[$this->sharedCodeKey($share['destino'])] ?? []);
+                foreach ($afectados as $id => $_) {
+                    $sinDetalle[$id] ??= [];
+                    foreach ($docs as $lineas) $sinDetalle[$id][$lineas[0]['clienteCodigo']] = true;
+                }
+            }
+        }
+        return [$filas, $sinDetalle];
+    }
+
+    private function filasDocumentoMuestras(array $codigos, array $rango, array $clientes): array
+    {
+        $porProducto = (bool)$clientes;
+        $monto = $this->commercialAmountSql('h.Tipo', 'm.TotLinea');
+        $cantidad = $this->commercialAmountSql('h.Tipo', 'm.CantFacturada');
+        $columnas = $porProducto ? ", RTRIM(m.CodProd) AS productoCodigo, MAX(RTRIM(t.DesProd)) AS producto,
+            SUM(CONVERT(decimal(38,6),$cantidad)) AS cantidad" : '';
+        $grupo = $porProducto ? ', RTRIM(m.CodProd)' : '';
+        $base = [];
+        foreach (array_chunk($codigos, 1000) as $lote) {
+            foreach (array_chunk($clientes ?: [null], 1000) as $grupoClientes) {
+                $params = [];
+                $in = $this->inClause($lote, $params);
+                array_push($params, ...$rango);
+                $filtro = $porProducto ? ' AND LTRIM(RTRIM(h.CodAux)) IN ('.$this->inClause($grupoClientes, $params).')' : '';
+                $sql = "SELECT LTRIM(RTRIM(h.CodVendedor)) AS codigoVendedor, LTRIM(RTRIM(h.CodAux)) AS clienteCodigo,
+                    h.Tipo AS tipo, h.NroInt, h.Folio AS folio, CONVERT(varchar(10), h.Fecha, 23) AS fecha,
+                    SUM(CONVERT(decimal(38,6),$monto)) AS original $columnas
+                    FROM [PRODIN].[softland].[iw_gsaen] h JOIN [PRODIN].[softland].[iw_gmovi] m ON m.NroInt=h.NroInt AND m.Tipo=h.Tipo
+                    JOIN [PRODIN].[softland].[iw_tprod] t ON t.CodProd=m.CodProd
+                    WHERE LTRIM(RTRIM(h.CodVendedor)) IN ($in) AND h.Fecha>=? AND h.Fecha<?
+                        AND h.Tipo IN ('F','N','D') AND h.Estado<>'A' $filtro
+                    GROUP BY LTRIM(RTRIM(h.CodVendedor)), LTRIM(RTRIM(h.CodAux)), h.Tipo, h.NroInt, h.Folio,
+                        CONVERT(varchar(10), h.Fecha, 23) $grupo";
+                $stmt = $this->softland()->prepare($this->fuenteVentaComercial($sql));
+                $stmt->execute($params);
+                array_push($base, ...$stmt->fetchAll(PDO::FETCH_ASSOC));
+                $stmt->closeCursor();
+            }
+        }
+        return $base;
+    }
+
     private function ventasDashboardPorEquipo(array $ids, int $mes, int $anio, ?array $rango): array
     {
         $missing = array_diff_key(array_fill_keys($ids, []), $this->vendorRelationsByUserId);
@@ -2509,13 +2722,15 @@ final class AnalyticsService
         ];
     }
 
-    private function filasVentaDashboard(array $vendCodes, int $mes, int $anio, ?array $rango = null, bool $corporativo = true): array
+    private function filasVentaDashboard(array $vendCodes, int $mes, int $anio, ?array $rango = null, bool $corporativo = true, bool $agruparMes = false): array
     {
         $pool = $this->softland();
         $saleExpression = $this->commercialAmountSql('enc.Tipo', 'm.TotLinea');
         $realExpression = $this->commercialAmountSql('enc.Tipo', 'm.CantFacturada * ISNULL(t.PrecioVta, 0)');
+        $mesSelect = $agruparMes ? 'MONTH(enc.Fecha) AS mes, ' : '';
+        $mesGroup = $agruparMes ? ', MONTH(enc.Fecha)' : '';
         $sql = sprintf(
-            "SELECT LTRIM(RTRIM(enc.CodVendedor)) AS codigoVendedor,
+            "SELECT {$mesSelect}LTRIM(RTRIM(enc.CodVendedor)) AS codigoVendedor,
                     SUM(CONVERT(decimal(38, 6), %s)) AS venta,
                     SUM(%s) AS ventaReal
              FROM [PRODIN].[softland].[iw_gsaen] enc
@@ -2528,7 +2743,7 @@ final class AnalyticsService
                AND enc.Estado <> 'A'
                AND enc.CodVendedor IN (%s)
                AND %s
-             GROUP BY LTRIM(RTRIM(enc.CodVendedor))",
+             GROUP BY LTRIM(RTRIM(enc.CodVendedor)){$mesGroup}",
             $saleExpression,
             $realExpression,
             implode(',', array_fill(0, count($vendCodes), '?')),
@@ -2545,6 +2760,39 @@ final class AnalyticsService
     {
         return $this->applySharedSalesToVendorRows($this->filasVentaDashboard($codes, $mes, $anio, $rango, $corporativo),
             $mes, $anio, $codes, $this->vendorCodeTypeMapFromUserId($userId), $rango);
+    }
+
+    public function ventasMensualesAtribuidas(int $userId, int $anio, DateTimeImmutable $hasta): array
+    {
+        $totales = array_fill(1, 12, 0.0);
+        $codes = $this->getVendorCodes($userId);
+        if (!$codes) return $totales;
+
+        $inicio = $this->monthStart($anio, 1);
+        $fin = $hasta->modify('+1 day')->format('Y-m-d');
+        $ultimoMes = (int)$hasta->format('n');
+        $porMes = [];
+        foreach ($this->filasVentaDashboard($codes, 1, $anio, [$inicio, $fin], agruparMes: true) as $row) {
+            $porMes[(int)$row['mes']][] = $row;
+        }
+        $tipos = $this->vendorCodeTypeMapFromUserId($userId);
+        for ($mes = 1; $mes <= $ultimoMes; $mes++) {
+            $inicioMes = $this->monthStart($anio, $mes);
+            $finMes = (new DateTimeImmutable($inicioMes))->modify('+1 month')->format('Y-m-d');
+            $rango = $fin < $finMes ? [$inicioMes, $fin] : null;
+            $filas = $this->applySharedSalesToVendorRows($porMes[$mes] ?? [], $mes, $anio, $codes, $tipos, $rango);
+            $totales[$mes] = (float)array_sum(array_column($filas, 'venta'));
+        }
+        return $totales;
+    }
+
+    public function ventaMensualAtribuidaHasta(int $userId, DateTimeImmutable $hasta): float
+    {
+        $codes = $this->getVendorCodes($userId);
+        if (!$codes) return 0.0;
+        $rango = [$hasta->format('Y-m-01'), $hasta->modify('+1 day')->format('Y-m-d')];
+        $filas = $this->filasAtribuidasDashboard($userId, $codes, (int)$hasta->format('n'), (int)$hasta->format('Y'), $rango);
+        return (float)array_sum(array_column($filas, 'venta'));
     }
 
     public function resumen(array $payload, array $query): array

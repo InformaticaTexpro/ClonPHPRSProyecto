@@ -15,6 +15,18 @@
 .nv-filtros .nv-filtro :is(.filtro-select,.tabla-busqueda) { width:100%; min-width:0; margin:0; }
 .nv-filtro-acciones { display:flex; grid-column:span 2; justify-content:flex-start; flex-wrap:wrap; gap:.5rem; }
 .nv-cliente { position:relative; }
+.nv-estados { position:relative; min-width:0; }
+.nv-estados summary { cursor:pointer; list-style:none; overflow-wrap:anywhere; }
+.nv-estados summary::-webkit-details-marker { display:none; }
+.nv-estados summary::after { content:"\25BE"; float:right; margin-left:.35rem; }
+.nv-estados-panel {
+  position:absolute; z-index:4; inset:100% 0 auto; min-width:0; margin:.25rem 0 0; padding:.45rem;
+  border:1px solid var(--color-gray-mid,#c7cbd6); border-radius:.6rem; background:#fff;
+  box-shadow:0 .5rem 1rem rgba(15,23,42,.12);
+}
+.nv-estados-panel label { display:flex; align-items:center; gap:.4rem; padding:.4rem; cursor:pointer; }
+.nv-estados-panel input { flex:none; margin:0; }
+.nv-estados-panel label:hover, .nv-estados-panel label:focus-within { background:#def6ee; }
 .nv-clientes {
   position:absolute; z-index:4; inset:100% auto auto 0; width:max-content; min-width:100%;
   max-width:min(24rem,75vw); max-height:14rem; overflow:auto; padding:.25rem; margin:.25rem 0 0;

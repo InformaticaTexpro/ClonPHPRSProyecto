@@ -117,7 +117,9 @@ CLIENT_SOLICITUD_MAIL_ENABLED=true
 CLIENT_SOLICITUD_MAIL_TEST_MODE=false
 ```
 
-Devoluciones permanece temporalmente bloqueado en local y en VPS/producción como acceso interior en todos los módulos donde figura. La regla incluye a administradores y cuentas con permisos explícitos, cuyas asignaciones se conservan. Tras el despliegue y la verificación en VPS, la habilitación local por área se abordará en un cambio separado.
+Devoluciones permanece bloqueado en VPS/producción incluso para administradores y cuentas con permisos explícitos. Las asignaciones se conservan.
+
+En local, el acceso interior está disponible para cualquier sesión autenticada solo con `APP_ENV=local`, `NODE_ENV=development` y direcciones de loopback en `DB_HOST` y `FRONTEND_URL` (HTTP o HTTPS). Una configuración incompleta o contradictoria mantiene el bloqueo. Las operaciones sobre expedientes conservan sus reglas de negocio.
 
 Verificar el almacenamiento persistente de adjuntos. Si corresponde, fijar `DEVOLUCIONES_STORAGE_DIR` a un directorio privado fuera de la raíz web, con los permisos de lectura/escritura del proceso PHP y respaldado junto con MySQL. Mantener la cuenta Softland con acceso de solo lectura. Mantener las credenciales Graph del correo de C&P en la configuración del servidor y probar el envío únicamente en la ventana autorizada del despliegue.
 

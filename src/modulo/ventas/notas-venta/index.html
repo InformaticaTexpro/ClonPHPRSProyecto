@@ -11,7 +11,7 @@
   <link rel="stylesheet" href="../../../assets/styles/tokens.css?v=2.3.1" />
   <link rel="stylesheet" href="../dashboard/dashboard.css?v=2.3.8" />
   <link rel="stylesheet" href="../cotizaciones/cotizaciones.css?v=1.0.2" />
-  <link rel="stylesheet" href="notas-venta.css?v=1.0.3" />
+  <link rel="stylesheet" href="notas-venta.css?v=1.0.4" />
 </head>
 <body class="cotizaciones-page notas-venta-page">
   <aside class="sidebar" id="sidebar">
@@ -101,9 +101,16 @@
           <label class="nv-filtro" for="filtroVendedor">Vendedor<select class="filtro-select" id="filtroVendedor">
             <option value="">Todos los vendedores</option>
           </select></label>
-          <label class="nv-filtro" for="filtroEstado">Estado<select class="filtro-select" id="filtroEstado">
-            <option value="">Todos los estados</option>
-          </select></label>
+          <div class="nv-filtro">
+            <span id="filtroEstadoLabel">Estado</span>
+            <details class="nv-estados" id="filtroEstado">
+              <summary class="filtro-select" aria-labelledby="filtroEstadoLabel filtroEstadoTexto"><span id="filtroEstadoTexto">3 estados seleccionados</span></summary>
+              <fieldset class="nv-estados-panel" aria-labelledby="filtroEstadoLabel">
+                <label><input type="checkbox" id="nvTodosEstados" disabled> Todos los estados</label>
+                <div id="nvEstadosOpciones"></div>
+              </fieldset>
+            </details>
+          </div>
           <div class="nv-filtro nv-cliente">
             <label for="filtroCliente">Cliente</label>
             <input class="tabla-busqueda" id="filtroCliente" type="search" placeholder="Código o nombre" autocomplete="off"
@@ -267,7 +274,7 @@
 
   <script src="../../../assets/js/app-sidebar.js?v=1.1.2"></script>
   <script src="../ventas-request-guard.js"></script>
-  <script src="notas-venta.js?v=1.0.2"></script>
+  <script src="notas-venta.js?v=1.0.5"></script>
   <script src="../dashboard/notificaciones-ui.js?v=2.0.1"></script>
   <script src="../../../assets/js/indicadores-header.js?v=1.0.0"></script>
 </body>

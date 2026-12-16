@@ -1,7 +1,8 @@
 'use strict';
 
 (() => {
-  const api = '/api/notas-venta';
+  const supervised = document.body.hasAttribute('data-notas-venta-jefatura');
+  const api = supervised ? '/api/jefatura-comercial/notas-venta' : '/api/notas-venta';
   const guard = window.VentasRequestGuard;
   const $ = id => document.getElementById(id);
   const clp = new Intl.NumberFormat('es-CL',{style:'currency',currency:'CLP',minimumFractionDigits:0,maximumFractionDigits:0});
@@ -15,8 +16,14 @@
   const date = value => value ? value.slice(0,10).split('-').reverse().join('-') : '—';
   const text = value => value == null || String(value).trim() === '' ? '—' : String(value).trim();
   const esc = value => text(value).replace(/[&<>"']/g,char=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[char]));
-  const filters = {desde:'filtroDesde',hasta:'filtroHasta',vendedor:'filtroVendedor',
-    estado:'filtroEstado',cliente:'filtroCliente',numero:'filtroNumero'};
+  const filters = {desde:'filtroDesde',hasta:'filtroHasta',...(supervised ? {} : {vendedor:'filtroVendedor'}),
+    cliente:'filtroCliente',numero:'filtroNumero'};
+  const vendorSelect = $('filtroVendedor');
+  const stateFilter = $('filtroEstado');
+  const allStates = $('nvTodosEstados');
+  const stateOptions = $('nvEstadosOpciones');
+  const defaultStates = ['A','C','P'];
+  const selectedStates = new Set(defaultStates);
   const modal = $('modalCotizacion');
   const body = $('tbodyDetalleCotizacion');
   const clientInput = $('filtroCliente');
@@ -40,6 +47,10 @@
   }
 
   async function request(path, signal) {
+    if (supervised && path !== '/contexto') {
+      const separator = path.includes('?') ? '&' : '?';
+      path += separator + new URLSearchParams({vendedorId:vendorSelect.value});
+    }
     const {response,data} = await guard.json(api+path,{
       signal, headers:{Authorization:'Bearer '+(localStorage.getItem('token')||''),Accept:'application/json'}
     });
@@ -58,7 +69,7 @@
   }
 
   async function suggestClients(query) {
-    if (guard.isLeaving()) return;
+    if (guard.isLeaving() || (supervised && !vendorSelect.value)) return;
     const {signal} = suggestionController = new AbortController();
     try {
       const {clientes} = await request('/clientes?'+new URLSearchParams({q:query}),signal);
@@ -103,6 +114,17 @@
     select.value = selected;
   }
 
+  function syncStateFilter() {
+    const total = selectedStates.size;
+    const all = Object.keys(states).length;
+    allStates.checked = all > 0 && total === all;
+    stateOptions.querySelectorAll('input').forEach(input => { input.checked = selectedStates.has(input.value); });
+    $('filtroEstadoTexto').textContent = allStates.checked ? 'Todos los estados'
+      : total === 0 ? 'Sin estados seleccionados'
+      : total === 1 ? states[selectedStates.values().next().value]
+      : total + ' estados seleccionados';
+  }
+
   function renderList(data) {
     const rows = data.notas;
     $('tbodyNotasVenta').innerHTML = rows.map(row => {
@@ -127,9 +149,10 @@
   }
 
   async function load(refresh=true) {
-    if (guard.isLeaving()) return;
+    if (guard.isLeaving() || (supervised && !vendorSelect.value)) return;
     if (refresh) {
       const params = new URLSearchParams(Object.entries(filters).map(([key,id])=>[key,$(id).value.trim()]));
+      params.set('estados', [...selectedStates].sort().join(','));
       if (!params.get('desde') || !params.get('hasta') || params.get('desde') > params.get('hasta')) {
         status('Selecciona un rango válido. Desde debe ser anterior o igual a Hasta.');
         return;
@@ -159,8 +182,15 @@
       if (signal.aborted || guard.isLeaving()) return;
       if (options) {
         states = options.estados;
-        showOptions($('filtroVendedor'), options.vendedores.map(row=>[row.codigo,row.nombre ? row.codigo+' - '+row.nombre : row.codigo]), 'Todos los vendedores');
-        showOptions($('filtroEstado'), Object.entries(states), 'Todos los estados');
+        if (!supervised) {
+          showOptions(vendorSelect, options.vendedores.map(row=>[row.codigo,row.nombre ? row.codigo+' - '+row.nombre : row.codigo]), 'Todos los vendedores');
+        }
+        if (!stateOptions.children.length) {
+          stateOptions.innerHTML = Object.entries(states).map(([code,label]) =>
+            `<label><input type="checkbox" value="${esc(code)}"> ${esc(label)}</label>`).join('');
+          allStates.disabled = false;
+          syncStateFilter();
+        }
       }
       if (summary) renderSummary(summary);
       renderList(list);
@@ -245,18 +275,49 @@
   const now = new Date();
   setDefaultDates(now);
   $('headerDate').textContent = now.toLocaleDateString('es-CL',{dateStyle:'full',timeZone:'America/Santiago'});
-  const refresh = () => { closeSuggestions(); page=1; void load(); };
+  const refresh = () => { closeSuggestions(); stateFilter.open=false; page=1; void load(); };
   $('btnActualizar').addEventListener('click',refresh);
   $('btnLimpiarFiltros').addEventListener('click',()=>{
     setDefaultDates();
-    for (const field of ['vendedor','estado','cliente','numero']) $(filters[field]).value='';
+    for (const field of ['cliente','numero']) $(filters[field]).value='';
+    vendorSelect.value = supervised ? 'todos' : '';
+    selectedStates.clear();
+    defaultStates.forEach(code => selectedStates.add(code));
+    syncStateFilter();
     selectedClient = '';
     orden = 'fecha';
     direccion = 'desc';
     renderSort();
     refresh();
   });
-  for (const field of ['vendedor','estado']) $(filters[field]).addEventListener('change',refresh);
+  vendorSelect.addEventListener('change',()=>{
+    if (supervised) {
+      closeDetail();
+      selectedClient = '';
+      clientInput.value = '';
+    }
+    refresh();
+  });
+  stateFilter.addEventListener('change',event=>{
+    const input = event.target;
+    if (input === allStates) {
+      selectedStates.clear();
+      if (input.checked) Object.keys(states).forEach(code => selectedStates.add(code));
+    } else if (input.checked) selectedStates.add(input.value);
+    else selectedStates.delete(input.value);
+    syncStateFilter();
+  });
+  stateFilter.addEventListener('keydown',event=>{
+    if (event.key === 'Escape' && stateFilter.open) {
+      event.preventDefault();
+      event.stopPropagation();
+      stateFilter.open = false;
+      stateFilter.querySelector('summary').focus();
+    }
+  });
+  document.addEventListener('click',event=>{
+    if (stateFilter.open && !stateFilter.contains(event.target)) stateFilter.open = false;
+  });
   for (const field of ['desde','hasta','numero']) $(filters[field]).addEventListener('keydown',event=>{
     if (event.key==='Enter') { event.preventDefault(); refresh(); }
   });
@@ -306,5 +367,23 @@
   modal.addEventListener('click',event=>{ if (event.target.dataset.close) closeDetail(); });
   document.addEventListener('keydown',event=>{ if (event.key==='Escape') closeDetail(); });
   renderSort();
-  void load();
+  async function loadTeam() {
+    vendorSelect.disabled = true;
+    vendorSelect.replaceChildren(new Option('Cargando vendedores…',''));
+    try {
+      const {vendedores} = await request('/contexto');
+      if (guard.isLeaving()) return;
+      vendorSelect.replaceChildren(new Option('Todos mis vendedores','todos',true,true),
+        ...vendedores.map(({usuarioId,nombre,codigoPrincipal})=>
+        new Option(nombre+' ('+codigoPrincipal+')',usuarioId)));
+      vendorSelect.disabled = false;
+      await load();
+    } catch (error) {
+      if (guard.isLeaving() || error.name === 'AbortError') return;
+      vendorSelect.replaceChildren(new Option('Vendedores no disponibles',''));
+      status(error.message);
+    }
+  }
+  if (supervised) void loadTeam();
+  else void load();
 })();

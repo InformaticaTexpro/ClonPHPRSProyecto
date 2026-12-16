@@ -8,6 +8,7 @@ require_once __DIR__ . '/DevolucionesService.php';
 require_once __DIR__ . '/VentaDiferidaService.php';
 require_once __DIR__ . '/JefaturaComercialService.php';
 require_once __DIR__ . '/NotasVentaService.php';
+require_once __DIR__ . '/ControlGuiasService.php';
 
 final class ApiApplication
 {
@@ -43,6 +44,7 @@ final class ApiApplication
         $dashboardService = new DashboardService($database);
         $ventasService = new VentasService($database, $analyticsService);
         $indicadoresService = new IndicadoresService();
+        $notasVentaService = new NotasVentaService($database);
 
         $services = [
             'cliente_solicitudes' => new ClienteSolicitudesService($database),
@@ -61,7 +63,8 @@ final class ApiApplication
             'vendedores' => $vendedoresService,
             'laboratorio' => $laboratorioService,
             'cotizaciones' => $cotizacionesService,
-            'notas_venta' => new NotasVentaService($database),
+            'notas_venta' => $notasVentaService,
+            'control_guias' => new ControlGuiasService(new ControlGuiasSoftlandService($database), new ControlGuiasSiiService($database)),
             'soporte_ti' => $soporteTiService,
             'dashboard' => $dashboardService,
             'gerencia' => $gerenciaService,
@@ -71,7 +74,7 @@ final class ApiApplication
             'adquisiciones' => $adquisicionesService,
             'ventas' => $ventasService,
             'jefatura_comercial' => new JefaturaComercialService(
-                new JefaturaComercialScopeService($database), $analyticsService, $ventasService, $gerenciaService, $cobranzaService
+                new JefaturaComercialScopeService($database), $analyticsService, $ventasService, $gerenciaService, $cobranzaService, $notasVentaService
             ),
             'indicadores' => $indicadoresService,
         ];
@@ -92,6 +95,7 @@ final class ApiApplication
             '/laboratorio' => require dirname(__DIR__) . '/routes/laboratorio.php',
             '/cotizaciones' => require dirname(__DIR__) . '/routes/cotizaciones.php',
             '/notas-venta' => require dirname(__DIR__) . '/routes/notas-venta.php',
+            '/control-guias' => require dirname(__DIR__) . '/routes/control-guias.php',
             '/soporte-ti' => require dirname(__DIR__) . '/routes/soporte-ti.php',
             '/indicadores' => require dirname(__DIR__) . '/routes/indicadores.php',
             '/cartera' => require dirname(__DIR__) . '/routes/cartera.php',

@@ -22,9 +22,15 @@
   let busy = false;
   let catalogLoaded = false;
   let focusedBefore = null;
+  let contexto = '';
+  let detalleComercial = false;
+  const consultasComerciales = new WeakMap();
+  const columnasComerciales = {venta:'Venta', clientesNuevos:'Nuevos', clientesRecuperados:'Recuperados'};
 
   async function api(path, params, signal) {
-    const response = await fetch('/api/gerencia/comercial/' + path + '?' + new URLSearchParams(params), {
+    const query = new URLSearchParams(params);
+    if (contexto) query.set('contexto', contexto);
+    const response = await fetch('/api/gerencia/comercial/' + path + '?' + query, {
       signal: signal ? AbortSignal.any([signal, AbortSignal.timeout(120000)]) : AbortSignal.timeout(120000),
       headers: { Authorization: 'Bearer ' + (localStorage.getItem('token') || ''), Accept: 'application/json' },
     });
@@ -160,6 +166,7 @@
 
   function clearResults() {
     filtros = null; vendedores.clear();
+    document.querySelectorAll('.control-comercial-dialogo[open]').forEach(dialogo => dialogo.close());
     $('exportarMuestrasVendedores').disabled = true;
     closeDistribution(); closeDetail(false);
     Object.keys(charts).forEach(destroy);
@@ -182,9 +189,97 @@
     $('lineasBody').innerHTML = lineRows(data.lineas || []);
     $('lineasFoot').innerHTML = `<tr><th>TOTAL</th><th class="numero">${clp(r.valorMuestras)}</th><th class="numero">${pct(r.valorMuestras ? 100 : 0)}</th></tr>`;
     vendedores = new Map((data.vendedores || []).map(v => [Number(v.usuarioId), v]));
+    configurarColumnasComerciales(data.capacidades?.detalleComercial === true);
     renderVendedores();
     renderEvolucionMensual(data.evolucionMensual);
     $('exportarMuestrasVendedores').disabled = false;
+  }
+
+  function configurarColumnasComerciales(activo) {
+    if (activo === detalleComercial) return;
+    detalleComercial = activo;
+    const tabla = document.querySelector('.control-vendedores');
+    tabla.classList.toggle('control-vendedores-comercial', activo);
+    if (activo) {
+      tabla.tHead.rows[0].lastElementChild.insertAdjacentHTML('beforebegin', Object.entries(columnasComerciales).map(([key,label]) =>
+        `<th class="${key === 'venta' ? 'numero' : 'control-clientes'}" data-comercial aria-sort="none"><button class="control-sort" data-sort="${key}" type="button">${label} <span class="control-sort-icon" aria-hidden="true">↕</span></button></th>`).join(''));
+    } else {
+      tabla.querySelectorAll('[data-comercial]').forEach(node => node.remove());
+      if (sortKey in columnasComerciales) { sortKey = 'valorMuestras'; sortDirection = 'desc'; sortTouched = false; }
+    }
+  }
+
+  function abrirModalComercial(id, titulo, subtitulo, cabeceras) {
+    let modal = $(id);
+    if (!modal) {
+      modal = document.createElement('dialog');
+      modal.id = id;
+      modal.className = 'control-comercial-dialogo control-panel';
+      modal.setAttribute('aria-labelledby', id+'Titulo');
+      modal.innerHTML = `<div class="modal-header"><div class="modal-titulo-grupo"><h2 class="modal-titulo" id="${id}Titulo"></h2>
+        <p class="modal-subtitulo"></p></div><button type="button" class="modal-cerrar" aria-label="Cerrar" autofocus>×</button></div>
+        <div class="modal-body"><p role="status" class="control-comercial-estado"></p>
+        <div class="control-tabla" role="region" aria-label="Resultados" tabindex="0"><table class="modal-tabla">
+        <thead><tr></tr></thead><tbody></tbody></table></div></div>`;
+      modal.querySelector('button').addEventListener('click', () => modal.close());
+      modal.addEventListener('close', () => {
+        if (!modal.open) consultasComerciales.get(modal)?.abort();
+      });
+      modal.addEventListener('click', event => {
+        if (event.target !== modal) return;
+        const rect = modal.getBoundingClientRect();
+        if (event.clientX < rect.left || event.clientX > rect.right || event.clientY < rect.top || event.clientY > rect.bottom) modal.close();
+      });
+      document.body.append(modal);
+    }
+    modal.querySelector('h2').textContent = titulo;
+    modal.querySelector('.modal-subtitulo').textContent = subtitulo;
+    modal.querySelector('[role=status]').textContent = 'Cargando detalle comercial…';
+    modal.querySelector('thead tr').innerHTML = cabeceras.map(label => `<th scope="col">${label}</th>`).join('');
+    modal.querySelector('tbody').replaceChildren();
+    modal.showModal();
+    return modal;
+  }
+
+  async function cargarModalComercial(id, titulo, subtitulo, cabeceras, recurso, parametros, renderizar) {
+    const modal = abrirModalComercial(id,titulo,subtitulo,cabeceras);
+    consultasComerciales.get(modal)?.abort();
+    const solicitud = new AbortController();
+    consultasComerciales.set(modal, solicitud);
+    const estado = modal.querySelector('[role=status]');
+    try {
+      const resultado = await api('control-muestras/'+recurso, parametros, solicitud.signal);
+      if (modal.open && !solicitud.signal.aborted) renderizar(resultado, modal.querySelector('tbody'), estado);
+    } catch {
+      if (modal.open && !solicitud.signal.aborted) estado.textContent = 'No fue posible cargar el detalle comercial.';
+    }
+  }
+
+  function clientesComerciales(id, tipo) {
+    const vendedor = vendedores.get(Number(id));
+    const rango = fecha(filtros.desde)+' – '+fecha(filtros.hasta);
+    const recuperados = tipo === 'recuperados';
+    const parametros = {...filtros, vendedorId:id, tipo};
+    void cargarModalComercial('muestrasClientesComerciales', (recuperados ? 'Clientes Recuperados' : 'Clientes Nuevos')+' — '+vendedor.vendedor,
+      rango, ['Código cliente','Cliente',...(recuperados ? ['Última compra previa'] : []),'Venta del rango','Productos'],
+      'clientes', parametros, (data, tbody, estado) => {
+        estado.textContent = [
+          data.clientes.length ? '' : 'Sin clientes con venta atribuida positiva.',
+          data.ajustesSinDetalle ? 'Hay ajustes de venta sin un desglose verificable por cliente.' : '',
+        ].filter(Boolean).join(' ');
+        tbody.innerHTML = data.clientes.map(cliente => `<tr><td>${escape(cliente.codigo)}</td><td>${escape(cliente.cliente)}</td>
+          ${recuperados ? `<td>${fecha(cliente.ultimaCompra) || '—'}</td>` : ''}<td class="numero">${clp(cliente.venta)}</td>
+          <td><button class="control-action" type="button" aria-haspopup="dialog">Ver productos</button></td></tr>`).join('');
+        tbody.querySelectorAll('button').forEach((boton,i) => boton.addEventListener('click', () => {
+          const cliente = data.clientes[i];
+          void cargarModalComercial('muestrasProductosComerciales','Productos — '+cliente.cliente,vendedor.vendedor+' · '+rango,
+            ['Código producto','Producto','Cantidad','Venta'],'productos',{...parametros, cliente:cliente.codigo},(data, tbody, estado) => {
+              estado.textContent = data.desgloseDisponible ? '' : 'La venta atribuida incluye ajustes sin desglose verificable por producto.';
+              tbody.innerHTML = data.productos.map(producto => `<tr><td>${escape(producto.codigo)}</td><td>${escape(producto.producto)}</td>
+                <td class="numero">${count(producto.cantidad)}</td><td class="numero">${clp(producto.venta)}</td></tr>`).join('');
+            });
+        }));
+      });
   }
 
   async function exportarVendedores() {
@@ -222,7 +317,15 @@
       button.closest('th').setAttribute('aria-sort', active ? (sortDirection === 'asc' ? 'ascending' : 'descending') : 'none');
       button.querySelector('.control-sort-icon').textContent = active ? (sortDirection === 'asc' ? '↑' : '↓') : '↕';
     });
-    $('vendedoresBody').innerHTML = rows.length ? rows.map(v => `<tr data-vendedor="${Number(v.usuarioId)}" data-usuario-id="${Number(v.usuarioId)}"><td><button class="control-name" data-detail="${Number(v.usuarioId)}" aria-haspopup="dialog" aria-controls="detalleLayer">${escape(v.vendedor)} (${escape(v.codigoPrincipal)})</button></td><td class="numero">${count(v.folios)}</td><td class="numero">${clp(v.valorMuestras)}</td><td class="numero">${clp(v.ventaPotencial)}</td><td class="numero">${clp(v.diferencia)}</td><td class="numero">${pct(v.porcentajeDiferencia)}</td><td class="control-accion"><button class="control-action" data-distribution="${Number(v.usuarioId)}" data-usuario-id="${Number(v.usuarioId)}" aria-haspopup="dialog" aria-controls="distribucionLayer">Ver distribución</button></td></tr>`).join('') : '<tr><td colspan="7" class="tabla-empty">No existen muestras para el período seleccionado.</td></tr>';
+    const celdaClientes = (tipo, cantidad, venta) => `<td class="control-clientes">
+      <button type="button" class="control-action control-clientes-boton" data-clientes="${tipo}" aria-haspopup="dialog"
+        aria-label="${count(cantidad)} clientes ${tipo}, venta atribuida ${clp(venta)}">
+        <span>${count(cantidad)}</span><span class="control-clientes-monto">${clp(venta)}</span>
+      </button></td>`;
+    const comercial = v => detalleComercial ? `<td class="numero">${clp(v.venta)}</td>
+      ${celdaClientes('nuevos',v.clientesNuevos,v.ventaClientesNuevos)}
+      ${celdaClientes('recuperados',v.clientesRecuperados,v.ventaClientesRecuperados)}` : '';
+    $('vendedoresBody').innerHTML = rows.length ? rows.map(v => `<tr data-vendedor="${Number(v.usuarioId)}" data-usuario-id="${Number(v.usuarioId)}"><td><button class="control-name" data-detail="${Number(v.usuarioId)}" aria-haspopup="dialog" aria-controls="detalleLayer">${escape(v.vendedor)} (${escape(v.codigoPrincipal)})</button></td><td class="numero">${count(v.folios)}</td><td class="numero">${clp(v.valorMuestras)}</td><td class="numero">${clp(v.ventaPotencial)}</td><td class="numero">${clp(v.diferencia)}</td><td class="numero">${pct(v.porcentajeDiferencia)}</td>${comercial(v)}<td class="control-accion"><button class="control-action" data-distribution="${Number(v.usuarioId)}" data-usuario-id="${Number(v.usuarioId)}" aria-haspopup="dialog" aria-controls="distribucionLayer">Ver distribución</button></td></tr>`).join('') : `<tr><td colspan="${detalleComercial ? 10 : 7}" class="tabla-empty">No existen muestras para el período seleccionado.</td></tr>`;
   }
 
   function setLoading(value) {
@@ -275,6 +378,11 @@
       renderVendedores();
     });
     $('vendedoresBody').addEventListener('click', event => {
+      const clientes = event.target.closest('[data-clientes]');
+      if (clientes) {
+        clientesComerciales(clientes.closest('[data-usuario-id]').dataset.usuarioId, clientes.dataset.clientes);
+        return;
+      }
       const distribution = event.target.closest('[data-distribution]');
       if (distribution) {
         event.stopPropagation();
@@ -296,7 +404,9 @@
         else if (!event.shiftKey && document.activeElement === last) { event.preventDefault(); first.focus(); }
       });
     }
-    document.addEventListener('keydown', event => { if (event.key === 'Escape') { if (!$('detalleLayer').hidden) closeDetail(); else closeDistribution(true); } });
+    document.addEventListener('keydown', event => { if (event.key === 'Escape' && !event.target.closest?.('.control-comercial-dialogo')) { if (!$('detalleLayer').hidden) closeDetail(); else closeDistribution(true); } });
+    await window.appSidebarReady;
+    contexto = document.querySelector('#sidebarNav [data-menu-muestras][aria-current="page"]')?.dataset.menuMuestras || '';
     await actualizar();
   });
 })();

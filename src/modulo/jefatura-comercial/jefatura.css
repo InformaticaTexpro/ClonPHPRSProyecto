@@ -33,6 +33,46 @@
 [data-jefatura="dashboard"] .main-wrapper { position: relative; }
 [data-jefatura="historial"] .main-wrapper,
 [data-jefatura="ventas-vendedor"] .main-wrapper { position: relative; }
+
+.jc-vendedor-mensual {
+  display: grid;
+  grid-template-columns: minmax(0, 3fr) minmax(340px, 2fr);
+  gap: 16px;
+  align-items: start;
+}
+
+.jc-vendedor-historico { min-width: 0; padding: 16px; }
+.jc-vendedor-historico .grafico-header { margin-bottom: 8px; }
+.jc-historico-scroll { overflow-x: auto; }
+.jc-vendedor-historico table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: .8rem;
+  font-variant-numeric: tabular-nums;
+}
+.jc-vendedor-historico :is(th, td) {
+  padding: 4px 6px;
+  border-bottom: 1px solid var(--color-gray-light, #e8eaf0);
+  text-align: right;
+  white-space: nowrap;
+}
+.jc-vendedor-historico th:first-child { text-align: left; }
+.jc-vendedor-historico tbody th { font-weight: 500; }
+.jc-vendedor-historico tfoot { font-weight: 700; }
+.jc-historico-variaciones:not([hidden]) {
+  display: flex;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px 16px;
+  margin: 10px 0 0;
+  font-size: .8rem;
+}
+.jc-historico-variaciones dd { margin: 3px 0 0; font-weight: 700; }
+.jc-historico-sin-base::before { content: "\2014"; }
+
+@media (max-width: 1100px) {
+  .jc-vendedor-mensual { grid-template-columns: minmax(0, 1fr); }
+}
 .jc-top-grid {
   display: grid;
   grid-template-columns: repeat(2,minmax(0,1fr));

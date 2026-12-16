@@ -15,17 +15,17 @@
     return [m.folios, m.valorMuestras, m.ventaPotencial, m.diferencia, m.porcentajeDiferencia / 100];
   }
 
-  function celda(value, columna, fila, destacado, porcentaje) {
+  function celda(value, columna, fila, destacado, porcentaje, ventas = []) {
     const ref = String.fromCharCode(65 + columna) + fila;
     if (typeof value === 'number') {
-      const style = (columna === porcentaje ? 4 : columna >= porcentaje - 3 ? 2 : 0) + Number(destacado);
+      const style = (columna === porcentaje ? 4 : (columna >= porcentaje - 3 && columna < porcentaje) || ventas.includes(columna) ? 2 : 0) + Number(destacado);
       return `<c r="${ref}" s="${style}"><v>${value}</v></c>`;
     }
     return `<c r="${ref}" s="${Number(destacado)}" t="inlineStr"><is><t xml:space="preserve">${xmlText(value)}</t></is></c>`;
   }
 
-  function fila(values, numero, destacado, porcentaje) {
-    return `<row r="${numero}">${values.map((value, col) => celda(value, col, numero, destacado, porcentaje)).join('')}</row>`;
+  function fila(values, numero, destacado, porcentaje, ventas) {
+    return `<row r="${numero}">${values.map((value, col) => celda(value, col, numero, destacado, porcentaje, ventas)).join('')}</row>`;
   }
 
   function hoja(rows, anchos, filtro) {
@@ -35,18 +35,22 @@
         <cols>${widths}</cols><sheetData>${rows.join('')}</sheetData><autoFilter ref="${filtro}"/></worksheet>`;
   }
 
-  function generar({ vendedores, resumen }) {
+  function generar({ vendedores, resumen, capacidades }) {
+    const comercial = capacidades?.detalleComercial === true;
     const rows = [];
     const detalle = [fila(columnasProducto, 1, true, 10)];
     function agregar(values, destacado = false) {
-      rows.push(fila(values, rows.length + 1, destacado, 7));
+      rows.push(fila(values, rows.length + 1, destacado, 7, comercial ? [8,10,12] : []));
     }
-    agregar(columnas, true);
+    agregar(comercial ? [...columnas, 'Venta', 'Clientes Nuevos', 'Venta Clientes Nuevos', 'Clientes Recuperados', 'Venta Clientes Recuperados'] : columnas, true);
     for (const vendedor of vendedores) {
       for (const categoria of vendedor.lineas) {
         agregar([vendedor.vendedor, String(vendedor.codigoPrincipal), categoria.linea, ...valores(categoria)]);
       }
-      agregar(['TOTAL ' + vendedor.vendedor.toLocaleUpperCase('es-CL'), String(vendedor.codigoPrincipal), '', ...valores(vendedor)], true);
+      const metricas = comercial ? [
+        vendedor.venta, vendedor.clientesNuevos, vendedor.ventaClientesNuevos, vendedor.clientesRecuperados, vendedor.ventaClientesRecuperados
+      ] : [];
+      agregar(['TOTAL ' + vendedor.vendedor.toLocaleUpperCase('es-CL'), String(vendedor.codigoPrincipal), '', ...valores(vendedor), ...metricas], true);
       for (const producto of vendedor.productos) {
         detalle.push(fila([vendedor.vendedor, String(vendedor.codigoPrincipal), producto.linea, String(producto.codigoProducto),
           producto.producto, producto.cantidad, ...valores(producto)], detalle.length + 1, false, 10));
@@ -67,7 +71,8 @@
         <fills count="3"><fill><patternFill patternType="none"/></fill><fill><patternFill patternType="gray125"/></fill><fill><patternFill patternType="solid"><fgColor rgb="FFEAF4F2"/><bgColor indexed="64"/></patternFill></fill></fills>
         <borders count="1"><border/></borders><cellStyleXfs count="1"><xf numFmtId="0" fontId="0" fillId="0" borderId="0"/></cellStyleXfs>
         <cellXfs count="6">${styles}</cellXfs><cellStyles count="1"><cellStyle name="Normal" xfId="0" builtinId="0"/></cellStyles></styleSheet>`,
-      'xl/worksheets/sheet1.xml': hoja(rows, [36, 18, 27, 12, 23, 26, 19, 17], 'A1:H' + (rows.length - 1)),
+      'xl/worksheets/sheet1.xml': hoja(rows, [36, 18, 27, 12, 23, 26, 19, 17, ...(comercial ? [23, 20, 25, 24, 29] : [])],
+        (comercial ? 'A1:M' : 'A1:H') + (rows.length - 1)),
       'xl/worksheets/sheet2.xml': hoja(detalle, [36, 18, 27, 18, 42, 14, 12, 23, 26, 19, 17], 'A1:K' + detalle.length),
     });
   }

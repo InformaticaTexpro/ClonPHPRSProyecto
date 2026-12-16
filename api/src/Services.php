@@ -76,6 +76,7 @@ final class AuthService
                 'perfiles' => $menusData['perfiles'],
                 'menus' => $menusData['menus'],
                 'menus_directos' => $menusData['menusDirectos'] ?? [],
+                'devoluciones_habilitada' => DevolucionesAccess::habilitada(),
             ])),
             'allMenus' => $menusData['allMenus'],
         ];
@@ -243,7 +244,7 @@ final class AuthService
         }
         if ($isAdmin) {
             // Módulos cuyas rutas autorizan también por is_admin.
-            $administrativeMenus = ['facturacion_control_muestras', 'aerosoles_control_muestras', 'rrhh_ventas_diferidas'];
+            $administrativeMenus = ['facturacion_control_muestras', 'facturacion_control_guias', 'aerosoles_control_muestras', 'rrhh_ventas_diferidas'];
             $menus = self::unique_menus(array_merge($menus, array_filter($allMenus,
                 static fn(array $menu): bool => in_array($menu['codigo'], $administrativeMenus, true))));
         }

@@ -10,7 +10,13 @@ final class DevolucionesAccess
 
     public static function habilitada(): bool
     {
-        return false;
+        $loopback = ['localhost', '127.0.0.1', '::1'];
+        $frontend = parse_url((string)env('FRONTEND_URL', ''));
+        return env('APP_ENV') === 'local'
+            && env('NODE_ENV') === 'development'
+            && in_array(strtolower((string)env('DB_HOST', '')), $loopback, true)
+            && in_array($frontend['scheme'] ?? '', ['http', 'https'], true)
+            && in_array(strtolower(trim($frontend['host'] ?? '', '[]')), $loopback, true);
     }
 
     public static function esMenu(array $menu): bool

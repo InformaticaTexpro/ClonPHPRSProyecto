@@ -9,14 +9,20 @@ final class ControlMuestrasService
     {
     }
 
-    public function consultar(array $query, array $vendedores, ?int $usuarioId, bool $detalle): array
+    public static function rango(array $query): array
     {
-        $desde = $this->fecha($query['desde'] ?? null);
-        $hasta = $this->fecha($query['hasta'] ?? null);
+        $desde = self::fecha($query['desde'] ?? null);
+        $hasta = self::fecha($query['hasta'] ?? null);
         if ($desde > $hasta || $hasta === '9999-12-31') {
             throw new RuntimeException('El rango de fechas no es valido.', 400);
         }
-        $fin = (new DateTimeImmutable($hasta))->modify('+1 day')->format('Y-m-d');
+        return [$desde, (new DateTimeImmutable($hasta))->modify('+1 day')->format('Y-m-d')];
+    }
+
+    public function consultar(array $query, array $vendedores, ?int $usuarioId, bool $detalle): array
+    {
+        [$desde, $fin] = self::rango($query);
+        $hasta = $query['hasta'];
         $avisos = [];
         $owners = [];
         $catalogo = [];
@@ -158,8 +164,8 @@ final class ControlMuestrasService
         $hoy = new DateTimeImmutable('today', new DateTimeZone('America/Santiago'));
         $hastaHoy = $hoy->format('Y-m-d');
         if ($vista === 'historico') {
-            $desde = $this->fecha($query['desde'] ?? self::INICIO_HISTORICO);
-            $hasta = $this->fecha($query['hasta'] ?? $hastaHoy);
+            $desde = self::fecha($query['desde'] ?? self::INICIO_HISTORICO);
+            $hasta = self::fecha($query['hasta'] ?? $hastaHoy);
             if ($desde > $hasta || $hasta === '9999-12-31') {
                 throw new RuntimeException('El rango de fechas es inválido. Desde debe ser anterior o igual a Hasta.', 400);
             }
@@ -414,7 +420,7 @@ final class ControlMuestrasService
         return [implode("\nUNION ALL\n", $partes), $params];
     }
 
-    private function fecha(mixed $value): string
+    private static function fecha(mixed $value): string
     {
         if (!is_string($value) || !preg_match('/^\d{4}-\d{2}-\d{2}$/D', $value)) throw new RuntimeException('Debe indicar fechas validas.', 400);
         $date = DateTimeImmutable::createFromFormat('!Y-m-d', $value);

@@ -1066,13 +1066,19 @@ final class DevolucionesService
     private function visibilidad(array $actor, ?string $scope): array
     {
         $this->validarScope($actor, $scope);
-        if ($scope === 'facturacion' || ($scope === null && ($this->gestiona($actor) || $this->area($actor, 'admin') || $this->area($actor, 'gerencia')))) {
+        $jefatura = VentasPropiasAccess::esJefatura($actor);
+        $vistaGlobal = $this->gestiona($actor) || $this->area($actor, 'admin') || $this->area($actor, 'gerencia');
+        // La bandeja solicitada no concede a Jefatura los permisos de otra área.
+        if ($jefatura && $scope !== null && !($scope === 'facturacion' ? $vistaGlobal : $this->area($actor, $scope))) {
+            return ['0=1', []];
+        }
+        if ($scope === 'facturacion' || ($scope === null && $vistaGlobal)) {
             return ['1=1', []];
         }
         $visibles = [];
         $params = [];
         if ($scope === 'ventas' || ($scope === null && $this->area($actor, 'ventas'))) {
-            if (VentasPropiasAccess::esJefatura($actor)) {
+            if ($jefatura) {
                 $params = array_values(array_unique(array_map('trim', array_column(VentasPropiasAccess::relacionesPropias($actor),'cod_vendedor'))));
                 if ($params !== []) $visibles[] = 'd.codigo_vendedor IN (' . implode(',',array_fill(0,count($params),'?')) . ')';
             } else {

@@ -3,7 +3,7 @@ declare(strict_types=1);
 
 // Contratos TDD sobre el servicio y la proyección reales, con fecha inyectada y doble SQLite.
 foreach (['Env','Http','Services','SharedServiceHelpers','Security','AnalyticsService','GerenciaService','ConcursoVentasService',
-    'VentaDiferidaService','CobranzaService','VentasService','JefaturaComercialService'] as $class) {
+    'VentaDiferidaService','CobranzaService','VentasService','JefaturaComercialService','NotasVentaService'] as $class) {
     require_once __DIR__ . '/../api/src/' . $class . '.php';
 }
 $cierreDir = sys_get_temp_dir() . '/venta-diferida-' . bin2hex(random_bytes(8));
@@ -759,7 +759,7 @@ foreach ([false,true] as $conCompartida) {
         $db = new Database($norelbys);
         $analytics = new AnalyticsService($db,null,new VentaDiferidaAtribucion($db));
         return new JefaturaComercialService(new JefaturaComercialScopeService($db),$analytics,
-            new VentasService($db,$analytics),new GerenciaService($db,$analytics),new CobranzaService($db,$analytics));
+            new VentasService($db,$analytics),new GerenciaService($db,$analytics),new CobranzaService($db,$analytics),new NotasVentaService($db));
     };
     $actorJefatura = ['sub'=>9,'perfiles'=>[['codigo'=>'jefe_comercial']],'menus'=>[['codigo'=>'jefatura_comercial']]];
     $before = $servicioJefatura();
