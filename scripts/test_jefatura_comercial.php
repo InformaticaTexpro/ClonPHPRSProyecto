@@ -341,17 +341,22 @@ try {
     $error(403,fn()=>VentasPropiasAccess::autorizar($supervisor,$historial));
     $error(403,fn()=>ClienteProspectosAccess::authorize($supervisor,'ventas'));
     $devoluciones=new DevolucionesService($db);
-    $error(403,fn()=>$devoluciones->validarScope($supervisor,'ventas'));
+    $predicate=new ReflectionMethod(DevolucionesService::class,'visibilidad');
+    $sinCarteraDevoluciones=static function(array $actor) use($devoluciones,$predicate,$expect):void {
+        $expect($devoluciones->validarScope($actor,'ventas'),'ventas','La sesión puede seleccionar la bandeja de Ventas en local');
+        $expect($predicate->invoke($devoluciones,$actor,'ventas'),['0=1',[]],'Sin P y permiso de Devoluciones no hay expedientes visibles');
+    };
+    $sinCarteraDevoluciones($supervisor);
     $primary=[['cod_vendedor'=>'40','tipo'=>'P']];
     $own=[...$primary,['cod_vendedor'=>'41','tipo'=>'C'],['cod_vendedor'=>'42','tipo'=>'C']];
-    foreach ([[],[['cod_vendedor'=>'41','tipo'=>'C']],[['cod_vendedor'=>' ','tipo'=>'P']]] as $codes) {
-        $blocked=array_replace($supervisor,['vendedores'=>$codes]);
+    foreach ([[],[['cod_vendedor'=>'41','tipo'=>'C']],[['cod_vendedor'=>' ','tipo'=>'P'],['cod_vendedor'=>'41','tipo'=>'C']]] as $codes) {
+        $blocked=array_replace($supervisor,['vendedores'=>$codes,'menus'=>[...$supervisor['menus'],['codigo'=>VentasPropiasAccess::DEVOLUCIONES]]]);
         $adjusted=VentasPropiasAccess::ajustarActor($blocked);
         $expect(VentasPropiasAccess::tieneCodigoPrincipal($blocked),false,'Sin un P válido no hay habilitación propia');
         $expect([$adjusted['menus'],$adjusted['menus_directos']],[$actor['menus'],[]],'Se revocan menús efectivos heredados y directos');
         $error(403,fn()=>VentasPropiasAccess::autorizar($blocked,$historial));
         $error(403,fn()=>ClienteProspectosAccess::authorize($blocked,'ventas'));
-        $error(403,fn()=>$devoluciones->validarScope($blocked,'ventas'));
+        $sinCarteraDevoluciones($blocked);
     }
     $error(403,fn()=>VentasPropiasAccess::autorizar(array_replace($actor,['vendedores'=>$own]),$historial));
     $error(403,fn()=>VentasPropiasAccess::autorizar(array_replace($actor,['vendedores'=>$primary,'menus'=>[$salesMenu+['activo'=>0]]]),$historial));
@@ -366,14 +371,13 @@ try {
     $normal=['id'=>4,'area'=>'ventas','vendedores'=>[['cod_vendedor'=>'90','tipo'=>'C']],'menus'=>[$salesMenu]];
     $expect(VentasPropiasAccess::autorizar($normal,$historial),$normal,'Vendedor normal conserva su autorización histórica');
     $hybrid=array_replace($supervisor,['vendedores'=>$own]);
-    $error(403,fn()=>$devoluciones->validarScope($hybrid,'ventas'));
+    $sinCarteraDevoluciones($hybrid);
     foreach ([VentasPropiasAccess::DASHBOARD,VentasPropiasAccess::COTIZACIONES] as $permiso) {
-        $error(403,fn()=>$devoluciones->validarScope(array_replace($actor,['vendedores'=>$primary,'menus'=>[['codigo'=>$permiso]]]),'ventas'));
+        $sinCarteraDevoluciones(array_replace($actor,['vendedores'=>$primary,'menus'=>[['codigo'=>$permiso]]]));
     }
     foreach ([$primary,$own] as $relations) {
         $devActor=array_replace($actor,['vendedores'=>$relations,'menus'=>[['codigo'=>VentasPropiasAccess::DEVOLUCIONES]]]);
         $expect($devoluciones->validarScope($devActor,'ventas'),'ventas','Con P y permiso específico opera sin perfil Ventas adicional');
-        $predicate=new ReflectionMethod(DevolucionesService::class,'visibilidad');
         [, $codes]=$predicate->invoke($devoluciones,$devActor,'ventas');
         $expect($codes,array_column($relations,'cod_vendedor'),'Devoluciones limita la cartera a P+C propios');
     }

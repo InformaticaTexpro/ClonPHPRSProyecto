@@ -179,7 +179,9 @@ function probarEntornos(string $base, string $tokenSecret, string $config, PDO $
     $pdo->exec("INSERT INTO usuario (id,nombre,email,area,is_admin) VALUES
         (9,'Gerencia prueba','gerencia@example.invalid','gerencia',0), (10,'Admin prueba','perfiladmin@example.invalid','admin',0),
         (11,'Admin sistema','sistema@example.invalid','otro',1), (12,'Área sin perfil','legacy@example.invalid','otro',0),
-        (13,'Aerosoles prueba','aerosoles@example.invalid','aerosoles',0);
+        (13,'Aerosoles prueba','aerosoles@example.invalid','aerosoles',0),
+        (14,'Jefatura prueba','jefatura@example.invalid','jefatura_comercial',0);
+        INSERT INTO usuario_vendedor VALUES (14,'09','C');
         INSERT INTO perfil (id,codigo,activo,nombre,descripcion) VALUES (2,'facturacion',1,'Facturación',''), (3,'ventas',1,'Ventas',''), (4,'administracion',1,'Administración',''),
         (5,'laboratorio',1,'Laboratorio',''), (6,'gerencia',1,'Gerencia',''), (7,'admin',1,'Admin','');
         INSERT INTO usuario_perfil VALUES (1,2,1),(2,3,1),(4,4,1),(7,5,1),(9,6,1),(10,7,1),(12,4,0);");
@@ -201,7 +203,7 @@ function probarEntornos(string $base, string $tokenSecret, string $config, PDO $
     comprobar($operacionAntes === $operacion(), 'reaplicar migraciones conserva expedientes, historiales, Calidad y correlativos');
     comprobar((int)$pdo->query("SELECT COUNT(*) FROM menu WHERE codigo LIKE '%_devoluciones'")->fetchColumn() === 4, 'cuatro entradas sin duplicados');
 
-    $actores = [1=>'facturacion',2=>'ventas',3=>'bodega',4=>'administracion',7=>'laboratorio',9=>'gerencia',10=>'admin',11=>'is_admin',12=>'area_sin_perfil',13=>'aerosoles'];
+    $actores = [1=>'facturacion',2=>'ventas',3=>'bodega',4=>'administracion',7=>'laboratorio',9=>'gerencia',10=>'admin',11=>'is_admin',12=>'area_sin_perfil',13=>'aerosoles',14=>'jefatura_comercial'];
     $tokens = [];
     foreach ($actores as $usuario=>$perfil) {
         $tokens[$usuario] = Security::jwt_encode_session(['sub'=>$usuario], $tokenSecret);
@@ -250,8 +252,18 @@ function probarEntornos(string $base, string $tokenSecret, string $config, PDO $
             }
             comprobar(peticion($base, '/contexto?scope=invalido', $tokens[1])[0] === 422,
                 'local llega a la validación interna del scope');
+            foreach (['', '?scope=ventas', '?scope=facturacion', '?scope=bodega', '?scope=laboratorio'] as $seleccion) {
+                [$status, $body] = peticion($base, '/' . $seleccion, $tokens[14]);
+                $bandeja = json_decode($body, true, 512, JSON_THROW_ON_ERROR);
+                comprobar($status === 200 && $bandeja['datos'] === [] && $bandeja['resumen']['total'] === 0,
+                    "Jefatura sin Ventas propias accede a la bandeja sin expedientes ($seleccion)");
+                foreach (["/$id", "/$id/historial", $adjunto] as $ruta) {
+                    comprobar(peticion($base, $ruta . $seleccion, $tokens[14])[0] === 403,
+                        "Jefatura sin Ventas propias no puede leer datos del expediente ($ruta $seleccion)");
+                }
+            }
         }
-        foreach ($local ? [] : [1, 11] as $usuario) {
+        foreach ($local ? [] : [1, 11, 14] as $usuario) {
             foreach (['/','/catalogos','/documentos',"/$id","/$id/historial","/$id/recepciones","/$id/movimientos",
                 "/$id/resoluciones","/$id/adjuntos",$adjunto,'/?scope=ventas','/?scope=bodega','/?scope=laboratorio','/?scope=facturacion',
                 '/contexto?scope=invalido'] as $ruta) {
@@ -690,6 +702,30 @@ try {
         'Ventas incluye respaldo histórico y DEV propio sin respaldo, excluye DEV de otro vendedor');
     comprobar($ids($service->listar($ajeno, ['scope'=>'ventas'])) === [$idAjeno], 'el otro vendedor ve exclusivamente sus DEV');
     rechaza(403, fn() => $service->consultar($ventas, $idAjeno, 'historial', 'ventas'), 'Ventas no abre un DEV ajeno directamente');
+    $jefatura = array_replace($ventas, ['perfiles'=>[['codigo'=>'jefe_comercial']],
+        'vendedores'=>[['cod_vendedor'=>'09','tipo'=>'P']], 'menus'=>[['codigo'=>VentasPropiasAccess::DEVOLUCIONES]]]);
+    foreach ([null, 'ventas'] as $scope) {
+        $filtro = ['scope'=>$scope, 'numero'=>$devAjeno['numero']];
+        comprobar($service->listar($jefatura, $filtro) === [] && $service->resumen($jefatura, $filtro)['total'] === 0,
+            'Jefatura con Ventas propias excluye expedientes ajenos de la bandeja y el resumen');
+        comprobar((int)$service->consultar($jefatura, $id, 'detalle', $scope)['id'] === $id,
+            'Jefatura con Ventas propias conserva el detalle de su cartera');
+        rechaza(403, fn() => $service->consultar($jefatura, $idAjeno, 'detalle', $scope), 'Jefatura no abre directamente un expediente ajeno');
+    }
+    foreach (['facturacion', 'bodega', 'laboratorio'] as $scope) {
+        comprobar($service->listar($jefatura, ['scope'=>$scope]) === [] && $service->resumen($jefatura, ['scope'=>$scope])['total'] === 0,
+            "Jefatura con Ventas propias carece de visibilidad en $scope");
+        rechaza(403, fn() => $service->consultar($jefatura, $pncId, 'detalle', $scope), "Jefatura no obtiene detalle de $scope sin ese rol");
+    }
+    $jefaturaBodega = array_replace($jefatura, ['perfiles'=>[...$jefatura['perfiles'], ['codigo'=>'bodega']]]);
+    comprobar(in_array($pncId, $ids($service->listar($jefaturaBodega, ['scope'=>'bodega'])), true),
+        'Un rol de Bodega independiente conserva su bandeja para Jefatura');
+    rechaza(403, fn() => $service->guardar($jefatura, []), 'Ventas propias no autoriza crear');
+    rechaza(403, fn() => $service->guardar($jefatura, [], $id), 'Ventas propias no autoriza editar');
+    rechaza(403, fn() => $service->evaluarCalidad($jefatura, $pncId, [], 'laboratorio'), 'Ventas propias no autoriza evaluar Calidad');
+    $jefaturaSinPermiso = array_replace($jefatura, ['menus'=>[]]);
+    rechaza(403, fn() => $service->gestionarRespaldo($jefaturaSinPermiso, $id, $rid, 'responder', ['respuesta'=>'Prueba']),
+        'La cartera propia sin permiso de Devoluciones no autoriza responder respaldos');
     $listaBodega = $ids($service->listar($bodega, ['scope'=>'bodega']));
     comprobar(in_array($pncId, $listaBodega, true) && in_array($id, $listaBodega, true) && !in_array($idAjeno, $listaBodega, true),
         'Bodega ve expedientes físicos e historial pertinente y excluye borradores');
