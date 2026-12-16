@@ -119,7 +119,7 @@ $checks = <<<'JS'
     if(rol==='sin-carga'){
       await wait(()=>el('cgEstado').textContent.includes('No existe una carga SII'));
       assert(!el('cgEstado').hasAttribute('data-error')&&el('cgFilas').rows.length===5,'Sin carga SII mantiene guías y correlativos');
-      assert([...el('cgKpi').querySelectorAll('strong')].map(node=>node.textContent).join('|')==='4|—|—|—|2|0',
+      assert([...el('cgKpi').querySelectorAll('strong')].map(node=>node.textContent).join('|')==='4|-|-|-|2|0',
         'Sin SII solo se calculan indicadores Softland');
       abrir(42516);
       assert(detalle.open&&detalle.textContent.includes('No existe una carga SII vigente para el mes'),'Detalle pendiente sin carga');
