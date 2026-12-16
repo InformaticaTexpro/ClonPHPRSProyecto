@@ -146,7 +146,7 @@ $checks = <<<'JS'
     assert(explicacion.textContent.includes('01-12-2026')&&explicacion.textContent.includes('02-12-2026'),'Detalle de fechas');
     const rect=detalle.getBoundingClientRect();
     assert(innerWidth===Number(new URLSearchParams(location.search).get('ancho'))&&rect.width<=560
-      &&rect.left>=0&&rect.right<=innerWidth&&rect.bottom<=innerHeight,
+      &&rect.left>0&&rect.right<innerWidth&&rect.bottom<innerHeight&&Math.abs(rect.left+rect.right-innerWidth)<=2,
       'Modal compacto dentro de la ventana '+JSON.stringify({innerWidth,innerHeight,rect}));
     assert(detalle.querySelector('.cg-scroll').scrollWidth===detalle.querySelector('.cg-scroll').clientWidth,
       'Tabla de detalle cabe con montos completos');
@@ -214,8 +214,9 @@ try {
     foreach ([[1440,'admin'],[900,'permiso'],[500,'permiso'],[1440,'sin'],
         [1440,'denegado'],[1440,'expirado'],[1440,'renovar'],[1440,'fallo'],[1440,'sin-carga']] as [$width,$rol]) {
         $url="http://$host/src/modulo/facturacion/control-guias/index.html?rol=$rol&ancho=$width";
+        $anchoVentana = $width + 16; // Chrome en Windows descuenta el marco del ancho de la ventana.
         $proc=proc_open([$chrome,'--headless','--disable-gpu','--disable-background-networking','--no-first-run',
-            "--window-size=$width,900",'--virtual-time-budget=8000','--dump-dom',"--user-data-dir=$dir/profile-$width-$rol",$url],
+            "--window-size=$anchoVentana,900",'--virtual-time-budget=8000','--dump-dom',"--user-data-dir=$dir/profile-$width-$rol",$url],
             [1=>['pipe','w'],2=>['file',"$dir/chrome.log",'a']],$browser);
         $dom=stream_get_contents($browser[1]);
         fclose($browser[1]);

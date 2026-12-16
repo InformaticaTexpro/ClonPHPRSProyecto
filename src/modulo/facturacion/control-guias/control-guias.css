@@ -30,7 +30,7 @@ button.cg-pildora { border:0; cursor:pointer; font-family:inherit; font-size:inh
 #cgCarga form { display:grid; gap:12px; }
 :is(#cgCarga,#cgHistorial,#cgDetalle)::backdrop { background:#17233e66; }
 #cgHistorial > button { margin-top:12px; }
-#cgDetalle { width:min(560px,calc(100% - 28px)); box-sizing:border-box; overflow:auto; }
+#cgDetalle { width:min(560px,calc(100% - 28px)); margin:auto; box-sizing:border-box; overflow:auto; }
 #cgDetalle h2 { font-size:1.2rem; margin:0; }
 .cg-tabla-detalle { min-width:350px; }
 .cg-tabla-detalle td { white-space:nowrap; font-variant-numeric:tabular-nums; }
