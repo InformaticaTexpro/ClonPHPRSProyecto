@@ -19,6 +19,18 @@
 .control-muestras th, .control-muestras td { text-align: left; }
 .control-muestras .numero { text-align: right; white-space: nowrap; }
 .control-vendedores { min-width: 1000px; }
+.control-vendedores-comercial { min-width: 1280px; }
+.control-vendedores .control-clientes { text-align:center; vertical-align:middle; }
+.control-clientes-boton { display:grid; justify-items:center; gap:2px; min-width:100%; }
+.control-clientes-monto { font-size:.85em; font-variant-numeric:tabular-nums; }
+.control-comercial-dialogo.control-panel { width:min(820px,calc(100% - 24px)); margin:auto; border:0; padding:0; }
+.control-comercial-dialogo:not([open]) { display:none; }
+.control-comercial-dialogo::backdrop { background:rgba(0,0,0,.45); }
+.control-comercial-dialogo .modal-body { padding:0 16px 16px; }
+.control-comercial-dialogo table { min-width:440px; }
+.control-comercial-dialogo td { overflow-wrap:anywhere; }
+.control-comercial-estado { padding:8px 0; }
+.control-comercial-estado:empty { display:none; }
 .control-detalle { min-width: 1080px; }
 .control-name { background: none; border: 0; padding: 5px 0; font: inherit; font-weight: 600; color: var(--color-black,#1a1d23); text-align: left; cursor: pointer; }
 .control-name:hover { text-decoration: underline; }

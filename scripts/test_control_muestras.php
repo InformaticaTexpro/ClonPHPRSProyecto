@@ -1,15 +1,14 @@
 <?php
 declare(strict_types=1);
 
-foreach (['Security', 'VentasPropiasAccess', 'SharedServiceHelpers', 'VentasService', 'GerenciaService'] as $class) {
+foreach (['Security', 'VentasPropiasAccess', 'SharedServiceHelpers', 'AnalyticsService', 'VentasService', 'GerenciaService'] as $class) {
     require_once __DIR__."/../api/src/$class.php";
 }
-
-final class AnalyticsService {}
 
 final class Database
 {
     public bool $menuGerenciaRegistrado = false;
+    public bool $compartidaSinDocumento = false;
     public function __construct(private PDO $pdo) {}
     public function softland(): PDO { return $this->pdo; }
     public function fetchOne(string $sql, array $params = []): ?array
@@ -28,8 +27,14 @@ final class Database
         ];
         if (str_contains($sql, 'INNER JOIN usuario_vendedor')) return $relations;
         if (str_contains($sql, 'FROM usuario_vendedor WHERE usuario_id')) {
-            return array_values(array_map(static fn(array $row): array => ['cod_vendedor'=>$row['codigoAsociado'],'tipo'=>$row['tipo']],
-                array_filter($relations, static fn(array $row): bool => $row['usuarioId'] === (int)$params[0])));
+            return array_values(array_map(static fn(array $row): array => ['usuario_id'=>$row['usuarioId'],'cod_vendedor'=>$row['codigoAsociado'],'tipo'=>$row['tipo']],
+                array_filter($relations, static fn(array $row): bool => in_array($row['usuarioId'],array_map('intval',$params),true))));
+        }
+        if (str_contains($sql,'FROM factura_compartida')) {
+            $share = ['id'=>1,'folio'=>203,'fecha'=>'2026-09-04','cliente'=>'Recuperado','porcentaje'=>20,
+                'monto_neto'=>300,'monto_asignado'=>60,'codVendedorOrigen'=>'10','codVendedorDestino'=>'20'];
+            if (!in_array('2026-09-01',$params,true) && !in_array(9,$params,true) && str_contains($sql,'fc.')) return [];
+            return $this->compartidaSinDocumento ? [$share, array_replace($share, ['id'=>2,'folio'=>999,'monto_asignado'=>15])] : [$share];
         }
         throw new LogicException("Consulta local inesperada $sql");
     }
@@ -39,9 +44,14 @@ final class MuestrasStatement extends PDOStatement
 {
     private array $sets = [];
     private int $index = 0;
+    private int $cursor = 0;
     public function __construct(private Closure $run) {}
     public function execute(?array $params = null): bool { $this->sets = ($this->run)($params ?? []); return true; }
     public function fetchAll(int $mode = PDO::FETCH_DEFAULT, mixed ...$args): array { return $this->sets[$this->index]; }
+    public function fetch(int $mode = PDO::FETCH_DEFAULT, int $cursorOrientation = PDO::FETCH_ORI_NEXT, int $cursorOffset = 0): mixed
+    {
+        return $this->sets[$this->index][$this->cursor++] ?? false;
+    }
     public function nextRowset(): bool { return ++$this->index < count($this->sets); }
     public function closeCursor(): bool { return true; }
 }
@@ -67,11 +77,16 @@ final class MuestrasSoftlandFixture extends PDO
         ['2025-11-01','90','NV','102','GS1','ACCESORIOS',1,100,60],
     ];
     public array $consultas = [];
+    public array $consultasComerciales = [];
+    public bool $ventasConFracciones = false;
     public array $documentosExtra = [];
     public function __construct() {}
 
     public function prepare(string $query, array $options = []): PDOStatement|false
     {
+        if (str_contains($query,'[PRODIN].[softland]') && !str_contains($query,'MuestrasFuente')) {
+            return new MuestrasStatement(fn(array $params)=>[$this->comercial($query,$params)]);
+        }
         if (!str_starts_with($query, 'WITH ') || preg_match('/\b(INSERT|UPDATE|DELETE|MERGE)\b/i', $query)) {
             throw new LogicException('Softland debe ser de solo lectura.');
         }
@@ -181,11 +196,72 @@ final class MuestrasSoftlandFixture extends PDO
             return [$out];
         });
     }
+
+    private function comercial(string $sql, array $params): array
+    {
+        $this->consultasComerciales[] = [$sql,$params];
+        $compras = [
+            ['2026-09-01','10','A','F',200,'P1',3,30],
+            ['2026-09-02','10','A2','F',201,'P1',4,120],
+            ['2026-09-03','11','A','F',202,'P2',10,100],
+            ['2026-09-04','10','B','F',203,'P2',10,300],
+            ['2026-09-06','10','A','N',204,'P1',-1,-30],
+            ['2026-09-07','10','Z','F',205,'P1',1,40],
+            ['2026-09-07','10','Z','N',206,'P1',-1,-40],
+            ['2026-09-12','10','A','F',207,'P1',100,900],
+        ];
+        if ($this->ventasConFracciones) {
+            $compras[2][7] = 101;
+            $compras[] = ['2026-09-08','11','Y','F',208,'P2',1,1];
+        }
+        if (str_contains($sql,'MIN(CONVERT(varchar(10), h.Fecha, 23)) AS primera')) {
+            $clientes = [['clienteCodigo'=>'A','primera'=>'2026-09-01','ultimaPrevia'=>null,'cliente'=>'Empresa A'],
+                ['clienteCodigo'=>'A2','primera'=>'2026-09-02','ultimaPrevia'=>null,'cliente'=>'Empresa A'],
+                ['clienteCodigo'=>'B','primera'=>'2025-01-01','ultimaPrevia'=>'2025-04-01','cliente'=>'Recuperado'],
+                ['clienteCodigo'=>'Z','primera'=>'2026-09-07','ultimaPrevia'=>null,'cliente'=>'Revertido']];
+            if ($this->ventasConFracciones) $clientes[] = ['clienteCodigo'=>'Y','primera'=>'2026-09-08','ultimaPrevia'=>null,'cliente'=>'Empresa Y'];
+            return $clientes;
+        }
+        if (str_contains($sql,'PrimerasComprasRut')) {
+            $firsts = ['A'=>['A','RUT:11','2026-09-01',200], 'A2'=>['A','RUT:11','2026-09-01',200],
+                'B'=>['B','RUT:22','2025-01-01',111], 'Z'=>['Z','RUT:33','2026-09-07',205], 'Y'=>['Y','RUT:44','2026-09-08',208]];
+            return array_map(static fn($code)=>array_combine(['CodAux','CodAuxPrimero','Identidad','FechaPrimeraRut','NroInt'],
+                [$code,...$firsts[$code]]),array_values(array_intersect($params,array_keys($firsts))));
+        }
+        if (str_contains($sql,'LTRIM(RTRIM(a.VenCod)) AS vendedor')) {
+            $asignados = array_map(fn($code)=>['clienteCodigo'=>$code,'vendedor'=>'10'],['A','A2','B','Z']);
+            if ($this->ventasConFracciones) $asignados[] = ['clienteCodigo'=>'Y','vendedor'=>'11'];
+            return $asignados;
+        }
+        if (str_contains($sql,'AS tipoDocumento')) {
+            return [['codigoOrigen'=>'10','folio'=>203,'tipoDocumento'=>'F','ventaDocumento'=>300,'ventaRealDocumento'=>300]];
+        }
+        $fechas = array_values(array_filter($params,fn($p)=>is_string($p) && preg_match('/^\d{4}-\d{2}-\d{2}$/',$p)));
+        [$desde,$fin] = $fechas ?: ['2026-09-01','2026-10-01'];
+        $filas = $netos = [];
+        foreach ($compras as [$fecha,$codigo,$cliente,$tipo,$folio,$producto,$cantidad,$monto]) {
+            if ($fecha < $desde || $fecha >= $fin) continue;
+            if (str_contains($sql,'enc.CodVendedor IN')) {
+                if (in_array($codigo,array_map('strval',$params),true)) {
+                    $netos[$codigo] ??= ['codigoVendedor'=>$codigo,'venta'=>0,'ventaReal'=>0];
+                    $netos[$codigo]['venta'] += $monto;
+                    $netos[$codigo]['ventaReal'] += $monto;
+                }
+                continue;
+            }
+            if (str_contains($sql,'WITH Candidatos') && $tipo !== 'F') continue;
+            if (str_contains($sql,'AS productoCodigo') && !in_array($cliente,$params,true)) continue;
+            if (!str_contains($sql,'WITH Candidatos') && !in_array($codigo,array_map('strval',$params),true)) continue;
+            $filas[] = ['fecha'=>$fecha,'codigoVendedor'=>$codigo,'clienteCodigo'=>$cliente,'tipo'=>$tipo,
+                'folio'=>$folio,'NroInt'=>$folio,'original'=>$monto,'productoCodigo'=>$producto,'producto'=>$producto,'cantidad'=>$cantidad];
+        }
+        return str_contains($sql,'enc.CodVendedor IN') ? array_values($netos) : $filas;
+    }
 }
 
 $pdo = new MuestrasSoftlandFixture();
 $db = new Database($pdo);
-$analytics = new AnalyticsService();
+$analytics = new AnalyticsService($db);
 $ventas = new VentasService($db, $analytics);
 $gerencia = new GerenciaService($db, $analytics);
 $service = new ControlMuestrasService($db);
@@ -243,7 +319,17 @@ $query = ['vendedorId'=>1,'desde'=>'2026-09-01','hasta'=>'2026-09-30'];
 foreach ([$control,$control.'/vendedor-detalle'] as $path) {
     $ger = $gerencia->route($gerente,'GET',$path,$query,[]);
     $expect($ger['resumen']['valorMuestras'],60.0,'Control de Muestras de Gerencia conserva el resultado');
-    $expect($gerencia->route($factura,'GET',$path,$query,[]),$ger,'Facturación reutiliza la ruta y el resultado');
+    $std = $gerencia->route($factura,'GET',$path,$query,[]);
+    if ($path === $control) {
+        $expect($std['capacidades'],['vistaBase'=>true,'detalleComercial'=>false],'Facturación usa la vista estándar');
+        $expect($ger['capacidades'],['vistaBase'=>true,'detalleComercial'=>true],'Gerencia usa la vista ampliada');
+        $expect($std['vendedores'][0],array_diff_key($ger['vendedores'][0],array_flip([
+            'venta','clientesNuevos','ventaClientesNuevos','clientesRecuperados','ventaClientesRecuperados'
+        ])),
+            'La fila estándar conserva los campos y valores de muestras');
+    } else {
+        $expect($std,$ger,'Facturación reutiliza el detalle sin cambios');
+    }
     $expect($gerencia->route($admin,'GET',$path,$query,[]),$ger,'Administrador conserva acceso');
     $error(403,fn()=>$gerencia->route(['sub'=>3,'area'=>'Facturación'],'GET',$path,$query,[]));
 }
@@ -252,9 +338,10 @@ $expect($gerencia->route($factura,'GET',$control.'/vendedores',[],[]),
     $gerencia->route($gerente,'GET','/comercial/vendedores-principales',[],[]),'Facturación puede cargar el catálogo del módulo compartido');
 $error(403,fn()=>$gerencia->route($actor,'GET',$control.'/vendedores',[],[]));
 foreach ([$control,$control.'/vendedores',$control.'/vendedor-detalle'] as $path) {
-    $expected = $gerencia->route($gerente,'GET',$path,$query,[]);
+    $expected = $gerencia->route($factura,'GET',$path,$query,[]);
     $expect($gerencia->route($aerosoles,'GET',$path,$query,[]),$expected,'Aerosoles conserva todos los datos y categorías '.$path);
-    $expect($gerencia->route($gerenciaBase,'GET',$path,$query,[]),$expected,'Se mantiene el acceso derivado de Gerencia '.$path);
+    $expect($gerencia->route($gerenciaBase,'GET',$path,$query,[]),$gerencia->route($gerente,'GET',$path,$query,[]),
+        'Se mantiene el acceso derivado de Gerencia '.$path);
     $error(403,fn()=>$gerencia->route(['sub'=>3,'area'=>'aerosoles'],'GET',$path,$query,[]));
     $error(403,fn()=>$gerencia->route(['sub'=>3,'area'=>'Gerencia'],'GET',$path,$query,[]));
     $error(403,fn()=>$gerencia->route(['sub'=>3,'area'=>'Administración'],'GET',$path,$query,[]));
@@ -334,9 +421,89 @@ foreach (['valorMuestras','ventaPotencial','diferencia'] as $metrica) {
     $expect(array_sum(array_column($global,$metrica)),$detalleTodos['resumen'][$metrica],"Conciliación general $metrica");
 }
 $exportApi = $query + ['exportar'=>'1'];
-$expect($gerencia->route($factura,'GET',$control,$exportApi,[]),$gerencia->route($gerente,'GET',$control,$exportApi,[]),
-    'Gerencia y Facturación usan el mismo acceso a la exportación');
+$estandarExport = $gerencia->route($factura,'GET',$control,$exportApi,[]);
+$expect($estandarExport,$gerencia->route($aerosoles,'GET',$control,$exportApi,[]),'La exportación estándar es común');
+$comercialExport = $gerencia->route($gerente,'GET',$control,$exportApi,[]);
+$expect($comercialExport['vendedores'][0]['productos'],$estandarExport['vendedores'][0]['productos'],'Se conservan los productos de muestras al exportar');
+$expect(isset($comercialExport['vendedores'][0]['venta']) && !isset($estandarExport['vendedores'][0]['venta']),true,'Solo la exportación comercial incluye venta');
 $error(403,fn()=>$gerencia->route($actor,'GET',$control,$exportApi,[]));
+
+$acotado = ['vendedorId'=>1,'desde'=>'2026-09-01','hasta'=>'2026-09-08'];
+$labo = ['menus'=>[['codigo'=>'laboratorio_control_muestras','url'=>'/src/modulo/gerencia/comercial/control-muestras/index.html']]];
+$doble = ['menus'=>array_merge($gerente['menus'],$factura['menus'])];
+$inicioComercial = count($pdo->consultasComerciales);
+$estandar = $gerencia->route($factura,'GET',$control,$acotado,[]);
+$expect(count($pdo->consultasComerciales),$inicioComercial,'Vista estándar no consulta Analytics');
+$muestrasAnteriores = $service->consultar($acotado,[['usuarioId'=>1,'codigoPrincipal'=>'10','nombre'=>'Ana','codigos'=>['10','11']]],1,false);
+$expect(array_diff_key($estandar,['capacidades'=>true]),$muestrasAnteriores,'Facturación preserva toda la respuesta histórica de muestras');
+$expect(array_diff_key($gerencia->route($aerosoles,'GET',$control,$acotado,[]),['capacidades'=>true]),$muestrasAnteriores,
+    'Aerosoles preserva toda la respuesta histórica de muestras');
+$expect($gerencia->route($labo,'GET',$control,$acotado,[]),$estandar,'Alias futuro de URL compartida usa vista estándar');
+$expect($gerencia->route($doble,'GET',$control,$acotado+['contexto'=>'facturacion_control_muestras'],[]),$estandar,'Un usuario mixto puede elegir vista estándar');
+$ampliado = $gerencia->route($gerente,'GET',$control,$acotado,[]);
+$expect($gerencia->route($admin,'GET',$control,$acotado+['contexto'=>'facturacion_control_muestras'],[]),$ampliado,'Admin entra desde Facturación con vista ampliada');
+$expect($gerencia->route($admin,'GET',$control,$acotado,[]),$ampliado,'Admin entra por URL directa con vista ampliada');
+$esperada = $analytics->ventasAtribuidasPorEquipo([1=>[['cod_vendedor'=>'10','tipo'=>'P'],['cod_vendedor'=>'11','tipo'=>'C']]],9,2026,
+    ['2026-09-01','2026-09-09'],true);
+$expect($ampliado['vendedores'][0]['venta'],410.0,'Venta P/C neta con NC y asignación entregada, sin compra fuera del rango');
+$expect($ampliado['vendedores'][0]['venta'],array_sum(array_column($esperada[1],'venta')),'Conciliación con Analytics');
+$expect([$ampliado['vendedores'][0]['clientesNuevos'],$ampliado['vendedores'][0]['clientesRecuperados']],[1,1],
+    'Un nuevo por RUT, un recuperado y exclusión de actividad revertida');
+foreach ([$control.'/clientes',$control.'/productos'] as $recurso) {
+    foreach ([$factura,$aerosoles,$labo] as $estandarActor) {
+        $error(403,fn()=>$gerencia->route($estandarActor,'GET',$recurso,$acotado+['tipo'=>'nuevos'],[]));
+        $error(403,fn()=>$gerencia->route($estandarActor,'GET',$recurso,$acotado+['tipo'=>'nuevos','contexto'=>'gerencia_control_muestras'],[]));
+    }
+}
+$nuevos = $gerencia->route($gerente,'GET',$control.'/clientes',$acotado+['tipo'=>'nuevos'],[])['clientes'];
+$expect([array_column($nuevos,'codigo'),array_column($nuevos,'venta')],[['A'],[170.0]],'Dos CodAux de un RUT, múltiples compras y NC en una fila');
+$recuperados = $gerencia->route($admin,'GET',$control.'/clientes',$acotado+['tipo'=>'recuperados'],[])['clientes'];
+$expect([array_column($recuperados,'codigo'),array_column($recuperados,'venta'),array_column($recuperados,'ultimaCompra')],
+    [['B'],[240.0],['2025-04-01']],'Recuperado con última compra y neto compartido');
+$filaAmpliada = $ampliado['vendedores'][0];
+$expect([$filaAmpliada['clientesNuevos'],$filaAmpliada['ventaClientesNuevos']],
+    [count($nuevos),array_sum(array_column($nuevos,'venta'))],'Nuevos concilia cantidad y venta con el modal');
+$expect([$filaAmpliada['clientesRecuperados'],$filaAmpliada['ventaClientesRecuperados']],
+    [count($recuperados),array_sum(array_column($recuperados,'venta'))],'Recuperados concilia cantidad y venta con el modal');
+// El tramo parcial conserva muestras del día 1 y todavía no incluye la compra recuperada del día 4.
+$hastaDiaUno = $gerencia->route($admin,'GET',$control,array_replace($acotado,['hasta'=>'2026-09-01']),[])['vendedores'][0];
+$expect([$hastaDiaUno['ventaClientesNuevos'],$hastaDiaUno['clientesRecuperados'],$hastaDiaUno['ventaClientesRecuperados']],
+    [30.0,0,0],'El rango parcial incluye solo el día seleccionado y devuelve cero donde no hay clientes');
+$pdo->ventasConFracciones = true;
+$filaFracciones = $gerencia->route($gerente,'GET',$control,$acotado,[])['vendedores'][0];
+$nuevosFracciones = $gerencia->route($gerente,'GET',$control.'/clientes',$acotado+['tipo'=>'nuevos'],[])['clientes'];
+$expect(array_column($nuevosFracciones,'venta'),[171.0,1.0],'Los dos clientes muestran sus ventas en pesos enteros');
+$expect([$filaFracciones['clientesNuevos'],$filaFracciones['ventaClientesNuevos']],[2,172.0],
+    'El total en CLP suma los importes que se ven en el modal cuando la atribución trae fracciones');
+$pdo->ventasConFracciones = false;
+$productos = $gerencia->route($gerente,'GET',$control.'/productos',$acotado+['tipo'=>'nuevos','cliente'=>'A'],[])['productos'];
+$expect($productos,[['codigo'=>'P1','producto'=>'P1','cantidad'=>6.0,'venta'=>120.0],
+    ['codigo'=>'P2','producto'=>'P2','cantidad'=>5.0,'venta'=>50.0]],'Productos agrupados con NC y participación C');
+$productoRec = $gerencia->route($admin,'GET',$control.'/productos',$acotado+['tipo'=>'recuperados','cliente'=>'B'],[])['productos'];
+$expect($productoRec,[['codigo'=>'P2','producto'=>'P2','cantidad'=>8.0,'venta'=>240.0]],'Producto de venta compartida conciliado');
+$receptor = array_replace($acotado,['vendedorId'=>2,'tipo'=>'recuperados']);
+$expect($gerencia->route($gerente,'GET',$control.'/clientes',$receptor,[])['clientes'],
+    [['codigo'=>'B','cliente'=>'Recuperado','ultimaCompra'=>'2025-04-01','venta'=>60.0]],'Compartida recibida sin venta física del receptor');
+$expect($gerencia->route($gerente,'GET',$control.'/productos',$receptor+['cliente'=>'B'],[])['productos'],
+    [['codigo'=>'P2','producto'=>'P2','cantidad'=>2.0,'venta'=>60.0]],'Conciliación del producto para el receptor de la compartida');
+$equipo = [1=>[['cod_vendedor'=>'10','tipo'=>'P'],['cod_vendedor'=>'11','tipo'=>'C']],2=>[['cod_vendedor'=>'20','tipo'=>'P']]];
+$relaciones = $db->fetchAll('INNER JOIN usuario_vendedor');
+$previo = count($pdo->consultasComerciales);
+$analytics->resumenComercialMuestras([1=>$equipo[1]],array_slice($relaciones,0,2),['2026-09-01','2026-09-09']);
+$consultasUnaPersona = count($pdo->consultasComerciales) - $previo;
+$previo = count($pdo->consultasComerciales);
+$resumenEquipo = $analytics->resumenComercialMuestras($equipo,$relaciones,['2026-09-01','2026-09-09']);
+$expect(count($pdo->consultasComerciales) - $previo,$consultasUnaPersona,'La carga de Analytics se hace en bloque y no crece por vendedor');
+$expect(array_column($resumenEquipo,'venta'),[410.0,60.0],'El importe compartido se conserva entre la entrega y la recepción');
+$db->compartidaSinDocumento = true;
+$expect($gerencia->route($gerente,'GET',$control,$acotado,[])['vendedores'][0]['venta'],395.0,
+    'La venta atribuida conserva la asignación histórica sin documento reconstruible');
+$sinDocumento = $gerencia->route($gerente,'GET',$control.'/clientes',$acotado+['tipo'=>'recuperados'],[]);
+$expect([$sinDocumento['ajustesSinDetalle'],$sinDocumento['clientes'][0]['venta']],[true,240.0],
+    'La asignación sin evidencia se informa sin imputarla a un cliente');
+$db->compartidaSinDocumento = false;
+$error(404,fn()=>$gerencia->route($gerente,'GET',$control.'/productos',$acotado+['tipo'=>'nuevos','cliente'=>'Z'],[]));
+$error(404,fn()=>$gerencia->route($admin,'GET',$control.'/clientes',array_replace($acotado,['vendedorId'=>999,'tipo'=>'nuevos']),[]));
 $hoyMuestras = new DateTimeImmutable('today',new DateTimeZone('America/Santiago'));
 $inicioMes = $hoyMuestras->format('Y-m-01');
 $hoyTexto = $hoyMuestras->format('Y-m-d');

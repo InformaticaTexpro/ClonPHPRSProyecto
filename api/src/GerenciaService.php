@@ -5,6 +5,7 @@ require_once __DIR__ . '/ConcursoPromediosService.php';
 require_once __DIR__ . '/ConcursoCierreStore.php';
 require_once __DIR__ . '/ConcursoReglasMeta.php';
 require_once __DIR__ . '/ControlMuestrasService.php';
+require_once __DIR__ . '/ControlMuestrasAccess.php';
 
 final class GerenciaService
 {
@@ -20,6 +21,17 @@ final class GerenciaService
 
     public function route(array $payload, string $method, string $path, array $query, array $body): array
     {
+        if ($method === 'GET' && ($path === ControlMuestrasAccess::PATH || str_starts_with($path, ControlMuestrasAccess::PATH.'/'))) {
+            $cap = ControlMuestrasAccess::resolver($this->db, $payload, $query['contexto'] ?? null);
+            return match ($path) {
+                ControlMuestrasAccess::PATH => $this->controlMuestras($query, false, $cap),
+                ControlMuestrasAccess::PATH.'/vendedores' => $this->vendedoresPrincipales(),
+                ControlMuestrasAccess::PATH.'/vendedor-detalle' => $this->controlMuestras($query, true, $cap),
+                ControlMuestrasAccess::PATH.'/clientes', ControlMuestrasAccess::PATH.'/productos' =>
+                    $this->controlMuestrasDetalleComercial($query, $cap['detalleComercial'], str_ends_with($path, '/productos')),
+                default => throw new RuntimeException('Ruta de Control de Muestras no encontrada.', 404),
+            };
+        }
         if (in_array($path, ['/comercial/concurso-ventas/cerrar', '/comercial/concurso-ventas/reabrir',
             '/comercial/concurso-ventas/revisar', '/comercial/concurso-ventas/revision-vendedores'], true)) {
             (new ConcursoPromediosService($this->db, $this->analytics))->assertAccess($payload);
@@ -41,9 +53,6 @@ final class GerenciaService
             $method === 'POST' && $path === '/comercial/concurso-ventas/reabrir' => $this->concursoReabrir($payload, $body),
             $method === 'GET' && $path === '/comercial/concurso-ventas/revision-vendedores' => $this->concursoVendedoresRevision($query),
             $method === 'POST' && $path === '/comercial/concurso-ventas/revisar' => $this->concursoRevisar($payload, $body),
-            $method === 'GET' && $path === '/comercial/control-muestras' => $this->controlMuestras($query, false),
-            $method === 'GET' && $path === '/comercial/control-muestras/vendedores' => $this->vendedoresPrincipales(),
-            $method === 'GET' && $path === '/comercial/control-muestras/vendedor-detalle' => $this->controlMuestras($query, true),
             $method === 'GET' && $path === '/comercial/dashboard/cliente-detalle' => $this->detalleClienteComercial($query),
             $method === 'GET' && $path === '/comercial/dashboard/producto-detalle' => $this->detalleProductoComercial($query),
             $method === 'GET' && $path === '/comercial/resumen' => $this->resumenComercial($query),
@@ -865,7 +874,7 @@ final class GerenciaService
         return (new ControlMuestrasService($this->db))->vendedorGerencia($codigos, $desde, $hasta);
     }
 
-    private function controlMuestras(array $query, bool $detalle): array
+    private function controlMuestras(array $query, bool $detalle, array $capacidades): array
     {
         $usuarioId = isset($query['vendedorId']) && $query['vendedorId'] !== ''
             ? $this->validarVendedorPrincipal($query['vendedorId']) : null;
@@ -889,7 +898,41 @@ final class GerenciaService
             $vendedores[] = $vendedor;
         }
         $service = new ControlMuestrasService($this->db);
-        return $service->consultar($query, $vendedores, $usuarioId, $detalle);
+        $resultado = $service->consultar($query, $vendedores, $usuarioId, $detalle);
+        if ($detalle) return $resultado;
+        $resultado['capacidades'] = $capacidades;
+        if (!$capacidades['detalleComercial'] || !$resultado['vendedores']) return $resultado;
+        $ids = array_flip(array_column($resultado['vendedores'], 'usuarioId'));
+        $equipo = array_intersect_key($relaciones, $ids);
+        $clasificacion = array_values(array_filter($this->loadVendorRelations(), fn($fila)=>isset($ids[$fila['usuarioId']])));
+        $rango = ControlMuestrasService::rango($query);
+        $comercial = $this->analytics->resumenComercialMuestras($equipo, $clasificacion, $rango);
+        foreach ($resultado['vendedores'] as &$fila) {
+            $fila += $comercial[$fila['usuarioId']];
+        }
+        unset($fila);
+        return $resultado;
+    }
+
+    private function controlMuestrasDetalleComercial(array $query, bool $permitido, bool $productos): array
+    {
+        if (!$permitido) throw new RuntimeException('Sin permiso para el detalle comercial de muestras.', 403);
+        $id = $this->validarVendedorPrincipal($query['vendedorId'] ?? null);
+        $rango = ControlMuestrasService::rango($query);
+        $tipo = $query['tipo'] ?? null;
+        if (!in_array($tipo, ['nuevos', 'recuperados'], true)) throw new RuntimeException('Tipo de cliente inválido.', 400);
+        $relaciones = array_values(array_filter($this->loadVendorRelations(), fn($fila)=>$fila['usuarioId'] === $id));
+        $detalle = $this->analytics->clientesComercialesMuestras($relaciones, $rango);
+        $clientes = $detalle[$id][$tipo] ?? [];
+        $avisos = $detalle[$id]['ajustesSinDetalle'] ?? false;
+        if (!$productos) return ['ok'=>true, 'clientes'=>array_values(array_map(
+            static fn(array $cliente): array => [
+                'codigo'=>$cliente['codigo'], 'cliente'=>$cliente['cliente'],
+                'ultimaCompra'=>$cliente['ultimaCompra'], 'venta'=>$cliente['ventaClp'],
+            ], $clientes)), 'ajustesSinDetalle'=>$avisos];
+        $codigo = $query['cliente'] ?? null;
+        if (!is_string($codigo) || !isset($clientes[$codigo])) throw new RuntimeException('Cliente fuera del resultado comercial.', 404);
+        return ['ok'=>true] + $this->analytics->productosComercialesMuestras($relaciones, $rango, $clientes[$codigo]);
     }
 
     private function muestrasDetalleVendedor(array $query): array
@@ -986,18 +1029,11 @@ final class GerenciaService
         }
 
         $area = $this->normalizeArea($payload['area'] ?? '');
-        $controlMuestras = in_array('gerencia_control_muestras', $menuCodes, true);
-        if (!$controlMuestras && in_array($area, ['admin', 'administracion', 'gerencia'], true)) {
+        if (in_array($area, ['admin', 'administracion', 'gerencia'], true)) {
             return;
         }
 
         if ($menuCodes !== [] && $this->payloadHasMenuAccess($payload, $menuCodes)) {
-            return;
-        }
-
-        // El sidebar deriva este acceso del menú Gerencia si aún no existe en el catálogo.
-        if ($controlMuestras && $this->payloadHasMenuAccess($payload, ['gerencia'])
-            && !$this->db->fetchOne('SELECT id FROM menu WHERE codigo = ? AND activo = 1', ['gerencia_control_muestras'])) {
             return;
         }
 
@@ -1025,10 +1061,6 @@ final class GerenciaService
             '/comercial/ventas-vendedor/clientes-nuevos',
             '/comercial/ventas-vendedor/muestras-detalle',
             '/comercial/ventas-vendedor' => ['gerencia_ventas_vendedor'],
-
-            '/comercial/control-muestras',
-            '/comercial/control-muestras/vendedores',
-            '/comercial/control-muestras/vendedor-detalle' => ['gerencia_control_muestras', 'facturacion_control_muestras', 'aerosoles_control_muestras'],
 
             '/comercial/concurso-ventas/resumen',
             '/comercial/concurso-ventas/clientes',
