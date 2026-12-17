@@ -6,6 +6,7 @@ require_once __DIR__ . '/ConcursoCierreStore.php';
 require_once __DIR__ . '/ConcursoReglasMeta.php';
 require_once __DIR__ . '/ControlMuestrasService.php';
 require_once __DIR__ . '/ControlMuestrasAccess.php';
+require_once __DIR__ . '/GerenciaAccess.php';
 
 final class GerenciaService
 {
@@ -1024,12 +1025,7 @@ final class GerenciaService
 
     private function assertGerenciaOrAdmin(array $payload, array $menuCodes = []): void
     {
-        if ((bool)($payload['is_admin'] ?? false)) {
-            return;
-        }
-
-        $area = $this->normalizeArea($payload['area'] ?? '');
-        if (in_array($area, ['admin', 'administracion', 'gerencia'], true)) {
+        if (GerenciaAccess::tieneAccesoGeneral($payload)) {
             return;
         }
 
@@ -1060,7 +1056,7 @@ final class GerenciaService
             '/comercial/ventas-vendedor/guias-pendientes',
             '/comercial/ventas-vendedor/clientes-nuevos',
             '/comercial/ventas-vendedor/muestras-detalle',
-            '/comercial/ventas-vendedor' => ['gerencia_ventas_vendedor'],
+            '/comercial/ventas-vendedor' => [GerenciaAccess::VENTAS_VENDEDOR],
 
             '/comercial/concurso-ventas/resumen',
             '/comercial/concurso-ventas/clientes',
@@ -1089,16 +1085,6 @@ final class GerenciaService
         }
 
         return false;
-    }
-
-    private function normalizeArea(mixed $value): string
-    {
-        $text = trim((string)$value);
-        $text = mb_strtolower($text);
-        $text = iconv('UTF-8', 'ASCII//TRANSLIT//IGNORE', $text) ?: $text;
-        $text = preg_replace('/\s+/', '-', $text) ?? $text;
-        $text = preg_replace('/[^a-z0-9-]/', '', $text) ?? $text;
-        return trim($text, '-');
     }
 
     private function softlandRows(string $sql, array $params = []): array
