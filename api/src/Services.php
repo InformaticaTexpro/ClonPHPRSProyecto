@@ -3,6 +3,7 @@ declare(strict_types=1);
 require_once __DIR__ . '/VentasPropiasAccess.php';
 require_once __DIR__ . '/GraphMailService.php';
 require_once __DIR__ . '/DevolucionesAccess.php';
+require_once __DIR__ . '/GerenciaAccess.php';
 
 final class AuthService
 {
@@ -44,7 +45,7 @@ final class AuthService
         return [
             'ok' => true,
             'token' => $token,
-            'user' => $payload,
+            'user' => $this->usuarioParaNavegacion($payload, $menusData['allMenus']),
             'allMenus' => $menusData['allMenus'],
         ];
     }
@@ -69,15 +70,16 @@ final class AuthService
         $vendedores = $this->load_vendedores($userId);
         $menusData = $this->load_user_menus($userId, isAdmin: !empty($user['is_admin']));
 
+        $payload = VentasPropiasAccess::ajustarActor(array_merge($user, [
+            'vendedores' => $vendedores,
+            'perfiles' => $menusData['perfiles'],
+            'menus' => $menusData['menus'],
+            'menus_directos' => $menusData['menusDirectos'] ?? [],
+            'devoluciones_habilitada' => DevolucionesAccess::habilitada(),
+        ]));
         return [
             'ok' => true,
-            'user' => VentasPropiasAccess::ajustarActor(array_merge($user, [
-                'vendedores' => $vendedores,
-                'perfiles' => $menusData['perfiles'],
-                'menus' => $menusData['menus'],
-                'menus_directos' => $menusData['menusDirectos'] ?? [],
-                'devoluciones_habilitada' => DevolucionesAccess::habilitada(),
-            ])),
+            'user' => $this->usuarioParaNavegacion($payload, $menusData['allMenus']),
             'allMenus' => $menusData['allMenus'],
         ];
     }
@@ -139,7 +141,7 @@ final class AuthService
         return [
             'ok' => true,
             'token' => Security::jwt_encode_session($payload, (string)env('JWT_SECRET', '')),
-            'user' => $payload,
+            'user' => $this->usuarioParaNavegacion($payload, $menusData['allMenus']),
             'allMenus' => $menusData['allMenus'],
         ];
     }
@@ -250,6 +252,22 @@ final class AuthService
         }
 
         return compact('menus', 'menusDirectos', 'perfiles', 'allMenus');
+    }
+
+    private function usuarioParaNavegacion(array $actor, array $catalogo): array
+    {
+        $menus = $actor['menus'];
+        if (!GerenciaAccess::tieneAccesoGeneral($actor) || !in_array('gerencia', array_column($menus, 'codigo'), true)) {
+            return $actor;
+        }
+        // La entrada derivada antes del registro se conserva solo en la respuesta de navegación.
+        foreach ($catalogo as $menu) {
+            if ($menu['codigo'] === GerenciaAccess::VENTAS_VENDEDOR) {
+                $actor['menus'] = self::unique_menus([...$menus, $menu]);
+                break;
+            }
+        }
+        return $actor;
     }
 
     private function ensure_common_menus(): void

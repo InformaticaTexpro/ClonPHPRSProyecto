@@ -3,8 +3,7 @@
 /**
  * app-sidebar.js
  * Sidebar central basado en catálogo completo de menús activos.
- * - Todos los módulos se muestran.
- * - El acceso se controla al entrar, no al visualizar.
+ * Presenta el catálogo con los accesos efectivos de la sesión.
  */
 (function () {
   if (window.__APP_SIDEBAR_LOADED__) return;
@@ -2112,7 +2111,10 @@
     const nav = document.getElementById('sidebarNav');
     if (!nav) return;
 
-    const visibles = catalogo.filter(menu => menu.codigo !== 'facturacion');
+    const soloAccesosGerencia = indicePermisos.codigos.has('gerencia_control_muestras')
+      && !indicePermisos.codigos.has('gerencia') && !indicePermisos.esAdmin;
+    const visibles = catalogo.filter(menu => menu.codigo !== 'facturacion'
+      && (!soloAccesosGerencia || menu.grupo !== 'Gerencia' || tienePermiso(menu, indicePermisos)));
     const grupos = agruparMenus(visibles);
     const accesosMuestras = visibles.filter(menu => menu.url === GERENCIA_SAMPLE_CONTROL_URL && tienePermiso(menu, indicePermisos));
     const claveMuestras = 'texpro_control_muestras_' + (indicePermisos.usuarioId ?? '');

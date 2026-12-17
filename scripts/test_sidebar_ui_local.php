@@ -28,6 +28,7 @@ const rutaMuestras='/src/modulo/gerencia/comercial/control-muestras/index.html';
 const rutaFactAnterior='/src/modulo/facturacion/facturacion/index.html';
 const rutaFactDevoluciones='/src/modulo/facturacion/devoluciones/index.html';
 const rolMuestras=params.get('muestras');
+const permisosGerencia=params.get('permisos-gerencia');
 const devolucionesLocal=params.has('local');
 const esFactura=['facturacion','fact-con','ambos'].includes(rolMuestras);
 const veFactura=esFactura||rolMuestras==='admin';
@@ -55,6 +56,9 @@ const menu = (id,codigo,nombre,grupo,url) => ({id,codigo,nombre,grupo,url,icono:
 const menusMuestras=[{...menu(31,'gerencia_control_muestras','Control de Muestras','Gerencia',rutaMuestras),orden:5},
   {...menu(32,'facturacion_control_muestras','Control de Muestras','Facturación',rutaMuestras),orden:1},
   {...menu(33,'aerosoles_control_muestras','Control de Muestras','Aerosoles',rutaMuestras),orden:1}];
+const menuGerencia=menu(35,'gerencia','Dashboard Comercial','Gerencia','/src/modulo/gerencia/dashboard-comercial/index.html');
+const menuVentasVendedor=menu(36,'gerencia_ventas_vendedor','Ventas por Vendedor','Gerencia',
+  '/src/modulo/gerencia/comercial/ventas-vendedor/index.html');
 const ordenGrupos=['General','Administración','Adquisiciones','Aerosoles','Bodega','Cobranza','Contabilidad','Facturación',
   'Gerencia','Jefatura Comercial','Laboratorio','Producción','RRHH','Servicio Técnico','Soporte TI','Ventas'];
 const gruposOrdenDos=['Jefatura Comercial','Producción','RRHH','Servicio Técnico','Ventas'];
@@ -105,7 +109,8 @@ window.fetch = async (url) => {
     const autorizadosMuestras=menusMuestras.filter((_,index)=>[veGerencia&&!isAdmin,veFactura,veAerosoles||permisoAerosolesAdicional][index]);
     const antiguo={...menu(30,'facturacion','Facturación','Facturación',rutaFactAnterior),orden:1};
     const habituales=isJefatura?[...menus,...jefatura,...ventasPermitidas]:ventasNormal?[...menus,menusVentas[3]]:[...menus,antiguo,...autorizadosMuestras];
-    const area=isJefatura?'jefatura_comercial':esFactura||!rolMuestras?'Facturación':
+    if(permisosGerencia==='revocado') habituales.push(menuGerencia);
+    const area=permisosGerencia?'Contabilidad':isJefatura?'jefatura_comercial':esFactura||!rolMuestras?'Facturación':
       rolMuestras.startsWith?.('aerosoles')?'Aerosoles':rolMuestras.startsWith?.('gerencia')?'Gerencia':
         ({ventas:'Ventas',bodega:'Bodega',laboratorio:'Laboratorio'})[rolMuestras]||'Otra área';
     const data = {ok:true,user:{id:rolMuestras||100,nombre:'Ana Prueba',area,is_admin:isAdmin,
@@ -117,7 +122,7 @@ window.fetch = async (url) => {
       allMenus:[...menus,antiguo,bloqueado,...jefatura,...(rolMuestras?[...menusMuestras,...ordenCatalogo]:[]),...(params.has('sin-catalogo')?[]:menusVentas)]
         .map(item=>rolMuestras&&item.grupo!=='Facturación'&&item.grupo!=='Aerosoles'&&item.grupo!=='Gerencia'
           ? {...item,orden:['General','Administración'].includes(item.grupo)?99:gruposOrdenDos.includes(item.grupo)?2:1}:item)
-        .concat(grupoNuevo)};
+        .concat(grupoNuevo,permisosGerencia?[menuGerencia,menuVentasVendedor]:[])};
     return new Response(JSON.stringify(data),{headers:{'Content-Type':'application/json'}});
   }
   const apiUrl=new URL(url,location.origin);
@@ -202,6 +207,12 @@ $checks = <<<'JS'
         verificar(permitido(grupo)===conPermiso && item.classList.contains('is-locked')===!conPermiso
           && Boolean(item.querySelector('.nav-module-lock'))===!conPermiso,
           grupo+' conserva su enlace y su candado independiente');
+      }
+      if(permisosGerencia==='individual'){
+        const panel=el(boton('Gerencia').getAttribute('aria-controls'));
+        verificar([...panel.querySelectorAll('a.nav-subitem')].map(item=>item.title).join('|')==='Control de Muestras'
+          &&panel.querySelector('.nav-subgroup-parent').textContent.includes('Comercial'),
+          'Contabilidad con permiso directo solo ve Control de Muestras en Gerencia → Comercial');
       }
       for(const entrada of entradasDevoluciones){
         const item=enlace(entrada.grupo,entrada.nombre);
@@ -587,6 +598,9 @@ $checks = <<<'JS'
     await navegar(rutaDashboardVentas+'?caso=principal-y-asociados','Ventas');
     await navegar(rutaDashboardVentas+'?caso=principal-y-asociados&muestras-dashboard','Ventas');
     for(const rol of ['gerencia','facturacion','fact-con','ambos','admin','aerosoles','gerencia-aerosoles']) await navegar(rutaMuestras+'?muestras='+rol,'muestras '+rol);
+    await navegar(original+'?muestras=otra&permisos-gerencia=revocado','muestras otra');
+    await navegar(rutaMuestras+'?muestras=gerencia&permisos-gerencia=individual','muestras gerencia');
+    await navegar('/src/modulo/admin/admin/index.html','Accesos individuales de Administración');
     await navegar(original+'?muestras=otra','muestras otra');
     await navegar(original+'?muestras=ventas','muestras ventas');
     for(const rol of ['bodega','laboratorio']) await navegar(original+'?muestras='+rol,'muestras '+rol);
@@ -633,6 +647,59 @@ $controlInline = str_replace(file_get_contents($general . 'general.js'),
     . ';' . file_get_contents($control . 'control-muestras.js'), $inline);
 file_put_contents($dir . '/control-muestras.html', str_replace('</body>',
     '<style>'.file_get_contents($control . 'control-muestras.css').'</style>'.$controlInline . '</body>', $htmlControl));
+$admin = $root . '/src/modulo/admin/admin/';
+$htmlAdmin = preg_replace('~<script\b[^>]*>.*?</script>|<link\b[^>]*>~s', '', file_get_contents($admin . 'index.html'));
+$adminSetup = <<<'JS'
+localStorage.setItem('token','admin-permisos-fixture');
+window.confirm = () => true;
+const usuario = {id:76,nombre:'Contabilidad prueba',area:'contabilidad',is_active:true,menus:[],perfiles:[]};
+const ruta = '/src/modulo/gerencia/comercial/control-muestras/index.html';
+const catalogo = [
+  [81,'gerencia_control_muestras','Control de Muestras','Gerencia',ruta,false],
+  [82,'gerencia_ventas_vendedor','Ventas por Vendedor','Gerencia','/src/modulo/gerencia/comercial/ventas-vendedor/index.html',false],
+  [83,'facturacion_control_muestras','Control de Muestras','Facturación',ruta,true],
+  [84,'aerosoles_control_muestras','Control de Muestras','Aerosoles',ruta,false],
+  [85,'cobranza_control_notas_venta','Control de Notas de Venta','Cobranza','/src/modulo/cobranza/control-notas-venta/index.html',true]
+].map(([id,codigo,nombre,grupo,url,directo]) => ({id,codigo,nombre,grupo,url,directo,permitido:directo,activo:true,orden:id,perfiles:[]}));
+const cambios = [];
+window.fetch = async (url, opts={}) => {
+  const path = new URL(url,location.origin).pathname;
+  let data = [];
+  if(path==='/api/auth/me') return Response.json({ok:true,user:{id:72,is_admin:true,menus:[]}});
+  if(path==='/api/admin/usuarios') data = [usuario];
+  if(path==='/api/admin/menus') data = catalogo;
+  if(path==='/api/admin/usuarios/76/menus') data = {usuario,menus:catalogo};
+  if(path==='/api/admin/usuarios/76/menus/81') {
+    cambios.push(opts.method);
+    catalogo[0].permitido = catalogo[0].directo = opts.method==='POST';
+  }
+  return Response.json({ok:true,data});
+};
+JS;
+$adminChecks = <<<'JS'
+(async () => {
+  const boton = id => document.querySelector(`#permSpecificAccess button[data-menu-id="${id}"]`);
+  const esperar = async (fn) => {
+    for (let i=0;i<60;i++) { if(fn()) return; await new Promise(resolve=>setTimeout(resolve,20)); }
+    throw Error('No se actualizó el panel de accesos');
+  };
+  try {
+    await esperar(()=>boton(81)&&boton(85)?.dataset.specificAccessAction==='revoke');
+    document.querySelector('.admin-tab[data-tab="permisos"]').click();
+    await esperar(()=>boton(81)&&boton(85)?.dataset.specificAccessAction==='revoke');
+    if([81,82,83,84,85].some(id=>!boton(id))) throw Error('Falta una fila independiente de permisos');
+    boton(81).click();
+    await esperar(()=>boton(81)?.dataset.specificAccessAction==='revoke'&&!boton(81).disabled);
+    boton(81).click();
+    await esperar(()=>boton(81)?.dataset.specificAccessAction==='grant'&&!boton(81).disabled);
+    if(cambios.join(',')!=='POST,DELETE'||[83,85].some(id=>boton(id)?.dataset.specificAccessAction!=='revoke')
+       ||[82,84].some(id=>boton(id)?.dataset.specificAccessAction!=='grant')) throw Error('Se alteró otro permiso');
+    parent.postMessage('Accesos individuales de Administración',location.origin);
+  } catch(error) { parent.postMessage('ERROR '+error.message,location.origin); }
+})();
+JS;
+file_put_contents($dir . '/admin.html', str_replace('</body>', '<script>' . $adminSetup . '</script><script>'
+    . file_get_contents($admin . 'admin.js') . '</script><script>' . $adminChecks . '</script></body>', $htmlAdmin));
 file_put_contents($dir . '/router.php', <<<'PHP'
 <?php
 $path=parse_url($_SERVER['REQUEST_URI'], PHP_URL_PATH);
@@ -648,6 +715,9 @@ if (in_array($path,['/src/modulo/general/general/index.html','/src/modulo/ventas
 } elseif ($path === '/src/modulo/gerencia/comercial/control-muestras/index.html') {
     header('Content-Type: text/html; charset=utf-8');
     readfile(__DIR__ . '/control-muestras.html');
+} elseif ($path === '/src/modulo/admin/admin/index.html') {
+    header('Content-Type: text/html; charset=utf-8');
+    readfile(__DIR__ . '/admin.html');
 } elseif ($path === '/src/modulo/varios/sin-acceso/index.html') {
     echo '<!doctype html><script>parent.postMessage(new URLSearchParams(location.search).get("from"),location.origin);</script>';
 } else http_response_code(404);
