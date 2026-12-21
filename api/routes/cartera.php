@@ -10,9 +10,11 @@ return static function (
 ): bool {
     /** @var AnalyticsService $analyticsService */
     $analyticsService = $services['analytics'];
-    if ($method === 'GET' && $path === '/') {
-        // Cartera alimenta los indicadores del Dashboard Ventas.
-        json_response($analyticsService->cartera(VentasPropiasAccess::autorizar(require_current_user(false), [VentasPropiasAccess::DASHBOARD]), $query));
+    if ($method === 'GET' && in_array($path, ['/', '/indicadores'], true)) {
+        $payload = VentasPropiasAccess::autorizar(require_current_user(false), [VentasPropiasAccess::DASHBOARD]);
+        json_response($path === '/indicadores'
+            ? $analyticsService->carteraIndicadores($payload, $query)
+            : $analyticsService->cartera($payload, $query));
     }
     return false;
 };

@@ -70,11 +70,11 @@ final class GerenciaService
         };
     }
 
-    public function concursoPuntajeUsuario(array $payload, array $query): ?array
+    public function concursoPuntajeUsuario(array $payload, array $query, ?array &$lecturas = null): ?array
     {
         $this->concursoPeriodoVendedor($query);
         $userId = $this->currentUserIdFromPayload($payload);
-        $resumen = $this->concursoCumplimiento($query);
+        $resumen = $this->concursoCumplimiento($query, $lecturas);
 
         foreach ($resumen['items'] ?? [] as $item) {
             if ((int)($item['usuarioId'] ?? 0) !== $userId) {
@@ -169,9 +169,14 @@ final class GerenciaService
         return $store->paraMes($base, $month);
     }
 
-    private function concursoCumplimiento(array $query): array
+    private function concursoCumplimiento(array $query, ?array &$lecturas = null): array
     {
-        $current = $this->concursoResumenMes($query);
+        $leerMes = function (array $periodo) use (&$lecturas): array {
+            if ($lecturas === null) return $this->concursoResumenMes($periodo);
+            $clave = $periodo['anio'].'-'.$periodo['mes'];
+            return $lecturas['meses'][$clave] ??= $this->concursoResumenMes($periodo, primerasCompras: $lecturas['primerasCompras']);
+        };
+        $current = $leerMes($query);
         $month = $current['mes'];
         if ($month < 10) {
             foreach ($current['items'] as &$vendor) {
@@ -193,7 +198,7 @@ final class GerenciaService
         $monthly = [];
         for ($officialMonth = 10; $officialMonth <= min($month, 12); $officialMonth++) {
             $monthly[$officialMonth] = $officialMonth === $month
-                ? $current : $this->concursoResumenMes(['anio' => '2026', 'mes' => (string)$officialMonth]);
+                ? $current : $leerMes(['anio' => '2026', 'mes' => (string)$officialMonth]);
         }
         $totals = $breakdown = [];
         foreach ($monthly as $officialMonth => $result) {
@@ -220,7 +225,8 @@ final class GerenciaService
         return $current;
     }
 
-    private function concursoResumenMes(array $query, ?int $selectedUser = null, ?array $frozenBase = null, ?array $relations = null, bool $detalleCierre = false): array
+    private function concursoResumenMes(array $query, ?int $selectedUser = null, ?array $frozenBase = null, ?array $relations = null,
+        bool $detalleCierre = false, ?array &$primerasCompras = null): array
     {
         if ((string)($query['anio'] ?? '') !== '2026' || !preg_match('/^(?:[1-9]|1[0-2])$/', (string)($query['mes'] ?? ''))) {
             throw new RuntimeException('Seleccione un mes válido del año 2026.', 400);
@@ -277,7 +283,8 @@ final class GerenciaService
                 $vendors[$id]['desgloseVenta']['compartidaCedida'] += (float)$row['ventaCompartidaEntregada'];
             }
         }
-        $clients = $this->analytics->concursoClientes($relations, $mes, $selectedUser, null, $selectedUser !== null || $detalleCierre, $detalleCierre);
+        $clients = $this->analytics->concursoClientes($relations, $mes, $selectedUser, null, $selectedUser !== null || $detalleCierre,
+            $detalleCierre, primerasCompras: $primerasCompras);
         $clientsByUser = [];
         foreach ($clients['clientes'] as $client) {
             unset($client['ventaCalificadoraMes']); // Campo del detalle analítico que no forma parte del cierre.

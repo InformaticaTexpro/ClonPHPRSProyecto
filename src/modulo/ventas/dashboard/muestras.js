@@ -7,16 +7,26 @@
   const fechas = $('muestrasFechas');
   const mesButton = $('muestrasAbrirMes');
   const historicoButton = $('muestrasAbrirHistorico');
+  const productosButton = $('muestrasProductosToggle');
+  const productosPanel = $('muestrasProductosPanel');
+  const comparativo = $('muestrasComparativoFilas');
   const monto = new Intl.NumberFormat('es-CL', {style: 'currency', currency: 'CLP', maximumFractionDigits: 2});
+  const pesos = new Intl.NumberFormat('es-CL', {style: 'currency', currency: 'CLP', maximumFractionDigits: 0});
   const cantidad = new Intl.NumberFormat('es-CL', {maximumFractionDigits: 6});
   const porcentaje = new Intl.NumberFormat('es-CL', {style: 'percent', maximumFractionDigits: 1});
   const nombreMes = new Intl.DateTimeFormat('es-CL', {month: 'long', timeZone: 'UTC'});
-  let periodo, historico, resumenController, detalleController;
+  let periodo, historico, resumenController, detalleController, productosController, productosCache;
 
-  async function consulta(vista, filtros, signal) {
+  const fechaVisible = iso => iso.split('-').reverse().join('-');
+  function periodoVisible({mes,anio}) {
+    const nombre = nombreMes.format(new Date(Date.UTC(anio, mes - 1, 1)));
+    return nombre[0].toUpperCase() + nombre.slice(1) + ' ' + anio;
+  }
+
+  async function consulta(vista, filtros, signal, prioridad) {
     const {response, data} = await guard.json('/api/ventas/muestras/' + vista + '?' + new URLSearchParams(filtros), {
       signal, headers: {Authorization: 'Bearer ' + localStorage.getItem('token')},
-    });
+    }, prioridad);
     if (!response.ok || !data.ok) throw new Error(data.error || 'No fue posible consultar las muestras.');
     return data;
   }
@@ -43,7 +53,7 @@
       row.categoria, cantidad.format(row.cantidad), monto.format(row.valorMuestras),
       monto.format(row.ventaPotencial), monto.format(row.diferencia),
       porcentaje.format(row.porcentajeDiferencia / 100), porcentaje.format(row.participacion / 100),
-    ]), 8, 'Sin muestras en el mes actual.');
+    ]), 8, 'Sin muestras en el período seleccionado.');
 
     const pie = $('muestrasProductosTotal');
     pie.replaceChildren();
@@ -59,33 +69,110 @@
   }
 
   function tarjeta(prefijo, datos) {
-    $('muestras' + prefijo + 'Monto').textContent = datos ? monto.format(datos.valorMuestras) : '—';
+    $('muestras' + prefijo + 'Monto').textContent = datos
+      ? (prefijo === 'Mes' ? pesos : monto).format(datos.valorMuestras) : '—';
     $('muestras' + prefijo + 'Folios').textContent = datos
       ? cantidad.format(datos.folios) + (datos.folios === 1 ? ' folio' : ' folios') : '';
     $('muestras' + prefijo + 'Potencial').textContent = datos ? monto.format(datos.ventaPotencial) : '—';
   }
 
-  async function cargar() {
+  function renderComparativo(filas) {
+    comparativo.replaceChildren();
+    for (const {anio, meses, total} of filas) {
+      const fila = comparativo.insertRow();
+      const encabezado = document.createElement('th');
+      encabezado.scope = 'row';
+      encabezado.textContent = anio;
+      fila.append(encabezado);
+      [...meses, total].forEach((valor, indice) => {
+        const celda = fila.insertCell();
+        if (valor === null) {
+          celda.classList.add('muestras-mes-fuera');
+          celda.setAttribute('aria-label', 'Fuera del período seleccionado');
+        } else {
+          celda.textContent = pesos.format(valor);
+        }
+        if (anio === periodo.anio && indice + 1 === periodo.mes) celda.classList.add('muestras-mes-seleccionado');
+      });
+    }
+    comparativo.closest('section').hidden = false;
+  }
+
+  function mostrarProductos(visible, periodoBoton = periodo) {
+    productosPanel.hidden = !visible;
+    productosButton.setAttribute('aria-expanded', String(visible));
+    const accion = visible ? 'Ocultar muestras solicitadas' : 'Ver muestras solicitadas';
+    productosButton.textContent = periodoBoton ? accion + ' — ' + periodoVisible(periodoBoton) : accion;
+  }
+
+  async function alternarProductos() {
+    if (!periodo || productosController || guard.isLeaving()) return;
+    if (!productosPanel.hidden) return mostrarProductos(false);
+    const token = localStorage.getItem('token');
+    if (productosCache?.token === token) return mostrarProductos(true);
+    const controller = productosController = new AbortController();
+    const {signal} = controller;
+    const estado = $('muestrasProductosEstado');
+    productosButton.disabled = true;
+    productosButton.setAttribute('aria-busy', 'true');
+    estado.textContent = '';
+    try {
+      const data = await consulta('productos', periodo, signal);
+      if (signal.aborted || guard.isLeaving() || token !== localStorage.getItem('token')) return;
+      renderProductos(data);
+      productosCache = {token};
+      mostrarProductos(true);
+    } catch (error) {
+      if (!signal.aborted && !guard.isLeaving()) estado.textContent = error.message + ' Vuelva a pulsar el botón para reintentar.';
+    } finally {
+      if (productosController === controller) {
+        productosController = null;
+        productosButton.disabled = false;
+        productosButton.removeAttribute('aria-busy');
+      }
+    }
+  }
+
+  async function cargar(filtros = {}, signalExterna, prioridad) {
     if (guard.isLeaving()) return;
     resumenController?.abort();
-    const {signal} = resumenController = new AbortController();
-    mesButton.disabled = historicoButton.disabled = true;
+    resumenController = new AbortController();
+    const signal = signalExterna ? AbortSignal.any([resumenController.signal, signalExterna]) : resumenController.signal;
+    productosController?.abort();
+    productosController = productosCache = null;
+    productosButton.removeAttribute('aria-busy');
+    periodo = historico = null;
+    detalleController?.abort();
+    if (modal.open) modal.close();
+    mostrarProductos(false, filtros.mes && filtros.anio ? filtros : null);
+    mesButton.disabled = historicoButton.disabled = productosButton.disabled = true;
     tarjeta('Mes', null);
     tarjeta('Historico', null);
+    $('muestrasHistoricoPeriodo').textContent = '';
+    $('muestrasProductosEstado').textContent = '';
+    comparativo.closest('section').hidden = true;
+    comparativo.replaceChildren();
     $('muestrasProductosMes').replaceChildren();
     $('muestrasProductosTotal').replaceChildren();
-    $('muestrasEstado').textContent = 'Cargando muestras…';
+    $('muestrasEstado').textContent = '';
     try {
-      const data = await consulta('resumen', {}, signal);
+      const data = await consulta('resumen', filtros, signal, prioridad);
       if (signal.aborted || guard.isLeaving()) return;
       periodo = data.periodoMes;
       historico = data.historico;
       tarjeta('Mes', data.mes);
       tarjeta('Historico', historico);
-      renderProductos(data);
+      $('muestrasHistoricoPeriodo').textContent = 'Período: ' + fechaVisible(historico.desde) + ' al ' + fechaVisible(historico.hasta);
+      mostrarProductos(false);
+      renderComparativo(data.comparativo);
       $('muestrasEstado').textContent = '';
-      mesButton.disabled = historicoButton.disabled = false;
+      mesButton.disabled = historicoButton.disabled = productosButton.disabled = false;
+      return data;
     } catch (error) {
+      if (signalExterna) {
+        if (!signal.aborted && !guard.isLeaving()) $('muestrasEstado').textContent = '';
+        throw error;
+      }
       if (!signal.aborted && !guard.isLeaving() && error.name !== 'AbortError') $('muestrasEstado').textContent = error.message;
     }
   }
@@ -94,7 +181,8 @@
     detalleController?.abort();
     const {signal} = detalleController = new AbortController();
     const estado = $('muestrasDetalleEstado');
-    estado.textContent = 'Cargando…';
+    modal.removeAttribute('aria-busy');
+    estado.textContent = '';
     $('muestrasDetalleCategorias').replaceChildren();
     const ids = ['muestrasDetalleMonto', 'muestrasDetalleComercial', 'muestrasDetalleDiferencia'];
     ids.forEach(id => $(id).textContent = '—');
@@ -103,6 +191,7 @@
       estado.textContent = 'Desde debe ser anterior o igual a Hasta.';
       return;
     }
+    modal.setAttribute('aria-busy', 'true');
     try {
       const data = await consulta(esHistorico ? 'historico' : 'mes', filtros, signal);
       if (signal.aborted || guard.isLeaving() || !modal.open) return;
@@ -115,6 +204,8 @@
       estado.textContent = '';
     } catch (error) {
       if (!signal.aborted && !guard.isLeaving() && error.name !== 'AbortError') estado.textContent = error.message;
+    } finally {
+      if (detalleController?.signal === signal) modal.removeAttribute('aria-busy');
     }
   }
 
@@ -125,8 +216,7 @@
       $('muestrasDesde').value = historico.hasta.slice(0, 4) + '-01-01';
       $('muestrasHasta').value = historico.hasta;
     } else {
-      const mes = nombreMes.format(new Date(Date.UTC(periodo.anio, periodo.mes - 1, 1)));
-      $('muestrasModalTitulo').textContent = 'Muestras del mes — ' + mes[0].toUpperCase() + mes.slice(1) + ' ' + periodo.anio;
+      $('muestrasModalTitulo').textContent = 'Muestras del mes — ' + periodoVisible(periodo);
     }
     modal.showModal();
     void detalle(esHistorico);
@@ -135,6 +225,7 @@
   mesButton.disabled = historicoButton.disabled = true;
   mesButton.addEventListener('click', () => abrir(false));
   historicoButton.addEventListener('click', () => abrir(true));
+  productosButton.addEventListener('click', alternarProductos);
   $('muestrasCerrar').addEventListener('click', () => modal.close());
   fechas.addEventListener('submit', event => { event.preventDefault(); void detalle(true); });
   modal.addEventListener('close', () => { if (!modal.open) detalleController?.abort(); });

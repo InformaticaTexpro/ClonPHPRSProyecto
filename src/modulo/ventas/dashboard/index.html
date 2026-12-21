@@ -9,7 +9,7 @@
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link href="https://fonts.googleapis.com/css2?family=Montserrat:wght@400;500;600;700&family=Open+Sans:wght@400;500;600&display=swap" rel="stylesheet" />
   <link rel="stylesheet" href="../../../assets/styles/tokens.css?v=2.3.1" />
-  <link rel="stylesheet" href="dashboard.css?v=2.4.7" />
+  <link rel="stylesheet" href="dashboard.css?v=2.4.14" />
   <link rel="stylesheet" href="../../../assets/styles/concurso-detalle-modal.css?v=1.0.0" />
   <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.0/dist/chart.umd.min.js"></script>
   <script src="https://cdn.jsdelivr.net/npm/chartjs-plugin-datalabels@2.2.0/dist/chartjs-plugin-datalabels.min.js"></script>
@@ -29,7 +29,7 @@
       <div class="sidebar-user">
         <div class="user-avatar" id="userAvatar">T</div>
         <div class="user-info">
-          <span class="user-name" id="userName">Cargando...</span>
+          <span class="user-name" id="userName">—</span>
           <span class="user-area" id="userArea"></span>
         </div>
       </div>
@@ -84,13 +84,19 @@
         <div class="welcome-filtros">
           <select class="filtro-select" id="filtroMes"></select>
           <select class="filtro-select" id="filtroAnio"></select>
-          <button class="btn-buscar" id="btnActualizar">
+          <button class="btn-buscar" id="btnActualizar" data-actualizacion-dashboard>
             <svg xmlns="http://www.w3.org/2000/svg" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12a9 9 0 1 1-6.219-8.56"/></svg>
             Actualizar
           </button>
         </div>
       </div>
 
+      <div class="dashboard-progreso" id="dashboardProgreso" hidden>
+        <span role="status"></span>
+        <progress max="100" value="0" aria-label="Progreso de carga del Dashboard"></progress>
+      </div>
+      <p class="dashboard-salida" id="dashboardSalida" role="status"></p>
+      <p class="muestras-estado" id="periodoSoloMuestras" role="status" hidden></p>
       <div class="dashboard-status" id="dashboardStatus" role="status" aria-live="polite" hidden></div>
 
       <section class="kpis-grid">
@@ -253,7 +259,7 @@
             </button>
             <div class="cartera-lista" id="listaTotal" hidden>
               <div class="cartera-lista-busqueda"><input type="text" class="cartera-busqueda-input" id="busquedaTotal" placeholder="Buscar cliente..." /></div>
-              <div class="cartera-tabla-wrapper"><table class="dash-tabla cartera-tabla"><thead><tr><th>Cód. Cliente</th><th>Nombre</th><th>Teléfono 1</th><th>Teléfono 2</th><th>Email</th></tr></thead><tbody id="tbodyTotal"><tr class="tabla-empty"><td colspan="5">Cargando...</td></tr></tbody></table></div>
+              <div class="cartera-tabla-wrapper"><table class="dash-tabla cartera-tabla"><thead><tr><th>Cód. Cliente</th><th>Nombre</th><th>Teléfono 1</th><th>Teléfono 2</th><th>Email</th></tr></thead><tbody id="tbodyTotal"></tbody></table></div>
             </div>
           </div>
 
@@ -272,7 +278,7 @@
             </button>
             <div class="cartera-lista" id="listaActivo" hidden>
               <div class="cartera-lista-busqueda"><input type="text" class="cartera-busqueda-input" id="busquedaActivo" placeholder="Buscar cliente..." /></div>
-              <div class="cartera-tabla-wrapper"><table class="dash-tabla cartera-tabla"><thead><tr><th>Cód. Cliente</th><th>Nombre</th><th>Teléfono 1</th><th>Teléfono 2</th><th>Email</th></tr></thead><tbody id="tbodyActivo"><tr class="tabla-empty"><td colspan="5">Cargando...</td></tr></tbody></table></div>
+              <div class="cartera-tabla-wrapper"><table class="dash-tabla cartera-tabla"><thead><tr><th>Cód. Cliente</th><th>Nombre</th><th>Teléfono 1</th><th>Teléfono 2</th><th>Email</th></tr></thead><tbody id="tbodyActivo"></tbody></table></div>
             </div>
           </div>
 
@@ -289,7 +295,7 @@
             </button>
             <div class="cartera-lista" id="listaInactivo" hidden>
               <div class="cartera-lista-busqueda"><input type="text" class="cartera-busqueda-input" id="busquedaInactivo" placeholder="Buscar cliente..." /></div>
-              <div class="cartera-tabla-wrapper"><table class="dash-tabla cartera-tabla"><thead><tr><th>Cód. Cliente</th><th>Nombre</th><th>Teléfono 1</th><th>Teléfono 2</th><th>Email</th></tr></thead><tbody id="tbodyInactivo"><tr class="tabla-empty"><td colspan="5">Cargando...</td></tr></tbody></table></div>
+              <div class="cartera-tabla-wrapper"><table class="dash-tabla cartera-tabla"><thead><tr><th>Cód. Cliente</th><th>Nombre</th><th>Teléfono 1</th><th>Teléfono 2</th><th>Email</th></tr></thead><tbody id="tbodyInactivo"></tbody></table></div>
             </div>
           </div>
 
@@ -308,7 +314,7 @@
             </button>
             <div class="cartera-lista" id="listaNuevo" hidden>
               <div class="cartera-lista-busqueda"><input type="text" class="cartera-busqueda-input" id="busquedaNuevo" placeholder="Buscar cliente..." /></div>
-              <div class="cartera-tabla-wrapper"><table class="dash-tabla cartera-tabla"><thead><tr><th>Cód. Cliente</th><th>Nombre</th><th>Teléfono 1</th><th>Teléfono 2</th><th>Email</th></tr></thead><tbody id="tbodyNuevo"><tr class="tabla-empty"><td colspan="5">Cargando...</td></tr></tbody></table></div>
+              <div class="cartera-tabla-wrapper"><table class="dash-tabla cartera-tabla"><thead><tr><th>Cód. Cliente</th><th>Nombre</th><th>Teléfono 1</th><th>Teléfono 2</th><th>Email</th></tr></thead><tbody id="tbodyNuevo"></tbody></table></div>
             </div>
           </div>
 
@@ -327,7 +333,7 @@
             </button>
             <div class="cartera-lista" id="listaRecuperado" hidden>
               <div class="cartera-lista-busqueda"><input type="text" class="cartera-busqueda-input" id="busquedaRecuperado" placeholder="Buscar cliente..." /></div>
-              <div class="cartera-tabla-wrapper"><table class="dash-tabla cartera-tabla"><thead><tr><th>Cód. Cliente</th><th>Nombre</th><th>Teléfono 1</th><th>Teléfono 2</th><th>Email</th></tr></thead><tbody id="tbodyRecuperado"><tr class="tabla-empty"><td colspan="5">Cargando...</td></tr></tbody></table></div>
+              <div class="cartera-tabla-wrapper"><table class="dash-tabla cartera-tabla"><thead><tr><th>Cód. Cliente</th><th>Nombre</th><th>Teléfono 1</th><th>Teléfono 2</th><th>Email</th></tr></thead><tbody id="tbodyRecuperado"></tbody></table></div>
             </div>
           </div>
 
@@ -352,10 +358,61 @@
             </button>
             <div class="cartera-lista" id="listaActivoMes" hidden>
               <div class="cartera-lista-busqueda"><input type="text" class="cartera-busqueda-input" id="busquedaActivoMes" placeholder="Buscar cliente..." /></div>
-              <div class="cartera-tabla-wrapper"><table class="dash-tabla cartera-tabla"><thead><tr><th>Cód. Cliente</th><th>Nombre</th><th>Teléfono 1</th><th>Teléfono 2</th><th>Email</th></tr></thead><tbody id="tbodyActivoMes"><tr class="tabla-empty"><td colspan="5">Cargando...</td></tr></tbody></table></div>
+              <div class="cartera-tabla-wrapper"><table class="dash-tabla cartera-tabla"><thead><tr><th>Cód. Cliente</th><th>Nombre</th><th>Teléfono 1</th><th>Teléfono 2</th><th>Email</th></tr></thead><tbody id="tbodyActivoMes"></tbody></table></div>
             </div>
           </div>
 
+        </div>
+      </section>
+
+      <section class="tabla-seccion" id="seccionMuestrasVentas" aria-labelledby="muestrasTitulo">
+        <div class="tabla-card muestras-card">
+          <div class="tabla-header"><h3 class="tabla-titulo" id="muestrasTitulo">Muestras</h3></div>
+          <div class="muestras-resumen">
+            <button class="cartera-card cartera-card--cotizacion" type="button" id="muestrasAbrirMes">
+              <span class="cartera-card-label">Muestras del mes</span>
+              <strong class="cartera-card-count" id="muestrasMesMonto">—</strong>
+              <span class="cartera-card-desc" id="muestrasMesFolios"></span>
+              <span class="cartera-card-desc muestras-potencial">Venta Potencial PRODIN <strong id="muestrasMesPotencial">—</strong></span>
+            </button>
+            <button class="cartera-card cartera-card--cotizacion" type="button" id="muestrasAbrirHistorico">
+              <span class="cartera-card-label">Muestras históricas</span>
+              <strong class="cartera-card-count" id="muestrasHistoricoMonto">—</strong>
+              <span class="cartera-card-desc" id="muestrasHistoricoFolios"></span>
+              <span class="cartera-card-desc muestras-potencial">Venta Potencial PRODIN <strong id="muestrasHistoricoPotencial">—</strong></span>
+              <span class="cartera-card-desc" id="muestrasHistoricoPeriodo"></span>
+            </button>
+          </div>
+          <p class="muestras-estado" id="muestrasEstado" role="status"></p>
+          <section class="muestras-comparativo" aria-labelledby="muestrasComparativoTitulo" hidden>
+            <div class="tabla-header"><h4 class="tabla-titulo" id="muestrasComparativoTitulo">Comparativo mensual de muestras solicitadas</h4></div>
+            <div class="tabla-wrapper" tabindex="0" role="region" aria-labelledby="muestrasComparativoTitulo">
+              <table class="dash-tabla">
+                <thead><tr><th scope="col">Año</th><th scope="col">Ene</th><th scope="col">Feb</th><th scope="col">Mar</th>
+                  <th scope="col">Abr</th><th scope="col">May</th><th scope="col">Jun</th><th scope="col">Jul</th><th scope="col">Ago</th>
+                  <th scope="col">Sep</th><th scope="col">Oct</th><th scope="col">Nov</th><th scope="col">Dic</th><th scope="col">Total</th></tr></thead>
+                <tbody id="muestrasComparativoFilas"></tbody>
+              </table>
+            </div>
+          </section>
+          <div class="muestras-acciones">
+            <button class="btn-buscar" type="button" id="muestrasProductosToggle" aria-expanded="false" aria-controls="muestrasProductosPanel" disabled>Ver muestras solicitadas</button>
+          </div>
+          <p class="muestras-estado" id="muestrasProductosEstado" role="status"></p>
+          <section class="muestras-productos" id="muestrasProductosPanel" aria-labelledby="muestrasProductosTitulo" hidden>
+            <div class="tabla-header"><h4 class="tabla-titulo" id="muestrasProductosTitulo">Productos solicitados del mes</h4></div>
+            <div class="tabla-wrapper">
+              <table class="dash-tabla">
+                <thead><tr>
+                  <th scope="col">Producto</th><th scope="col">Categoría</th><th scope="col">Cantidad</th>
+                  <th scope="col">Valor de Muestras</th><th scope="col">Venta Potencial PRODIN</th>
+                  <th scope="col">Diferencia</th><th scope="col">% Diferencia</th><th scope="col">Participación</th>
+                </tr></thead>
+                <tbody id="muestrasProductosMes"></tbody>
+                <tfoot id="muestrasProductosTotal"></tfoot>
+              </table>
+            </div>
+          </section>
         </div>
       </section>
 
@@ -385,45 +442,10 @@
         </div>
       </section>
 
-      <section class="tabla-seccion" id="seccionMuestrasVentas" aria-labelledby="muestrasTitulo">
-        <div class="tabla-card muestras-card">
-          <div class="tabla-header"><h3 class="tabla-titulo" id="muestrasTitulo">Muestras</h3></div>
-          <div class="muestras-resumen">
-            <button class="cartera-card cartera-card--cotizacion" type="button" id="muestrasAbrirMes">
-              <span class="cartera-card-label">Muestras del mes</span>
-              <strong class="cartera-card-count" id="muestrasMesMonto">—</strong>
-              <span class="cartera-card-desc" id="muestrasMesFolios"></span>
-              <span class="cartera-card-desc muestras-potencial">Venta Potencial PRODIN <strong id="muestrasMesPotencial">—</strong></span>
-            </button>
-            <button class="cartera-card cartera-card--cotizacion" type="button" id="muestrasAbrirHistorico">
-              <span class="cartera-card-label">Muestras históricas</span>
-              <strong class="cartera-card-count" id="muestrasHistoricoMonto">—</strong>
-              <span class="cartera-card-desc" id="muestrasHistoricoFolios"></span>
-              <span class="cartera-card-desc muestras-potencial">Venta Potencial PRODIN <strong id="muestrasHistoricoPotencial">—</strong></span>
-            </button>
-          </div>
-          <p class="muestras-estado" id="muestrasEstado" role="status"></p>
-          <section class="muestras-productos" aria-labelledby="muestrasProductosTitulo">
-            <div class="tabla-header"><h4 class="tabla-titulo" id="muestrasProductosTitulo">Productos solicitados del mes</h4></div>
-            <div class="tabla-wrapper">
-              <table class="dash-tabla">
-                <thead><tr>
-                  <th scope="col">Producto</th><th scope="col">Categoría</th><th scope="col">Cantidad</th>
-                  <th scope="col">Valor de Muestras</th><th scope="col">Venta Potencial PRODIN</th>
-                  <th scope="col">Diferencia</th><th scope="col">% Diferencia</th><th scope="col">Participación</th>
-                </tr></thead>
-                <tbody id="muestrasProductosMes"></tbody>
-                <tfoot id="muestrasProductosTotal"></tfoot>
-              </table>
-            </div>
-          </section>
-        </div>
-      </section>
-
       <section class="tabla-seccion">
         <div class="tabla-card">
           <div class="tabla-header"><h3 class="tabla-titulo">Ventas por Vendedor</h3></div>
-          <div class="tabla-wrapper"><table class="dash-tabla"><thead><tr><th>Cód. Vendedor</th><th>Nombre</th><th>Folios</th><th style="text-align:right">Total Ventas</th><th style="text-align:right">Venta Real</th><th style="text-align:right">Descuento</th></tr></thead><tbody id="tbodyVendedores"><tr class="tabla-empty"><td colspan="6">Cargando...</td></tr></tbody><tfoot id="tfootVendedores"></tfoot></table></div>
+          <div class="tabla-wrapper"><table class="dash-tabla"><thead><tr><th>Cód. Vendedor</th><th>Nombre</th><th>Folios</th><th style="text-align:right">Total Ventas</th><th style="text-align:right">Venta Real</th><th style="text-align:right">Descuento</th></tr></thead><tbody id="tbodyVendedores"></tbody><tfoot id="tfootVendedores"></tfoot></table></div>
         </div>
       </section>
 
@@ -447,7 +469,6 @@
                 </tr>
               </thead>
               <tbody id="tbodyVentasCompartidasRecibidas">
-                <tr class="tabla-empty"><td colspan="4">Cargando...</td></tr>
               </tbody>
               <tfoot id="tfootVentasCompartidasRecibidas"></tfoot>
             </table>
@@ -478,7 +499,6 @@
                 </tr>
               </thead>
               <tbody id="tbodyVentasCompartidasEntregadas">
-                <tr class="tabla-empty"><td colspan="7">Cargando...</td></tr>
               </tbody>
               <tfoot id="tfootVentasCompartidasEntregadas"></tfoot>
             </table>
@@ -495,7 +515,7 @@
               <select class="filtro-select filtro-select--sm" id="filtroVendedorVentas" title="Filtrar por vendedor"><option value="">Todos los vendedores</option></select>
             </div>
           </div>
-          <div class="tabla-wrapper tabla-wrapper--ventas-mes"><table class="dash-tabla"><thead><tr><th>Folio</th><th>Fecha</th><th>Cliente</th><th>Vendedor</th><th style="text-align:right">Monto</th><th style="text-align:right">TotLineaReal</th><th style="text-align:right">Descuento</th><th>Detalle</th></tr></thead><tbody id="tbodyVentasMes"><tr class="tabla-empty"><td colspan="8">Cargando...</td></tr></tbody></table></div>
+          <div class="tabla-wrapper tabla-wrapper--ventas-mes"><table class="dash-tabla"><thead><tr><th>Folio</th><th>Fecha</th><th>Cliente</th><th>Vendedor</th><th style="text-align:right">Monto</th><th style="text-align:right">TotLineaReal</th><th style="text-align:right">Descuento</th><th>Detalle</th></tr></thead><tbody id="tbodyVentasMes"></tbody></table></div>
           <div class="tabla-footer"><span class="tabla-total" id="totalVentasMes">0 registros</span></div>
         </div>
       </section>
@@ -509,7 +529,7 @@
         <button class="modal-cerrar" id="modalCerrar" aria-label="Cerrar detalle"><svg xmlns="http://www.w3.org/2000/svg" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg></button>
       </div>
       <div class="modal-body">
-        <div class="modal-tabla-wrapper"><table class="dash-tabla modal-tabla"><thead><tr><th>Código</th><th>Descripción</th><th style="text-align:center">Cantidad</th><th style="text-align:right">Precio Real</th><th style="text-align:right">Precio Vta</th><th style="text-align:right">Neto Real</th><th style="text-align:right">Neto Total</th><th style="text-align:right">Dcto</th></tr></thead><tbody id="modalTbody"><tr><td colspan="8" style="text-align:center;padding:2rem">Cargando...</td></tr></tbody></table></div>
+        <div class="modal-tabla-wrapper"><table class="dash-tabla modal-tabla"><thead><tr><th>Código</th><th>Descripción</th><th style="text-align:center">Cantidad</th><th style="text-align:right">Precio Real</th><th style="text-align:right">Precio Vta</th><th style="text-align:right">Neto Real</th><th style="text-align:right">Neto Total</th><th style="text-align:right">Dcto</th></tr></thead><tbody id="modalTbody"></tbody></table></div>
         </div>
       <div class="modal-footer"><span class="modal-total-label">Neto Total:</span><span class="modal-total-valor" id="modalTotalValor">—</span></div>
     </div>
@@ -543,13 +563,14 @@
     </div>
   </dialog>
 
-  <script src="../../../assets/js/app-sidebar.js?v=1.1.5"></script>
-  <script src="../ventas-request-guard.js"></script>
-  <script src="../../../assets/js/concurso-detalle-modal.js?v=1.0.1"></script>
-  <script src="muestras.js?v=1.0.3"></script>
-  <script src="dashboard.js?v=2.4.7"></script>
-  <script src="notificaciones-ui.js?v=2.0.0"></script>
+  <script src="../../../assets/js/app-sidebar.js?v=1.1.7"></script>
+  <script src="../ventas-request-guard.js?v=4"></script>
+  <script src="../../../assets/js/concurso-detalle-modal.js?v=1.0.3"></script>
+  <script src="muestras.js?v=1.0.8"></script>
+  <script src="dashboard.js?v=2.4.15"></script>
+  <script id="gicotexRealtimeClientScript" src="../../../assets/js/realtime-client.js?v=1.1.1"></script>
+  <script src="notificaciones-ui.js?v=2.1.1"></script>
   <script src="../../../assets/js/inactividad.js?v=3.0.0"></script>
-  <script src="../../../assets/js/indicadores-header.js?v=1.0.0"></script>
+  <script src="../../../assets/js/indicadores-header.js?v=1.1.2"></script>
 </body>
 </html>

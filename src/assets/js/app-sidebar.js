@@ -1,4 +1,4 @@
-﻿'use strict';
+'use strict';
 
 /**
  * app-sidebar.js
@@ -184,13 +184,28 @@
     ],
   };
 
+  let realtimeCargaFallida = false;
   function ensureRealtimeClientLoaded() {
-    if (document.getElementById('gicotexRealtimeClientScript')) return;
+    if (window.GICOTEXLecturas || document.getElementById('gicotexRealtimeClientScript')) return;
+    realtimeCargaFallida = false;
     const script = document.createElement('script');
     script.id = 'gicotexRealtimeClientScript';
-    script.src = '/src/assets/js/realtime-client.js?v=1.0.0';
+    script.src = '/src/assets/js/realtime-client.js?v=1.1.1';
     script.defer = true;
     document.head.appendChild(script);
+  }
+
+  function comprobarCargaRealtime(event) {
+    if (event.target?.id !== 'gicotexRealtimeClientScript' || window.GICOTEXLecturas) return;
+    event.target.remove();
+    realtimeCargaFallida = true;
+  }
+  window.addEventListener('error', comprobarCargaRealtime, true);
+  window.addEventListener('load', comprobarCargaRealtime, true);
+  for (const evento of ['online', 'focus', 'pageshow']) {
+    window.addEventListener(evento, () => {
+      if (realtimeCargaFallida) ensureRealtimeClientLoaded();
+    });
   }
 
   function normalizarTexto(valor) {
@@ -1737,8 +1752,8 @@
 
   const SIDEBAR_OPEN_CLASSES = ['sidebar--open', 'sidebar--mobile-open', 'mobile-open'];
 
-  const GLOBAL_INDICATORS_SCRIPT = '/src/assets/js/indicadores-header.js?v=1.1.0';
-  const GLOBAL_NOTIFICATIONS_SCRIPT = '/src/modulo/ventas/dashboard/notificaciones-ui.js?v=2.0.0';
+  const GLOBAL_INDICATORS_SCRIPT = '/src/assets/js/indicadores-header.js?v=1.1.2';
+  const GLOBAL_NOTIFICATIONS_SCRIPT = '/src/modulo/ventas/dashboard/notificaciones-ui.js?v=2.1.1';
 
   function headerMenuMarkup() {
     return `<button class="header-menu-btn" id="headerMenuBtn" type="button" aria-label="Menú móvil">
@@ -2888,9 +2903,12 @@
       });
     }
 
-    async function loadUnread() {
+    async function loadUnread(renovar = false) {
       try {
-        const data = await chatApi('/no-leidos');
+        const data = window.GICOTEXLecturas
+          ? await window.GICOTEXLecturas.leer('/api/mensajeria/no-leidos', {renovar})
+          : await chatApi('/no-leidos');
+        if (!data) return;
         setBadge(Number(data?.data?.total || 0));
       } catch {
         setBadge(0);
@@ -2972,8 +2990,10 @@
       if (latest && previousLastId > 0 && Number(latest.id || 0) > previousLastId && Number(latest.remitente_id) !== Number(chatState.user?.id)) {
         showIncomingMessageToast(conversation || {}, latest);
       }
-      await chatApi(`/conversaciones/${conversationId}/leido`, { method: 'PATCH' }).catch(() => {});
-      await loadUnread();
+      const lectura = await chatApi(`/conversaciones/${conversationId}/leido`, { method: 'PATCH' }).catch(() => null);
+      if (lectura && Number(lectura.data?.ultimo_leido_mensaje_id) !== Number(conversation?.ultimo_leido_mensaje_id || 0)) {
+        await loadUnread(true);
+      }
     }
 
     async function openConversation(conversationId) {
@@ -3033,6 +3053,7 @@
     }
 
     window.GICOTEXMensajeriaWidgetRealtime = {
+      publicarNoLeidos: setBadge,
       refreshConversations: () => loadConversations(),
       refreshUnreadBadge: () => loadUnread(),
       refreshPresence: () => loadPresence(),
@@ -3071,8 +3092,10 @@
     loadData();
     startActiveConversationAutoRefresh();
     window.addEventListener('focus', () => {
-      loadUnread();
-      loadPresence();
+      if (!window.GICOTEXLecturas) {
+        loadUnread();
+        loadPresence();
+      }
       if (chatState.conversacionActivaId) {
         const draftInput = refs.thread.querySelector('[data-chat-input]');
         if (document.activeElement !== draftInput && !String(draftInput?.value || '').trim()) {
@@ -3080,7 +3103,7 @@
         }
       }
     }, { passive: true });
-    setInterval(loadUnread, 20000);
+    setInterval(() => { if (!window.GICOTEXLecturas) loadUnread(); }, 20000);
   }
 
   async function obtenerContextoSidebar() {

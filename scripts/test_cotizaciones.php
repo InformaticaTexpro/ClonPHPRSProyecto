@@ -7,9 +7,12 @@ foreach (['SharedServiceHelpers', 'Security', 'VentasPropiasAccess', 'Cotizacion
 
 final class SoftlandCotizacionesFixture extends PDO
 {
+    public int $consultasCotizaciones = 0;
+
     public function prepare(string $query, array $options = []): PDOStatement|false
     {
         if (!preg_match('/^SELECT\s/', $query)) throw new LogicException('Softland solo permite SELECT');
+        if (str_contains($query, '[softland].[nwcotiza]')) $this->consultasCotizaciones++;
         $query = str_replace('[PRODIN].[softland].', '', $query);
         $query = preg_replace('/CONVERT\(varchar\(10\), ([\w.]+), 120\)/', 'DATE($1)', $query);
         $query = preg_replace('/CONVERT\(varchar\((?:max|250)\), ([\w.]+)\)/', 'CAST($1 AS TEXT)', $query);
@@ -132,4 +135,57 @@ $fixture->exec("WITH RECURSIVE nums(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM nu
     WITH RECURSIVE nums(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM nums WHERE i<16)
     INSERT INTO nwcotiza(CotNum,CodAux,VenCod) SELECT i,'TOPE'||i,'09' FROM nums;");
 $check(count($clients(['q'=>'TOPE'])) === 15, 'Autocomplete limitado a 15');
+$fixture->exec("WITH RECURSIVE nums(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM nums WHERE i<800)
+    INSERT INTO nwcotiza SELECT 1000+i,'2025-02-15','92730000','Contacto','09','A',110,10,0,100,119 FROM nums;");
+$soloKpis = static function (array $summary): array {
+    unset($summary['mes']['preview'], $summary['total']['preview']);
+    return $summary;
+};
+$fixture->consultasCotizaciones = 0;
+$antes = hrtime(true);
+$legacy = $get('/resumen', $range);
+$msLegacy = (hrtime(true) - $antes) / 1e6;
+$consultasLegacy = $fixture->consultasCotizaciones;
+$fixture->consultasCotizaciones = 0;
+$antes = hrtime(true);
+$compacto = $get('/indicadores', $range);
+$msCompacto = (hrtime(true) - $antes) / 1e6;
+$check($consultasLegacy === 4 && $fixture->consultasCotizaciones === 1, 'Indicadores agregan en una consulta y omiten las lecturas de filas');
+$check($compacto === $soloKpis($legacy), 'Indicadores mantienen montos, descuentos y conteos históricos y del período');
+$fixture->consultasCotizaciones = 0;
+$check($get('/vista', $range + ['alcance'=>'mes'])['preview'] === $legacy['mes']['preview']
+    && $get('/vista', $range + ['alcance'=>'total'])['preview'] === $legacy['total']['preview']
+    && $fixture->consultasCotizaciones === 2, 'Cada vista consulta solo sus filas, conserva el listado y el orden');
+$seleccion = ['mes'=>12,'anio'=>2026,'vendedor'=>'20'];
+$check($get('/dashboard/indicadores', $seleccion) === $soloKpis($dashboard)
+    && $get('/dashboard/vista', $seleccion + ['alcance'=>'mes'])['preview'] === $dashboard['mes']['preview'],
+    'Las rutas de Jefatura mantienen el mes seleccionado completo');
+$check($get('/indicadores', $range) === $get('/indicadores', $range + ['mes'=>2,'anio'=>2025]), 'El vendedor mantiene el rango efectivo, independiente del mes del Dashboard');
+$check($get('/indicadores', ['vendedor'=>'70'])['total']['totalCotizaciones'] === 0
+    && $get('/vista', ['vendedor'=>'70','alcance'=>'total'])['preview'] === []
+    && $get('/dashboard/vista', ['vendedor'=>'09','mes'=>12,'anio'=>2026,'alcance'=>'total'], ['sub'=>2])['preview'] === [],
+    'Vistas e indicadores aíslan los códigos de cada vendedor');
+
+final class RespuestaCotizacionesFixture extends RuntimeException {}
+function json_response(array $data, int $status = 200): never { throw new RespuestaCotizacionesFixture('', $status); }
+function require_current_user(bool $inicializarMenus = true): array { return $GLOBALS['actorCotizacionesFixture']; }
+$router = require __DIR__ . '/../api/routes/cotizaciones.php';
+foreach (['/dashboard/indicadores','/dashboard/vista','/dashboard/resumen','/indicadores','/vista','/resumen'] as $path) {
+    foreach ([VentasPropiasAccess::DASHBOARD, VentasPropiasAccess::COTIZACIONES] as $permiso) {
+        $GLOBALS['actorCotizacionesFixture'] = ['sub'=>1,'area'=>'jefatura_comercial',
+            'menus'=>[['codigo'=>$permiso]],'vendedores'=>[['tipo'=>'P','cod_vendedor'=>'09']]];
+        $status = 0;
+        try {
+            $router('GET', $path, $range + ['mes'=>12,'anio'=>2026,'alcance'=>'mes'], [], ['cotizaciones'=>$service]);
+        } catch (RuntimeException $error) {
+            $status = $error->getCode();
+        }
+        $esperado = str_starts_with($path, '/dashboard/') === ($permiso === VentasPropiasAccess::DASHBOARD) ? 200 : 403;
+        $check($status === $esperado, "La ruta $path conserva la autorización esperada para $permiso");
+    }
+}
+unset($GLOBALS['actorCotizacionesFixture']);
+printf("Cotizaciones SQLite: %d → 1 consultas; %d → 1 filas SQL devueltas; %d → %d bytes; %.2f → %.2f ms.\n",
+    $consultasLegacy, 2 + count($legacy['mes']['preview']) + count($legacy['total']['preview']),
+    strlen(json_encode($legacy)), strlen(json_encode($compacto)), $msLegacy, $msCompacto);
 echo "OK $checks verificaciones de Cotizaciones con Softland simulado en SQLite.\n";

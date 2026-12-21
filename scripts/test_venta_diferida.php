@@ -18,6 +18,8 @@ register_shutdown_function(static function () use ($cierreDir): void {
 final class VentaDiferidaFixture extends PDO
 {
     public array $cargasConcurso = [];
+    public int $lecturasPrimeraCompra = 0;
+    public int $lecturasCompartidas = 0;
 
     public function __construct()
     {
@@ -69,13 +71,16 @@ final class VentaDiferidaFixture extends PDO
 
     public function prepare(string $query, array $options = []): PDOStatement|false
     {
+        if (str_contains($query, 'FROM IdentidadesActuales ca LEFT JOIN PrimerasComprasRut')) $this->lecturasPrimeraCompra++;
+        if (str_contains($query, 'AS ventaDocumento')) $this->lecturasCompartidas++;
         if (str_contains($query,' AS grupoPrefijoSA')) {
             $this->cargasConcurso[] = str_contains($query,' AS codigoProducto,') ? 'productos detalle' : 'productos resumen';
         } elseif (str_contains($query,'WITH Candidatos AS') && str_contains($query,'h.NroInt, h.Tipo AS tipo')) {
             $this->cargasConcurso[] = str_contains($query,'LTRIM(RTRIM(h.CodVendedor)) IN') ? 'clientes individual' : 'clientes global';
         }
         // Traducción de dialecto: conserva filtros, fechas, joins y agregaciones del servicio real.
-        $query = str_replace(['[PRODIN].[softland].', ' + ', 'ISNULL('], ['', ' || ', 'IFNULL('], $query);
+        $query = str_replace(['[PRODIN].[softland].', ' + ', 'ISNULL(', 'COUNT_BIG(', 'CONVERT(date, ?, 23)'],
+            ['', ' || ', 'IFNULL(', 'COUNT(', 'DATE(?)'], $query);
         $query = preg_replace('/CONVERT\(varchar\(10\),\s*([\w.]+),\s*(?:23|120)\)/i', 'DATE($1)', $query);
         $query = preg_replace('/CONVERT\(date,\s*([\w.]+)\)/i', 'DATE($1)', $query);
         $query = preg_replace('/CONVERT\(varchar\((?:50|80|250|max)\),\s*([\w.]+)\)/i', 'CAST($1 AS TEXT)', $query);
@@ -522,10 +527,14 @@ $corporateSummary = (new VentaDiferidaLecturas($corporateTest))->vendedor(9,42);
 $check([$corporateSummary['totalVentas'],$corporateSummary['progreso']] === [6000000,10],
     'El monto corporativo temporal queda fuera de la meta aun si existe una meta histórica para el usuario');
 
-$split = ventaDiferidaEscenario();
-$split->exec("INSERT INTO usuario VALUES (8,'700','Vendedor compartido','PRODUCTOS_QUIMICOS','otro@example.test',1);
-    INSERT INTO usuario_vendedor VALUES (8,'700','C');
-    INSERT INTO factura_compartida VALUES (1,380382,'2026-09-15','PROY',5000000,2000000,40,'629','700','compartido',9,2026)");
+$crearCompartida = static function (): VentaDiferidaFixture {
+    $data = ventaDiferidaEscenario();
+    $data->exec("INSERT INTO usuario VALUES (8,'700','Vendedor compartido','PRODUCTOS_QUIMICOS','otro@example.test',1);
+        INSERT INTO usuario_vendedor VALUES (8,'700','C');
+        INSERT INTO factura_compartida VALUES (1,380382,'2026-09-15','PROY',5000000,2000000,40,'629','700','compartido',9,2026)");
+    return $data;
+};
+$split = $crearCompartida();
 $splitBaseline = new VentaDiferidaLecturas($split);
 $oldPoints = [$splitBaseline->evento(9)[1],$splitBaseline->evento(9,8)[1]];
 $split->intencion('DIFERIR','2026-09-15');
@@ -538,6 +547,70 @@ $check([$splitReads->vendedor(11)['totalVentas'],$splitReads->vendedor(11,8)['to
     === [3000000,2000000,0],'Compartida activada: 60/40, sin doble global ni segundo factor C');
 $check(min($oldPoints) > 0 && [$splitReads->evento(11)[1],$splitReads->evento(11,8)[1]] === $oldPoints
     && [$splitReads->evento(9)[1],$splitReads->evento(9,8)[1]] === [0.0,0.0],'Compartida P/C conserva exactamente el puntaje histórico por participante, una sola vez');
+
+$evolucionFixture = $crearCompartida();
+$evolucionFixture->intencion('DIFERIR','2026-09-15');
+$evolucionFixture->intencion('ACTIVAR','2026-12-07',380382,['periodo_reconocimiento'=>'2026-11']);
+$evolucionFixture->credito(380383,'2026-12-09',500000);
+$evolucionFixture->factura(621,'2026-10-06','629','BASE',900000);
+$evolucionFixture->factura(622,'2026-12-31 23:59:59','629','BASE',1200000);
+$evolucionFixture->factura(623,'2027-01-01','629','BASE',500000);
+$evolucionFixture->exec("UPDATE iw_gsaen SET Folio=621 WHERE NroInt=622;
+    INSERT INTO factura_compartida VALUES
+        (2,621,'2026-10-06','BASE',900000,90000,10,'629','700','compartido',10,2026),
+        (3,621,'2026-12-31','BASE',1200000,240000,20,'629','700','compartido',12,2026)");
+$splitDb = new Database($evolucionFixture);
+$splitAnalytics = new AnalyticsService($splitDb, null, new VentaDiferidaAtribucion($splitDb));
+$documentosMensuales = new ReflectionMethod(AnalyticsService::class, 'fetchSharedVendorBalances');
+$saldosAnuales = new ReflectionMethod(AnalyticsService::class, 'saldosCompartidosEvolucion');
+$evolucionFixture->lecturasCompartidas = 0;
+$esperados = [];
+foreach (range(1, 12) as $mes) $esperados[$mes] = $documentosMensuales->invoke($splitAnalytics, ['629','700'], $mes, 2026);
+$consultasMensuales = $evolucionFixture->lecturasCompartidas;
+$evolucionFixture->lecturasCompartidas = 0;
+$agrupados = $saldosAnuales->invoke($splitAnalytics, [], ['629','700'], 2026);
+$check($esperados === $agrupados && $consultasMensuales === 3 && $evolucionFixture->lecturasCompartidas === 1,
+    'Evolución agrupa consultas Softland sin mezclar folios de meses distintos, ventas diferidas ni NC');
+$check($agrupados[12][700]['incoming'] === 40000.0 && $agrupados[11][700]['incoming'] === 2000000.0,
+    'La NC conserva su mes y descuento compartido; la venta diferida conserva el período reconocido');
+$evolucion = $splitAnalytics->evolucion(['sub'=>8], ['anio'=>2026])['evolucion'];
+$check($evolucion[9]['ventas'] === 90000 && $evolucion[10]['ventas'] === 2000000 && $evolucion[11]['ventas'] === 40000,
+    'Evolución visible conserva la atribución P/C y excluye enero siguiente');
+$check($splitAnalytics->resumen(['sub'=>7], ['anio'=>2026,'mes'=>12])['totalVentas'] === 660000,
+    'Resumen incluye el último segundo de diciembre y excluye el primer instante del año siguiente');
+printf("Evolución fixture SQLite: %d → %d consultas Softland de documentos compartidos.\n", $consultasMensuales, 1);
+
+$evolucionFixture->exec("ALTER TABLE iw_gsaen ADD Concepto INT;
+    ALTER TABLE iw_gsaen ADD Factura INT;
+    INSERT INTO iw_gsaen (NroInt,Folio,Tipo,Fecha,Estado,CodVendedor,CodAux,Concepto,Factura) VALUES
+        (801,801,'S','2026-11-30 23:59:59','V','629','BASE',1,0),
+        (802,802,'S','2026-12-01 00:00:00','V','629','BASE',1,0),
+        (803,803,'S','2026-12-31 23:59:59','V','629','BASE',1,0),
+        (804,804,'S','2027-01-01 00:00:00','V','629','BASE',1,0),
+        (805,805,'S','2026-12-15','V','700','BASE',1,0),
+        (806,806,'S','2026-12-15','V','629','BASE',1,1);
+    INSERT INTO iw_gmovi (NroInt,Tipo,TotLinea) VALUES (801,'S',1),(802,'S',2),(803,'S',3),(804,'S',4),(805,'S',5),(806,'S',6);");
+$guias = $splitAnalytics->guiasDespacho(['sub'=>7], ['anio'=>2026,'mes'=>12]);
+$check(array_column($guias['guias'], 'Folio') === [802,803] && $guias['resumen']['total_monto'] === 5,
+    'Guías conserva límites de diciembre, vendedor y condición de no facturada');
+
+$evolucionFixture->factura(625,'2026-10-08','629','PROY',400000);
+$relationsSplit = $splitDb->fetchAll('SELECT u.id AS usuarioId, u.area AS area, uv.cod_vendedor AS codigoAsociado, uv.tipo
+    FROM usuario u INNER JOIN usuario_vendedor uv ON uv.usuario_id=u.id');
+$evolucionFixture->lecturasPrimeraCompra = 0;
+$sinReuso = [$splitAnalytics->concursoClientes($relationsSplit, 10), $splitAnalytics->concursoClientes($relationsSplit, 11)];
+$consultasPrimeras = $evolucionFixture->lecturasPrimeraCompra;
+$evolucionFixture->lecturasPrimeraCompra = 0;
+$primeras = [];
+$conReuso = [$splitAnalytics->concursoClientes($relationsSplit, 10, primerasCompras: $primeras),
+    $splitAnalytics->concursoClientes($relationsSplit, 11, primerasCompras: $primeras)];
+$check($sinReuso === $conReuso && $consultasPrimeras === 2 && $evolucionFixture->lecturasPrimeraCompra === 1,
+    'Concurso conserva resultados de ambos meses y evita consultar el historial de códigos ya leídos');
+printf("Concurso fixture SQLite: %d → %d consultas de primeras compras por RUT en dos meses.\n",
+    $consultasPrimeras, $evolucionFixture->lecturasPrimeraCompra);
+$evolucionFixture->lecturasPrimeraCompra = 0;
+$check($splitAnalytics->concursoClientes($relationsSplit, 11, primerasCompras: $primeras) === $conReuso[1]
+    && $evolucionFixture->lecturasPrimeraCompra === 0, 'Concurso reutiliza compras iniciales ya leídas dentro de la solicitud');
 
 foreach ([[$fixture,'nuevos'],[$recovery,'recuperados']] as [$current,$kind]) {
     $currentDb = new Database($current);
@@ -868,6 +941,23 @@ $check(!isset($octRows[$futureId]) && !isset($novRows[$futureId]) && !isset($dec
 $check($summary->invoke($gerencia,$period(11))===$sinVendedorFuturo
     && count(array_filter($novRows,static fn(array $r): bool => $r['productosPuntos']===null))===0,
     'Vendedor futuro no cambia resultados ni deja Productos sin base');
+$relojDiciembre = new ConcursoHistorialRankingService(static fn(int $mes): ?array => null,
+    static fn() => new DateTimeImmutable('2026-12-20'));
+$actorPuntaje = ['sub'=>7];
+$contestData->cargasConcurso = [];
+$puntajeNoviembre = $gerencia->concursoPuntajeUsuario($actorPuntaje, $period(11));
+$historialSinReuso = $relojDiciembre->historial(7, static fn(int $mes): array =>
+    $gerencia->concursoPuntajeUsuario($actorPuntaje, $period($mes)) ?? []);
+$lecturasSinReuso = array_count_values($contestData->cargasConcurso)['clientes global'];
+$contestData->cargasConcurso = [];
+$puntajeDashboard = (new ConcursoVentasService($contestDb,$contestAnalytics,$gerencia,$relojDiciembre))
+    ->puntaje($actorPuntaje, $period(11) + ['historial'=>'1']);
+$lecturasConReuso = array_count_values($contestData->cargasConcurso)['clientes global'];
+$check(array_intersect_key($puntajeDashboard,$puntajeNoviembre) === $puntajeNoviembre
+    && $puntajeDashboard['historialConcurso'] === $historialSinReuso
+    && $lecturasSinReuso === 5 && $lecturasConReuso === 3, 'Concurso omite recálculos de meses abiertos repetidos entre puntaje e historial');
+printf("Concurso fixture SQLite: %d → %d cargas mensuales de clientes para puntaje e historial.\n",
+    $lecturasSinReuso, $lecturasConReuso);
 $expectError(404,fn()=>$gerencia->concursoProductosUsuario(['sub'=>$futureId],$period(11)+['categoria'=>'QUIMICOS','detalle'=>'venta']));
 $expectError(404,fn()=>$gerencia->concursoClientesUsuario(['sub'=>$futureId],$period(11)+['categoria'=>'nuevos']));
 $fixtureStore = new ConcursoBaseOficialStore([

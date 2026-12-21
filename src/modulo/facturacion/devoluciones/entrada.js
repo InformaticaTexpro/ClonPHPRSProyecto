@@ -18,7 +18,7 @@ try {
   if (partes.some(parte => !parte)) throw new Error('Estructura de Devoluciones incompleta');
   estadoEntrada.before(...partes.map(parte => document.importNode(parte, true)));
   estadoEntrada.hidden = true;
-  await cargarScript('../../../assets/js/app-sidebar.js');
+  await cargarScript('../../../assets/js/app-sidebar.js?v=1.1.7');
   await cargarScript('../../../assets/js/inactividad.js?v=3.0.0');
   await import('./devoluciones.js');
 } catch {

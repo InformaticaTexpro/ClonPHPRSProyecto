@@ -11,7 +11,19 @@ $html = preg_replace('~<script\b[^>]*>.*?</script>|<link\b[^>]*>~s','',file_get_
 $styles = file_get_contents("$root/src/assets/styles/tokens.css")
     .file_get_contents("$root/src/modulo/ventas/dashboard/dashboard.css").file_get_contents("$page/control-guias.css");
 $sidebar = file_get_contents("$root/src/assets/js/app-sidebar.js");
+$xlsx = file_get_contents("$root/src/assets/js/xlsx-archive.js");
 $app = file_get_contents("$page/control-guias.js");
+require_once "$root/api/src/ControlGuiasService.php";
+$real = ['fecha'=>'2026-12-01','estado'=>'V'];
+$sii = ['fecha'=>'2026-12-01','anulada'=>0];
+$cruce = json_encode(ControlGuiasService::comparar([
+    $real + ['folio'=>42707,'monto'=>1], $real + ['folio'=>42708,'monto'=>100000.25],
+    $real + ['folio'=>42709,'monto'=>1], $real + ['folio'=>42710,'monto'=>99994], $real + ['folio'=>42711,'monto'=>null],
+], [
+    $sii + ['folio'=>42707,'monto'=>0], $sii + ['folio'=>42708,'monto'=>99996],
+    array_replace($sii, ['folio'=>42709,'fecha'=>'2026-12-02','monto'=>0]),
+    $sii + ['folio'=>42710,'monto'=>100000], $sii + ['folio'=>42711,'monto'=>0],
+], ['2026-12'=>'2026-12-15']), JSON_THROW_ON_ERROR);
 $mock = <<<'JS'
 const rol = new URLSearchParams(location.search).get('rol');
 const menu = {id:1,codigo:'facturacion_control_guias',nombre:'Control de Guías',grupo:'Facturación',orden:3,
@@ -59,11 +71,12 @@ window.fetch = async (url, options={}) => {
   peticiones.push({path,options});
   if (['sin','denegado'].includes(rol)) return new Response('{}',{status:403});
   if (rol==='expirado'||(rol==='renovar'&&localStorage.getItem('token')!=='fixture-renovado')) return new Response('{}',{status:401});
-  if (path.endsWith('/contexto')) return ok({hoy:'2026-12-15'});
+  if (path.endsWith('/contexto')) return ok({hoy:'2026-12-15',toleranciaMonetaria:5});
   if (path.endsWith('/softland')) return rol==='fallo' ? new Response(JSON.stringify({
     error:'No fue posible consultar Softland. El control no puede ejecutarse porque falta una de las fuentes.'
   }),{status:503}) : ok(previa);
   if (path.endsWith('/control')) {
+    if (rol==='tolerancia') return ok({...cruceTolerancia,cargas});
     await esperaSii;
     return ok(rol==='sin-carga' ? previa : {cargas,filas,kpi:{softland:4,sii:3,conformes:1,diferencias:3,faltantes:2,anuladas:1}});
   }
@@ -94,6 +107,58 @@ $checks = <<<'JS'
     assert(el('cgDesde').value==='2026-12-01'&&el('cgHasta').value==='2026-12-15','Período inicial');
     el('cgHasta').value='2026-12-20';
     el('cgConsultar').click();
+    if(rol==='tolerancia'){
+      await wait(()=>!el('cgExportar').disabled);
+      assert(!el('cgTolerancia').hidden && el('cgTolerancia').textContent==='Tolerancia de conciliación monetaria: ± $5 CLP por guía','Nota de tolerancia');
+      assert([...el('cgKpi').querySelectorAll('strong')].map(n=>n.textContent).join('|')==='5|5|2|3|0|0','Indicadores del cruce real');
+      const fila=folio=>[...el('cgFilas').rows].find(row=>row.cells[0].textContent===String(folio));
+      const filtrar=valor=>{el('cgFiltro').value=valor;el('cgFiltro').dispatchEvent(new Event('change'));};
+      filtrar('conformes');
+      assert(el('cgFilas').rows.length===2&&!fila(42707).querySelector('button')
+        &&fila(42707).cells[5].textContent==='$1'&&fila(42707).cells[6].textContent==='$0'
+        &&fila(42708).cells[5].textContent==='$100.000,25','Conformes conservan importes originales');
+      let capturado, descarga;
+      URL.createObjectURL=blob=>{capturado=blob;return 'blob:fixture';};
+      HTMLAnchorElement.prototype.click=function(){descarga=this.download;};
+      const exportar=async()=>{
+        el('cgExportar').click();
+        assert(descarga.endsWith('.xlsx')&&capturado.type.endsWith('spreadsheetml.sheet'),'Descarga un Excel');
+        const bytes=await capturado.arrayBuffer(), view=new DataView(bytes), decoder=new TextDecoder();
+        for(let offset=0;view.getUint32(offset,true)===0x04034b50;){
+          const size=view.getUint32(offset+18,true), length=view.getUint16(offset+26,true);
+          const path=decoder.decode(new Uint8Array(bytes,offset+30,length));
+          const start=offset+30+length+view.getUint16(offset+28,true);
+          if(path==='xl/worksheets/sheet1.xml') return new DOMParser().parseFromString(decoder.decode(new Uint8Array(bytes,start,size)),'text/xml');
+          offset=start+size;
+        }
+        throw Error('Hoja de conciliación ausente');
+      };
+      const leer=(hoja,ref)=>hoja.querySelector(`c[r="${ref}"]`)?.textContent;
+      const conformes=await exportar();
+      assert(conformes.querySelectorAll('row').length===3&&leer(conformes,'F2')==='1'&&leer(conformes,'G2')==='0'
+        &&leer(conformes,'F3')==='100000.25'&&leer(conformes,'G3')==='99996'&&leer(conformes,'H3')==='Conforme','Excel respeta filtro y conserva montos numéricos');
+      filtrar('diferencias');
+      assert(el('cgFilas').rows.length===3&&fila(42711).cells[5].textContent==='—','Monto ausente se distingue del cero');
+      const abrir=folio=>fila(folio).querySelector('button').click();
+      const cerrar=()=>el('cgDetalle').querySelector('[data-cerrar]').click();
+      abrir(42709);
+      assert(el('cgDetalleFilas').rows[3].lastElementChild.textContent==='Coincide'
+        &&el('cgDetalleExplicacion').querySelectorAll('li').length===1,'Modal conserva solo la diferencia de fecha');
+      cerrar();
+      abrir(42710);
+      const delta = new Intl.NumberFormat('es-CL',{style:'currency',currency:'CLP'}).format(-6);
+      assert(el('cgDetalleExplicacion').textContent.includes(delta),'Modal conserva el delta firmado fuera de tolerancia');
+      cerrar();
+      abrir(42711);
+      assert(el('cgDetalleExplicacion').textContent.includes('No hay monto neto informado en Softland'),'Modal explica dato ausente');
+      cerrar();
+      const diferencias=await exportar();
+      assert(diferencias.querySelectorAll('row').length===4&&leer(diferencias,'F4')===undefined
+        &&leer(diferencias,'G4')==='0'&&leer(diferencias,'H4')==='Con diferencias','Excel conserva diferencia, celda vacía y cero real');
+      result.textContent='OK '+checks;
+      document.body.append(result);
+      return;
+    }
     if(rol==='fallo'){
       await wait(()=>el('cgEstado').hasAttribute('data-error'));
       assert(el('cgEstado').textContent.includes('No fue posible consultar Softland')
@@ -186,7 +251,7 @@ $checks = <<<'JS'
   document.body.append(result);
 })();
 JS;
-file_put_contents("$dir/page.html",str_replace('</body>',"<style>$styles</style><script>$mock</script><script>$sidebar</script><script>$app</script><script>$checks</script></body>",$html));
+file_put_contents("$dir/page.html",str_replace('</body>',"<style>$styles</style><script>const cruceTolerancia=$cruce;$mock</script><script>$sidebar</script><script>$xlsx</script><script>$app</script><script>$checks</script></body>",$html));
 file_put_contents("$dir/router.php", <<<'PHP'
 <?php
 $path = parse_url($_SERVER['REQUEST_URI'], PHP_URL_PATH);
@@ -212,7 +277,7 @@ fclose($pipes[0]);
 $total = 0;
 try {
     foreach ([[1440,'admin'],[900,'permiso'],[500,'permiso'],[1440,'sin'],
-        [1440,'denegado'],[1440,'expirado'],[1440,'renovar'],[1440,'fallo'],[1440,'sin-carga']] as [$width,$rol]) {
+        [1440,'denegado'],[1440,'expirado'],[1440,'renovar'],[1440,'fallo'],[1440,'sin-carga'],[1440,'tolerancia']] as [$width,$rol]) {
         $url="http://$host/src/modulo/facturacion/control-guias/index.html?rol=$rol&ancho=$width";
         $anchoVentana = $width + 16; // Chrome en Windows descuenta el marco del ancho de la ventana.
         $proc=proc_open([$chrome,'--headless','--disable-gpu','--disable-background-networking','--no-first-run',

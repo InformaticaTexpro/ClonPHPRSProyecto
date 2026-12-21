@@ -139,7 +139,10 @@ final class JefaturaFixtureSoftland extends PDO
             if (str_contains($sql,'MIN(enc.NomAux) AS nombreVendedor')) {
                 return [['codVendedor'=>'10','nombreVendedor'=>'Vendedor A','totalFolios'=>1,'totalVentasCobrado'=>120,'ventaRealLista'=>150]];
             }
-            if (str_contains($sql,'AS ventaReal') && str_contains($sql,'MONTH(enc.Fecha)')) {
+            if (str_contains($sql,'AS ventaReal') && (
+                str_contains($sql,'MONTH(enc.Fecha) = ?')
+                || array_slice($params, -2) === ['2026-02-01', '2026-03-01']
+            )) {
                 return [['codigoVendedor'=>'10','venta'=>120,'ventaReal'=>150]];
             }
             if (str_contains($sql,'MONTH(enc.Fecha) AS mes')) return [['mes'=>1,'codigoVendedor'=>'10','venta'=>120]];
@@ -194,13 +197,20 @@ final class JefaturaFixtureSoftland extends PDO
         if(!preg_match("/$alias.Estado\\s*<>\\s*'A'/",$sql)) throw new LogicException('Filtro de anulación ausente');
         $monthly = str_contains($sql,'MONTH(enc.Fecha) = ?');
         $groupedByMonth = str_contains($sql,'MONTH(enc.Fecha) AS mes');
-        if(!str_contains($sql,"WHEN $alias.Tipo = 'N' THEN -ABS") || (!$monthly && !preg_match("/$alias.Fecha\\s*<\\s*\\?/",$sql))) throw new LogicException('Fórmula o rango SQL incorrecto');
+        $fecha = '(?:\?|CONVERT\(date,\s*\?,\s*23\))';
+        $rangoSemiabierto = preg_match("/\b$alias\.Fecha\s*>=\s*$fecha\s+AND\s+$alias\.Fecha\s*<\s*$fecha(?=\s|$)/i", $sql);
+        if (!str_contains($sql, "WHEN $alias.Tipo = 'N' THEN -ABS") || (!$monthly && !$rangoSemiabierto)) {
+            throw new LogicException('Fórmula o rango SQL incorrecto');
+        }
         if ($monthly) {
             [$month,$year] = array_slice($params,-2);
             $first = sprintf('%04d-%02d-01',$year,$month);
             $range = [$first,(new DateTimeImmutable($first))->modify('+1 month')->format('Y-m-d')];
             $params = array_slice($params,0,-2);
-        } else $range = array_values(array_filter($params,static fn($p)=>preg_match('/^\d{4}-\d{2}-\d{2}$/',(string)$p)));
+        } else {
+            $range = array_values(array_filter($params, static fn($p) => preg_match('/^\d{4}-\d{2}-\d{2}$/', (string)$p)));
+            if (count($range) !== 2 || $range[0] >= $range[1]) throw new LogicException('Parámetros de rango incorrectos');
+        }
         $result=[];
         $params=array_map('strval',$params);
         $company=str_contains($sql,'AS nombreVendedor');
@@ -628,6 +638,24 @@ try {
     $pdo->exec("DELETE FROM usuario_vendedor WHERE usuario_id=2 AND cod_vendedor='88'");
     $softland->individualReport=false;
     $expect($softland->ranges[0],['2026-01-15','2026-02-01'],'Desde inclusivo y fin del mes exclusivo');
+    $finAnio = new DateTimeImmutable('2026-12-31');
+    $diciembreBase = $analytics->ventaMensualAtribuidaHasta(2, $finAnio);
+    $anioBase = $analytics->ventasMensualesAtribuidas(2, 2026, $finAnio);
+    $softland->extraDocs = [
+        [901, '10', '2025-12-31 23:59:59', 'F', 'V', 1100],
+        [902, '10', '2026-01-01 00:00:00', 'F', 'V', 11],
+        [903, '10', '2026-11-30 23:59:59', 'F', 'V', 13],
+        [904, '10', '2026-12-01 00:00:00', 'F', 'V', 17],
+        [905, '10', '2026-12-31 23:59:59', 'F', 'V', 19],
+        [906, '10', '2027-01-01 00:00:00', 'F', 'V', 1300],
+    ];
+    $diciembreConLimites = $analytics->ventaMensualAtribuidaHasta(2, $finAnio);
+    $anioConLimites = $analytics->ventasMensualesAtribuidas(2, 2026, $finAnio);
+    $expect($diciembreConLimites - $diciembreBase, 36.0, 'Diciembre incluye ambas fechas límite y excluye el mes y año adyacentes');
+    $expect(array_diff_assoc(array_map(static fn($mes) => $anioConLimites[$mes] - $anioBase[$mes], range(1, 12)), array_fill(0, 12, 0.0)),
+        [0=>11.0, 10=>13.0, 11=>36.0], 'Agrupación anual conserva meses y excluye documentos de los años adyacentes');
+    $expect($anioConLimites[12], $diciembreConLimites, 'Diciembre agrupado equivale al cálculo mensual');
+    $softland->extraDocs = [];
     $historicoRuta = '/ventas-vendedor/historico-mensual';
     $error(403, fn()=>$getAsAdmin($historicoRuta,['vendedorId'=>2]));
     $error(403, fn()=>$service->route(array_replace($actor,['menus'=>[['codigo'=>'jefatura_comercial']]]),

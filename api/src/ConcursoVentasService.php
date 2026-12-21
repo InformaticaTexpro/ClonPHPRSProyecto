@@ -48,8 +48,9 @@ final class ConcursoVentasService
             new AnalyticsService($this->db, new ClienteClasificacionOverrideService($this->db)));
         $history = $this->historialRanking ?? new ConcursoHistorialRankingService();
         $cache = [];
-        $score = static function (int $month) use (&$cache,$gerencia,$payload,$anio): array {
-            return $cache[$month] ??= $gerencia->concursoPuntajeUsuario($payload,['anio'=>(string)$anio,'mes'=>(string)$month]) ?? ['puntosMes'=>0];
+        $lecturas = ['meses'=>[], 'primerasCompras'=>[]];
+        $score = static function (int $month) use (&$cache,&$lecturas,$gerencia,$payload,$anio): array {
+            return $cache[$month] ??= $gerencia->concursoPuntajeUsuario($payload,['anio'=>(string)$anio,'mes'=>(string)$month],$lecturas) ?? ['puntosMes'=>0];
         };
         $puntaje = $history->esFuturo($anio,$mes) ? ['puntos'=>0,'puntosMes'=>0,'estadoMes'=>'PRÓXIMO'] : $score($mes);
         $result = array_merge(['ok' => true, 'activo' => $activoOficial, 'visible' => true, 'modoValidacion' => $modoValidacion],

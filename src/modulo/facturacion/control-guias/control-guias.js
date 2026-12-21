@@ -2,7 +2,7 @@
 
 (async () => {
   const $ = id => document.getElementById(id);
-  const pesos = new Intl.NumberFormat('es-CL', { style:'currency', currency:'CLP', maximumFractionDigits:0 });
+  const pesos = new Intl.NumberFormat('es-CL', { style:'currency', currency:'CLP', maximumFractionDigits:6 });
   const numeros = new Intl.NumberFormat('es-CL');
   const fecha = iso => iso ? iso.slice(0,10).split('-').reverse().join('-') : '—';
   const momento = iso => fecha(iso) + ' ' + iso.slice(11,16);
@@ -75,8 +75,10 @@
     };
     const explicaciones = {
       estado: ({softland,sii}) => 'Softland registra la guía como ' + softland + ', mientras que SII la informa como ' + sii + '.',
-      monto: ({softland,sii,diferencia}) => 'Softland registra ' + pesos.format(softland) + ' y SII registra ' + pesos.format(sii)
-        + '. Diferencia (Softland menos SII): ' + pesos.format(diferencia) + '.',
+      monto: ({softland,sii,diferencia}) => diferencia === undefined
+        ? 'No hay monto neto informado en ' + (softland === null && sii === null ? 'Softland ni en SII' : softland === null ? 'Softland' : 'SII') + '.'
+        : 'Softland registra ' + pesos.format(softland) + ' y SII registra ' + pesos.format(sii)
+          + '. Diferencia (Softland menos SII): ' + pesos.format(diferencia) + '.',
       fecha: ({softland,sii}) => 'Softland registra la fecha ' + fecha(softland) + ' y SII registra ' + fecha(sii) + '.'
     };
     $('cgTituloDetalle').textContent = 'Folio ' + row.folio + ' — ' + resultados[row.resultado][0];
@@ -110,10 +112,9 @@
     $('cgDetalle').showModal();
   }
 
-  function renderFilas() {
-    if (!resultado) return;
+  function filasVisibles() {
     const filtro = $('cgFiltro').value;
-    const visibles = resultado.filas.filter(row => {
+    return resultado.filas.filter(row => {
       if (filtro === 'todas') return true;
       const falta = row.resultado === 'solo_softland' || row.resultado === 'solo_sii';
       if (filtro === 'faltantes') return row.tipo === 'salto' || falta;
@@ -122,18 +123,57 @@
       if (filtro === 'pendiente_sii') return row.resultado === filtro;
       return filtro === 'conformes' ? row.resultado === 'conforme' : falta || row.resultado === 'diferencias';
     });
+  }
+
+  const salto = row => row.folio === row.hasta ? 'Falta folio ' + row.folio : 'Faltan folios ' + row.folio + '–' + row.hasta;
+
+  function exportarExcel() {
+    const visibles = filasVisibles();
+    const encabezados = ['Folio','Fecha Softland','Fecha SII','Estado Softland','Estado SII','Neto Softland','Neto SII','Resultado'];
+    const filas = [encabezados, ...visibles.map(row => row.tipo === 'salto'
+      ? [row.folio,null,null,null,null,null,null,salto(row)]
+      : [row.folio,row.softland?.fecha,row.sii?.fecha,row.softland?.estado,row.sii?.estado,
+        row.softland?.monto,row.sii?.monto,resultados[row.resultado][0]])];
+    const datos = filas.map((valores, index) => `<row r="${index+1}">${valores.map((valor, columna) => {
+      if (valor == null) return '';
+      const ref = String.fromCharCode(65+columna) + (index+1);
+      if (typeof valor === 'number') return `<c r="${ref}"><v>${valor}</v></c>`;
+      const xml = valor.replaceAll('&','&amp;').replaceAll('<','&lt;').replaceAll('>','&gt;');
+      return `<c r="${ref}" t="inlineStr"><is><t>${xml}</t></is></c>`;
+    }).join('')}</row>`).join('');
+    const hoja = 'http://schemas.openxmlformats.org/spreadsheetml/2006/main';
+    const paquete = 'http://schemas.openxmlformats.org/package/2006/relationships';
+    const relaciones = 'http://schemas.openxmlformats.org/officeDocument/2006/relationships';
+    const archivo = window.TexproXlsx.archive({
+      '[Content_Types].xml':'<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Override PartName="/xl/workbook.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml"/><Override PartName="/xl/worksheets/sheet1.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/></Types>',
+      '_rels/.rels':`<Relationships xmlns="${paquete}"><Relationship Id="rId1" Type="${relaciones}/officeDocument" Target="xl/workbook.xml"/></Relationships>`,
+      'xl/workbook.xml':`<workbook xmlns="${hoja}" xmlns:r="${relaciones}"><sheets><sheet name="Control de Guías" sheetId="1" r:id="rId1"/></sheets></workbook>`,
+      'xl/_rels/workbook.xml.rels':`<Relationships xmlns="${paquete}"><Relationship Id="rId1" Type="${relaciones}/worksheet" Target="worksheets/sheet1.xml"/></Relationships>`,
+      'xl/worksheets/sheet1.xml':`<worksheet xmlns="${hoja}"><sheetData>${datos}</sheetData><autoFilter ref="A1:H${filas.length}"/></worksheet>`,
+    });
+    const url = URL.createObjectURL(archivo);
+    const enlace = document.createElement('a');
+    enlace.href = url;
+    enlace.download = 'control-de-guias.xlsx';
+    enlace.click();
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
+  }
+
+  function renderFilas() {
+    if (!resultado) return;
+    const visibles = filasVisibles();
+    $('cgExportar').disabled = !resultado.conciliado || !visibles.length;
     const fragmento = document.createDocumentFragment();
     for (const row of visibles) {
       const tr = document.createElement('tr');
       if (row.tipo === 'salto') {
         tr.className = 'cg-salto';
-        const gap = row.folio === row.hasta ? 'Falta folio ' + row.folio : 'Faltan folios ' + row.folio + '–' + row.hasta;
-        const td = texto('td', gap);
+        const td = texto('td', salto(row));
         td.colSpan = 8;
         tr.append(td);
       } else {
         const {softland, sii} = row;
-        const monto = origen => origen ? pesos.format(origen.monto) : '—';
+        const monto = origen => origen?.monto == null ? '—' : pesos.format(origen.monto);
         tr.append(texto('th', row.folio), ...[
           fecha(softland?.fecha), fecha(sii?.fecha), softland?.estado ?? '—', sii?.estado ?? '—'
         ].map(value => texto('td',value)), texto('td',monto(softland),'cg-monto'), texto('td',monto(sii),'cg-monto'));
@@ -188,6 +228,7 @@
     const desde = $('cgDesde').value, hasta = $('cgHasta').value;
     const rango = new URLSearchParams({desde,hasta});
     resultado = null;
+    $('cgExportar').disabled = true;
     $('cgKpi').replaceChildren();
     $('cgVigentes').replaceChildren(texto('li','Versiones SII por verificar.'));
     $('cgFilas').replaceChildren();
@@ -211,6 +252,7 @@
 
   $('cgPeriodo').addEventListener('submit', event => { event.preventDefault(); void consultar(); });
   $('cgFiltro').addEventListener('change',renderFilas);
+  $('cgExportar').addEventListener('click',exportarExcel);
   $('cgAbrirCarga').addEventListener('click', () => {
     estado('cgEstadoCarga','');
     $('cgCarga').showModal();
@@ -260,7 +302,11 @@
   });
   try {
     await window.appSidebarReady;
-    const {hoy} = await api('/contexto');
+    const {hoy,toleranciaMonetaria} = await api('/contexto');
+    if (Number.isFinite(toleranciaMonetaria)) {
+      $('cgTolerancia').textContent = 'Tolerancia de conciliación monetaria: ± ' + pesos.format(toleranciaMonetaria) + ' CLP por guía';
+      $('cgTolerancia').hidden = false;
+    }
     $('cgHasta').value = $('cgCaptura').value = hoy;
     $('cgDesde').value = hoy.slice(0,7) + '-01';
     ['cgConsultar','cgAbrirCarga','cgAbrirHistorial'].forEach(id => { $(id).disabled = false; });

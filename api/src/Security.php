@@ -130,7 +130,7 @@ final class Security
         return $rut;
     }
 
-    public static function validate_mes_anio(mixed $mesValue, mixed $anioValue): array
+    public static function validate_mes_anio(mixed $mesValue, mixed $anioValue, int $anioMinimo = 2026): array
     {
         $now = new DateTimeImmutable('now');
         $mes = $mesValue === null || $mesValue === '' ? (int)$now->format('n') : (int)$mesValue;
@@ -139,8 +139,8 @@ final class Security
         if ($mes < 1 || $mes > 12) {
             throw new RuntimeException('Mes inválido. Debe estar entre 1 y 12.', 400);
         }
-        if ($anio < 2026 || $anio > 2100) {
-            throw new RuntimeException('Año inválido. Debe estar entre 2026 y 2100.', 400);
+        if ($anio < $anioMinimo || $anio > 2100) {
+            throw new RuntimeException("Año inválido. Debe estar entre $anioMinimo y 2100.", 400);
         }
 
         return ['mes' => $mes, 'anio' => $anio];

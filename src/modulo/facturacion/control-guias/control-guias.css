@@ -4,6 +4,7 @@
   display:flex; flex-wrap:wrap; align-items:end; gap:12px;
 }
 .cg-acciones,.cg-resultado { justify-content:space-between; }
+.cg-nota { margin:8px 0 0; font-size:.875rem; color:#475569; }
 .cg-page label,#cgCarga label { display:grid; gap:4px; font-weight:600; }
 .cg-secundario { background:#e9eef5; color:#233957; }
 .cg-vigentes ul { margin:.5rem 0 0; padding-left:1.25rem; overflow-wrap:anywhere; }

@@ -485,7 +485,8 @@
     syncMobileChatView();
   }
 
-  async function loadHeaderBadge() {
+  async function loadHeaderBadge(renovar = false) {
+    if (window.GICOTEXLecturas) return window.GICOTEXLecturas.leer(API_BASE+'/no-leidos', {renovar});
     try {
       const data = await api('/no-leidos');
       const total = Number(data?.data?.total || 0);
@@ -508,7 +509,7 @@
     }
   }
 
-  async function loadConversations() {
+  async function loadConversations(actualizarContador = true) {
     const data = await api('/conversaciones');
     state.conversaciones = Array.isArray(data?.data) ? data.data : [];
     state.conversaciones.forEach(conversation => {
@@ -529,7 +530,7 @@
 
     renderConversationList();
     renderMessages();
-    await loadHeaderBadge();
+    if (actualizarContador) await loadHeaderBadge();
   }
 
   async function handleRealtimePresenceUpdate(payload = {}) {
@@ -584,8 +585,10 @@
 
       renderConversationList();
       renderMessages();
-      await api(`/conversaciones/${conversationId}/leido`, { method: 'PATCH' });
-      await loadHeaderBadge();
+      const lectura = await api(`/conversaciones/${conversationId}/leido`, {method:'PATCH'});
+      if (!silent || Number(lectura.data?.ultimo_leido_mensaje_id) !== Number(conversation?.ultimo_leido_mensaje_id || 0)) {
+        await loadHeaderBadge(true);
+      }
     } catch (error) {
       if (!silent) {
         alert(error.message);
@@ -611,7 +614,7 @@
         throw new Error('No se pudo abrir el chat.');
       }
 
-      await loadConversations();
+      await loadConversations(false);
       await openConversation(conversationId);
     } catch (error) {
       alert(error.message);
@@ -640,7 +643,7 @@
       el.messageInput.value = '';
       state.drafts.delete(Number(conversationId));
       await loadMessages(conversationId, { silent: true });
-      await loadConversations();
+      await loadConversations(false);
     } catch (error) {
       alert(error.message);
     }
@@ -676,7 +679,8 @@
         method: 'PATCH',
         body: JSON.stringify(payload),
       });
-      await loadConversations();
+      void loadHeaderBadge(true);
+      await loadConversations(false);
       await loadMessages(conversationId, { silent: true });
     } catch (error) {
       alert(error.message);
@@ -686,12 +690,12 @@
   async function handleRealtimeChatEvent(payload = {}) {
     const conversationId = Number(payload.conversacion_id || payload?.mensaje?.conversacion_id || payload?.conversacion?.id || 0);
     if (!conversationId) {
-      await loadConversations();
+      await loadConversations(false);
       await loadHeaderBadge();
       return;
     }
 
-    await loadConversations();
+    await loadConversations(false);
     if (Number(state.conversacionActivaId) === conversationId) {
       if (document.activeElement !== el.messageInput && !String(el.messageInput?.value || '').trim()) {
         await loadMessages(conversationId, { silent: true });
@@ -711,7 +715,7 @@
   }
 
   window.GICOTEXMensajeriaRealtime = {
-    refreshConversations: () => loadConversations(),
+    refreshConversations: () => loadConversations(false),
     refreshUnreadBadge: () => loadHeaderBadge(),
     refreshPresence: () => loadPresence(),
     refreshActiveConversation: () => (state.conversacionActivaId
@@ -814,7 +818,7 @@
           loadMessages(state.conversacionActivaId, { silent: true }).catch(() => {});
         }
       }
-      loadHeaderBadge().catch(() => {});
+      if (!window.GICOTEXLecturas) loadHeaderBadge().catch(() => {});
     }, { passive: true });
     window.addEventListener('resize', () => {
       syncSidebarLayout();
@@ -836,7 +840,7 @@
     }
 
     try {
-      await loadConversations();
+      await loadConversations(false);
     } catch (error) {
       console.warn('[mensajeria] no se pudieron cargar las conversaciones:', error.message);
       el.conversationList.innerHTML = `
@@ -856,7 +860,7 @@
     }
 
     try {
-      await loadHeaderBadge();
+      if (!window.GICOTEXLecturas) await loadHeaderBadge();
     } catch (error) {
       console.warn('[mensajeria] no se pudo cargar el contador:', error.message);
     }

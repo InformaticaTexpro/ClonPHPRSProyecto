@@ -144,6 +144,11 @@ final class VentaDiferidaAtribucion
         return $tipo === 'F' ? ($this->documentos()[abs($nroint)] ?? null) : null;
     }
 
+    public function idsFacturasDiferidas(): array
+    {
+        return array_map('intval', array_keys($this->documentos()));
+    }
+
     private function clasificaciones(array $doc, Closure $recalcular): array
     {
         $classifications = json_decode($doc['clasificaciones_json'],true,512,JSON_THROW_ON_ERROR);

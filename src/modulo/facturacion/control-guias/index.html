@@ -6,8 +6,8 @@
   <title>Texpro - Control de Guías</title>
   <link rel="icon" href="../../../assets/images/Isotipo-TEXPRO_fondo_blanco.png">
   <link rel="stylesheet" href="../../../assets/styles/tokens.css">
-  <link rel="stylesheet" href="../../ventas/dashboard/dashboard.css">
-  <link rel="stylesheet" href="control-guias.css?v=3">
+  <link rel="stylesheet" href="../../ventas/dashboard/dashboard.css?v=2.4.14">
+  <link rel="stylesheet" href="control-guias.css?v=4">
 </head>
 <body>
   <aside class="sidebar" id="sidebar">
@@ -45,7 +45,9 @@
               <option value="anuladas">Anuladas</option><option value="pendiente_sii">Pendiente SII</option>
             </select>
           </label>
+          <button class="btn-buscar cg-secundario" id="cgExportar" type="button" disabled>Exportar Excel</button>
         </div>
+        <p class="cg-nota" id="cgTolerancia" hidden></p>
         <div class="cg-scroll" tabindex="0" role="region" aria-label="Tabla de comparación">
           <table class="dash-tabla cg-tabla">
             <thead><tr><th>Folio</th><th>Fecha Softland</th><th>Fecha SII</th><th>Estado Softland</th><th>Estado SII</th><th>Neto Softland</th><th>Neto SII</th><th>Resultado</th></tr></thead>
@@ -81,7 +83,8 @@
     <div id="cgDetalleExplicacion"></div>
     <button class="btn-buscar cg-secundario" type="button" data-cerrar="cgDetalle" autofocus>Cerrar</button>
   </dialog>
-  <script src="../../../assets/js/app-sidebar.js"></script>
-  <script src="control-guias.js?v=3"></script>
+  <script src="../../../assets/js/app-sidebar.js?v=1.1.7"></script>
+  <script src="../../../assets/js/xlsx-archive.js"></script>
+  <script src="control-guias.js?v=4"></script>
 </body>
 </html>

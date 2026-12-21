@@ -5,7 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>Dashboard — Texpro</title>
   <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'><text y='.9em' font-size='90'>📊</text></svg>" />
-  <link rel="stylesheet" href="dashboard.css" />
+  <link rel="stylesheet" href="dashboard.css?v=2.4.14" />
 </head>
 <body>
 
@@ -26,7 +26,7 @@
     <div class="sidebar-user">
       <div class="user-avatar" id="userAvatar">TX</div>
       <div class="user-info">
-        <div class="user-name"  id="userName">Cargando…</div>
+        <div class="user-name"  id="userName">—</div>
         <div class="user-area"  id="userArea"></div>
       </div>
     </div>
@@ -58,7 +58,7 @@
         </svg>
       </button>
       <span class="header-date" id="headerDate"></span>
-      <button id="btnActualizar" class="btn-actualizar" aria-label="Actualizar datos">
+      <button id="btnActualizar" class="btn-actualizar" aria-label="Actualizar datos" data-actualizacion-dashboard>
         <svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24" fill="none"
              stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round">
           <path d="M21 2v6h-6"/><path d="M3 12a9 9 0 0 1 15-6.7L21 8"/>
@@ -82,6 +82,12 @@
           <select id="filtroAnio" class="filtro-select"></select>
         </div>
       </section>
+
+      <div class="dashboard-progreso" id="dashboardProgreso" hidden>
+        <span role="status"></span>
+        <progress max="100" value="0" aria-label="Progreso de carga del Dashboard"></progress>
+      </div>
+      <p class="dashboard-salida" id="dashboardSalida" role="status"></p>
 
       <!-- KPIs -->
       <section class="kpi-grid" aria-label="Indicadores clave">
@@ -233,7 +239,7 @@
                 <th style="text-align:right">% Desc.</th>
               </tr>
             </thead>
-            <tbody id="tbodyVendedores"><tr class="tabla-empty"><td colspan="6">Cargando…</td></tr></tbody>
+            <tbody id="tbodyVendedores"></tbody>
             <tfoot id="tfootVendedores"></tfoot>
           </table>
         </div>
@@ -251,7 +257,7 @@
                 <th style="text-align:right">Clientes Período</th>
               </tr>
             </thead>
-            <tbody id="tbodyClientesResumen"><tr class="tabla-empty"><td colspan="3">Cargando…</td></tr></tbody>
+            <tbody id="tbodyClientesResumen"></tbody>
             <tfoot id="tfootClientesResumen"></tfoot>
           </table>
         </div>
@@ -286,7 +292,7 @@
                 <th style="text-align:center">Detalle</th>
               </tr>
             </thead>
-            <tbody id="tbodyVentasMes"><tr class="tabla-empty"><td colspan="8">Cargando…</td></tr></tbody>
+            <tbody id="tbodyVentasMes"></tbody>
           </table>
         </div>
       </section>
@@ -335,7 +341,8 @@
   <!-- Scripts -->
   <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.3/dist/chart.umd.min.js"></script>
   <script src="https://cdn.jsdelivr.net/npm/chartjs-plugin-datalabels@2.2.0/dist/chartjs-plugin-datalabels.min.js"></script>
-  <script src="dashboard.js"></script>
+  <script src="../ventas-request-guard.js?v=4"></script>
+  <script src="dashboard.js?v=2.4.15"></script>
   <!-- Módulo de inactividad: aviso a los 15 min, countdown 60 seg -->
   <script src="../../../assets/js/inactividad.js?v=3.0.0"></script>
 </body>

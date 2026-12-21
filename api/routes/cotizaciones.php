@@ -10,11 +10,12 @@ return static function (
 ): bool {
     /** @var CotizacionesService $cotizacionesService */
     $cotizacionesService = $services['cotizaciones'];
-    // El Dashboard usa solo el resumen y el detalle de su tarjeta de cotizaciones.
-    $desdeDashboard = $method === 'GET' && ($path === '/dashboard/resumen' || preg_match('#^/dashboard/detalle/\d+$#D', $path));
+    $detalleDashboard = $method === 'GET' && preg_match('#^/dashboard/detalle/\d+$#D', $path);
+    $desdeDashboard = $detalleDashboard || ($method === 'GET' && in_array($path,
+        ['/dashboard/resumen', '/dashboard/indicadores', '/dashboard/vista'], true));
     $permisos = $desdeDashboard ? [VentasPropiasAccess::DASHBOARD] : [VentasPropiasAccess::COTIZACIONES];
     $payload = VentasPropiasAccess::autorizar(require_current_user(false), $permisos);
-    if ($desdeDashboard && $path !== '/dashboard/resumen') $path = substr($path, strlen('/dashboard'));
+    if ($detalleDashboard) $path = substr($path, strlen('/dashboard'));
 
     json_response($cotizacionesService->route($payload, $method, $path, $query, $body));
 };

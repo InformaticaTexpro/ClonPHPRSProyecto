@@ -15,6 +15,10 @@ final class CotizacionesService
             $method === 'GET' && $path === '/' => $this->listado($payload, $query),
             $method === 'GET' && $path === '/resumen' => $this->resumen($payload, $query, $this->dateRange($query)),
             $method === 'GET' && $path === '/dashboard/resumen' => $this->resumen($payload, $query, $this->dashboardDateRange($query)),
+            $method === 'GET' && $path === '/indicadores' => $this->indicadores($payload, $query, $this->dateRange($query)),
+            $method === 'GET' && $path === '/dashboard/indicadores' => $this->indicadores($payload, $query, $this->dashboardDateRange($query)),
+            $method === 'GET' && $path === '/vista' => $this->vista($payload, $query, $this->dateRange($query)),
+            $method === 'GET' && $path === '/dashboard/vista' => $this->vista($payload, $query, $this->dashboardDateRange($query)),
             $method === 'GET' && $path === '/filtros' => $this->filtros($payload, $query),
             $method === 'GET' && $path === '/clientes' => $this->clientes($payload, $query),
             $method === 'GET' && preg_match('#^/detalle/(\d+)$#', $path, $m) => $this->detalle((int)$m[1], $payload),
@@ -245,6 +249,22 @@ final class CotizacionesService
                      WHERE {$where}";
         $summary = $this->softlandOne($countSql, $params) ?: [];
 
+        return [
+            'total' => (int)($summary['total'] ?? 0),
+            'rows' => $this->fetchRows($where, $params, $limit, $offset),
+            'totals' => [
+                'subtotal' => (float)($summary['subtotal'] ?? 0),
+                'descuento' => (float)($summary['descuento'] ?? 0),
+                'neto_exento' => (float)($summary['neto_exento'] ?? 0),
+                'neto_afecto' => (float)($summary['neto_afecto'] ?? 0),
+                'monto' => (float)($summary['monto'] ?? 0),
+            ],
+        ];
+    }
+
+    private function fetchRows(string $where, array $params, int $limit, int $offset = 0): array
+    {
+        if ($where === '1=0') return [];
         $rowSql = "SELECT
                     c.CotNum,
                     CONVERT(varchar(10), c.CtFem, 120) AS fecha_formato,
@@ -271,17 +291,42 @@ final class CotizacionesService
         }
         $rows = array_map([$this, 'mapRow'], $this->softlandAll($rowSql, $rowsParams));
 
-        return [
-            'total' => (int)($summary['total'] ?? 0),
-            'rows' => $rows,
-            'totals' => [
-                'subtotal' => (float)($summary['subtotal'] ?? 0),
-                'descuento' => (float)($summary['descuento'] ?? 0),
-                'neto_exento' => (float)($summary['neto_exento'] ?? 0),
-                'neto_afecto' => (float)($summary['neto_afecto'] ?? 0),
-                'monto' => (float)($summary['monto'] ?? 0),
-            ],
+        return $rows;
+    }
+
+    private function indicadores(array $payload, array $query, array $dates): array
+    {
+        $params = [];
+        $where = $this->buildFilters($payload, $query, [], $params);
+        $summary = $where === '1=0' ? [] : ($this->softlandOne(
+            "SELECT COUNT(DISTINCT CASE WHEN en_periodo = 1 THEN CotNum END) AS mes_total,
+                    SUM(CASE WHEN en_periodo = 1 THEN CtMonto ELSE 0 END) AS mes_monto,
+                    SUM(CASE WHEN en_periodo = 1 THEN CtSubTotal ELSE 0 END) AS mes_subtotal,
+                    SUM(CASE WHEN en_periodo = 1 THEN CtTotalDesc ELSE 0 END) AS mes_descuento,
+                    COUNT(DISTINCT CotNum) AS total_total, SUM(CtMonto) AS total_monto,
+                    SUM(CtSubTotal) AS total_subtotal, SUM(CtTotalDesc) AS total_descuento
+             FROM (
+                SELECT c.CotNum, c.CtMonto, c.CtSubTotal, c.CtTotalDesc,
+                       CASE WHEN c.CtFem >= ? AND c.CtFem < ? THEN 1 ELSE 0 END AS en_periodo
+                " . $this->baseFromClause() . " WHERE $where
+             ) cotizaciones", [...$dates, ...$params]) ?? []);
+        $kpis = static fn(string $prefix): array => [
+            'totalCotizaciones' => (int)($summary[$prefix.'_total'] ?? 0),
+            'montoCotizado' => (int)round((float)($summary[$prefix.'_monto'] ?? 0)),
+            'subtotal' => (int)round((float)($summary[$prefix.'_subtotal'] ?? 0)),
+            'totalDescuento' => (int)round((float)($summary[$prefix.'_descuento'] ?? 0)),
         ];
+        return ['ok' => true, 'mes' => $kpis('mes'), 'total' => $kpis('total')];
+    }
+
+    private function vista(array $payload, array $query, array $dates): array
+    {
+        $alcance = $query['alcance'] ?? '';
+        if (!in_array($alcance, ['mes', 'total'], true)) throw new RuntimeException('Alcance de cotizaciones inválido.', 400);
+        $mes = $alcance === 'mes';
+        $params = [];
+        $where = $this->buildFilters($payload, $query, $mes ? $dates : [], $params);
+        return ['ok' => true, 'preview' => $this->fetchRows($where, $params, $mes ? 20 : 0)];
     }
 
     private function resumen(array $payload, array $query, array $dates): array

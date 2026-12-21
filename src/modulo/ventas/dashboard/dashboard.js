@@ -26,6 +26,8 @@
   const API_CART   = '/api/cartera';
   const API_COT    = '/api/cotizaciones';
   const token      = () => localStorage.getItem('token');
+  const CONCURRENCIA_DASHBOARD = 2;
+  const ESPERA_SOLICITUD_MS = 65000;
 
   let graficoEvolucion              = null;
   let graficoClientesDistribucion   = null;
@@ -37,7 +39,11 @@
       ['jefe_comercial','jefatura_comercial'].includes(perfil.codigo) && (perfil.activo ?? true));
     return esJefatura ? `${API_COT}/dashboard` : API_COT;
   }
-  let cotizacionesResumen           = null;
+  let cotizacionesDetalle;
+  let cotizacionActiva;
+  let periodoCotizaciones;
+  let cotizacionesMesDisponible = true;
+  let carteraDetalle;
   let cotizacionesPreviewActivo     = 'month';
   let guiasDespachoResumen          = null;
   let guiasDespachoPreviewAbierto    = false;
@@ -45,15 +51,6 @@
   let guiasDespachoDetalleActivo    = null;
   let ventasCompartidasRecibidas    = { rows: [], totales: { folios: 0, monto: 0 } };
   let ventasCompartidasEntregadas   = { rows: [], totales: { folios: 0, monto: 0 } };
-
-  // Datos de cartera por segmento (arrays para las tablas expandibles)
-  let carteraData = {
-    total: [], activos: [], inactivos: [], nuevos: [], recuperados: [], activosMes: []
-  };
-  let carteraRendered = {
-    total: false, activo: false, inactivo: false,
-    nuevo: false, recuperado: false, activomes: false
-  };
 
   let filtroVendedorActivo = '';
   let tiposActivos = new Set(['F', 'N', 'D']);
@@ -292,18 +289,6 @@
     el.textContent = mensaje;
   }
 
-  function ocultarEstadoDashboard() {
-    const el = document.getElementById('dashboardStatus');
-    if (!el) return;
-    el.hidden = true;
-    el.textContent = '';
-    delete el.dataset.tipo;
-  }
-
-  function reportarFalloDashboard(contexto, err) {
-    const detalle = err instanceof Error ? err.message : String(err || '');
-    mostrarEstadoDashboard(detalle ? `${contexto}. ${detalle}` : contexto);
-  }
 
   function normalizarCodigosVendedor(vendedores) {
     const codigos = new Set();
@@ -322,50 +307,18 @@
     window.Chart.register(window.ChartDataLabels);
   }
 
-  // ── Spinner ───────────────────────────────────────────────────────────────────────────────────
-  let cargaOverlay = null;
-
-  function crearSpinner() {
-    const el = document.createElement('div');
-    el.id = 'cargaOverlay';
-    el.className = 'carga-overlay';
-    el.setAttribute('role', 'status');
-    el.setAttribute('aria-label', 'Cargando datos');
-    el.innerHTML = `
-      <div class="carga-ring">
-        <svg viewBox="0 0 72 72" aria-hidden="true">
-          <circle class="carga-track" cx="36" cy="36" r="27"/>
-          <circle class="carga-arc"  cx="36" cy="36" r="27"/>
-        </svg>
-        <div class="carga-dot"></div>
-      </div>
-      <span class="carga-texto">Cargando datos...</span>
-    `;
-    document.body.appendChild(el);
-    return el;
-  }
-
-  function mostrarCarga() {
-    if (!cargaOverlay) cargaOverlay = crearSpinner();
-    const colapsado = document.getElementById('sidebar')?.classList.contains('sidebar--collapsed');
-    cargaOverlay.classList.toggle('carga-overlay--sidebar-collapsed', !!colapsado);
-    cargaOverlay.offsetHeight;
-    cargaOverlay.classList.add('carga-overlay--visible');
-    const btn = document.getElementById('btnActualizar');
-    if (btn) btn.disabled = true;
-  }
-
-  function ocultarCarga() {
-    if (cargaOverlay) cargaOverlay.classList.remove('carga-overlay--visible');
-    const btn = document.getElementById('btnActualizar');
-    if (btn) btn.disabled = false;
-  }
 
   async function verificarSesion() {
     if (!token()) { window.location.href = '../../varios/login/index.html'; return null; }
     try {
-      const {response: res, data} = await guard.json('/api/auth/me', { headers:{ Authorization:`Bearer ${token()}` } });
-      if (!res.ok || !data.ok) { window.location.href = '../../varios/login/index.html'; return null; }
+      let data;
+      if (window.appSidebarReady) {
+        data = await window.appSidebarReady;
+      } else {
+        const resultado = await guard.json('/api/auth/me', { headers:{ Authorization:`Bearer ${token()}` } });
+        if (resultado.response.ok) data = resultado.data;
+      }
+      if (!data?.ok || !data.user) { window.location.href = '../../varios/login/index.html'; return null; }
       return data.user;
     } catch { if (guard.isLeaving()) return null; window.location.href = '../../varios/login/index.html'; return null; }
   }
@@ -410,17 +363,17 @@
       ${visibles.map(m=>`<a class="nav-item" href="${m.url}"><span style="font-size:1rem">${m.icon}</span><span class="nav-label">${m.nombre}</span></a>`).join('')}`;
 
     const btnLogout = document.getElementById('btnLogout');
-    if (btnLogout) btnLogout.addEventListener('click', () => {
+    if (btnLogout && !window.__APP_SIDEBAR_LOADED__) btnLogout.addEventListener('click', () => {
       localStorage.removeItem('token'); localStorage.removeItem('user');
       window.location.href = '../../varios/login/index.html';
     });
     const sidebarToggle = document.getElementById('sidebarToggle');
-    if (sidebarToggle) sidebarToggle.addEventListener('click', () => {
+    if (sidebarToggle && !window.__APP_SIDEBAR_LOADED__) sidebarToggle.addEventListener('click', () => {
       document.getElementById('sidebar').classList.toggle('sidebar--collapsed');
       document.getElementById('mainWrapper').classList.toggle('main-wrapper--expanded');
     });
     const headerMenuBtn = document.getElementById('headerMenuBtn');
-    if (headerMenuBtn) headerMenuBtn.addEventListener('click', () => {
+    if (headerMenuBtn && !window.__APP_SIDEBAR_LOADED__) headerMenuBtn.addEventListener('click', () => {
       document.getElementById('sidebar').classList.toggle('mobile-open');
     });
 
@@ -434,7 +387,7 @@
       filtroCartera.disabled = !codigos.length;
       filtroCartera.value = '';
       if (!filtroCartera.dataset.bound) {
-        filtroCartera.addEventListener('change', () => cargarTodo());
+        filtroCartera.addEventListener('change', () => actualizarDashboard());
         filtroCartera.dataset.bound = '1';
       }
     }
@@ -455,7 +408,8 @@
     }
     const selAnio = document.getElementById('filtroAnio');
     if (selAnio) {
-      for (let y = hoy.getFullYear(); y >= 2026; y--) {
+      const primerAnio = document.getElementById('periodoSoloMuestras') ? 2025 : 2026;
+      for (let y = hoy.getFullYear(); y >= primerAnio; y--) {
         const o = document.createElement('option');
         o.value = y; o.textContent = y;
         if (y === hoy.getFullYear()) o.selected = true;
@@ -465,14 +419,16 @@
     }
   }
 
-  function getParams() {
+  let ultimoPeriodoVentas;
+  function getParams(soloMuestras = false) {
     const actual = periodoActual();
     const mesSeleccionado = Number(document.getElementById('filtroMes')?.value || actual.mes);
     const anioSeleccionado = Number(document.getElementById('filtroAnio')?.value || actual.anio);
     const mes = Number.isInteger(mesSeleccionado) && mesSeleccionado >= 1 && mesSeleccionado <= 12
       ? mesSeleccionado
       : actual.mes;
-    const anio = Number.isInteger(anioSeleccionado) && anioSeleccionado >= 2026
+    if (anioSeleccionado === 2025 && !soloMuestras) return {...(ultimoPeriodoVentas ?? actual)};
+    const anio = Number.isInteger(anioSeleccionado) && anioSeleccionado >= 2025
       ? anioSeleccionado
       : actual.anio;
 
@@ -500,42 +456,103 @@
   }
 
   // ── KPIs ──────────────────────────────────────────────────────────────────────────────────
-  async function cargarResumen() {
-    try {
-      const {response: res, data} = await guard.json(`${API}/resumen?${new URLSearchParams(getParams())}`, { headers:{ Authorization:`Bearer ${token()}` } });
-      if (!data.ok) throw new Error(data.error);
-      const { totalVentas, meta, progreso, pctDescuentoGlobal } = data;
-      setText('kpiTotalVentas', formatCLP(totalVentas));
-      setText('kpiMeta',        formatCLP(meta));
-      const descRedondeado = pctDescuentoGlobal > 0 ? Math.round(Number(pctDescuentoGlobal)) : 0;
-      setText('kpiDescuento',   descRedondeado > 0 ? `${descRedondeado}%` : '0%');
-      const pct  = Math.min(progreso, 100);
-      setText('kpiProgresoPct', `${progreso}%`);
-      const fill = document.getElementById('progresoFill');
-      if (fill) {
-        fill.style.width      = `${pct}%`;
-        fill.style.background = progreso >= 100 ? 'var(--color-primary)' : progreso >= 70 ? 'var(--color-accent)' : 'var(--color-danger)';
-      }
-    } catch (err) { if (guard.isLeaving() || err.name === 'AbortError') return;
-      console.error('[cargarResumen]', err);
-      reportarFalloDashboard('No se pudo cargar el resumen del dashboard', err);
+  function mostrarResumen(data) {
+    const { totalVentas, meta, progreso, pctDescuentoGlobal } = data;
+    setText('kpiTotalVentas', formatCLP(totalVentas));
+    setText('kpiMeta',        formatCLP(meta));
+    const descRedondeado = pctDescuentoGlobal > 0 ? Math.round(Number(pctDescuentoGlobal)) : 0;
+    setText('kpiDescuento',   descRedondeado > 0 ? `${descRedondeado}%` : '0%');
+    const pct  = Math.min(progreso, 100);
+    setText('kpiProgresoPct', `${progreso}%`);
+    const fill = document.getElementById('progresoFill');
+    if (fill) {
+      fill.style.width      = `${pct}%`;
+      fill.style.background = progreso >= 100 ? 'var(--color-primary)' : progreso >= 70 ? 'var(--color-accent)' : 'var(--color-danger)';
     }
   }
 
-  function cotizacionesLista(tipo) {
-    return tipo === 'total'
-      ? (cotizacionesResumen?.total?.preview || [])
-      : (cotizacionesResumen?.mes?.preview || []);
+  function nuevoContextoDetalle(filtros) {
+    return {filtros, token:token(), controller:new AbortController(), solicitudes:new Map()};
   }
 
-  function renderCotizacionesResumen() {
-    const mes = cotizacionesResumen?.mes || {};
-    const total = cotizacionesResumen?.total || {};
-    setText('cotizacionesMesCount', Number(mes.totalCotizaciones || 0).toLocaleString('es-CL'));
-    setText('cotizacionesMesMonto', formatCLP(mes.montoCotizado || 0));
+  function detalleVigente(contexto) {
+    return !contexto.controller.signal.aborted && contexto.token === token() && !guard.isLeaving();
+  }
+
+  function solicitarLista(contexto, ruta, filtros = contexto.filtros) {
+    const url = `${ruta}?${new URLSearchParams(filtros)}`;
+    if (!contexto.solicitudes.has(url)) {
+      const solicitud = guard.json(url, {
+        signal:contexto.controller.signal, headers:{Authorization:`Bearer ${contexto.token}`},
+      }).then(({response, data}) => {
+        if (!response.ok || !data?.ok) throw new Error(data?.error || 'No se pudo cargar el listado.');
+        return data;
+      }).catch(error => {
+        contexto.solicitudes.delete(url);
+        throw error;
+      });
+      contexto.solicitudes.set(url, solicitud);
+    }
+    return contexto.solicitudes.get(url);
+  }
+
+  function estadoListado(tbody, columnas, texto, reintentar) {
+    if (!tbody) return;
+    tbody.replaceChildren();
+    const fila = tbody.insertRow();
+    fila.className = 'tabla-empty';
+    const celda = fila.insertCell();
+    celda.colSpan = columnas;
+    const estado = document.createElement('span');
+    estado.setAttribute('role', 'status');
+    estado.textContent = texto;
+    celda.append(estado);
+    if (reintentar) {
+      const boton = document.createElement('button');
+      boton.type = 'button';
+      boton.className = 'btn-buscar btn-buscar--ghost';
+      boton.textContent = 'Reintentar';
+      boton.addEventListener('click', reintentar, {once:true});
+      celda.append(' ', boton);
+    }
+  }
+
+  function prepararListado(tbody) {
+    tbody.replaceChildren();
+    tbody.setAttribute('aria-busy', 'true');
+  }
+
+  function mostrarCotizaciones(data, filtros) {
+    cotizacionesDetalle = nuevoContextoDetalle(filtros);
+    cotizacionesDetalle.resumenMes = data.mes || {};
+    const total = data.total || {};
+    mostrarIndicadoresCotizacionesMes();
     setText('cotizacionesTotalCount', Number(total.totalCotizaciones || 0).toLocaleString('es-CL'));
     setText('cotizacionesTotalMonto', formatCLP(total.montoCotizado || 0));
-    renderCotizacionesPreview();
+    const abierto = document.querySelector('[data-cot-body]:not([hidden])');
+    if (abierto) void cargarVistaCotizaciones(abierto.dataset.cotBody);
+  }
+
+  function mostrarIndicadoresCotizacionesMes() {
+    const mes = cotizacionesMesDisponible ? cotizacionesDetalle?.resumenMes : null;
+    setText('cotizacionesMesCount', mes ? Number(mes.totalCotizaciones || 0).toLocaleString('es-CL') : '—');
+    setText('cotizacionesMesMonto', mes ? formatCLP(mes.montoCotizado || 0) : '—');
+  }
+
+  function actualizarPeriodoCotizaciones(seleccion) {
+    periodoCotizaciones = etiquetaPeriodo(seleccion);
+    const disponible = apiCotizacionesDashboard() === API_COT || seleccion.anio >= 2026;
+    const cambioDisponibilidad = cotizacionesMesDisponible !== disponible;
+    cotizacionesMesDisponible = disponible;
+    setText('cotizacionesMesEtiqueta', `COTIZACIONES — ${periodoCotizaciones.toLocaleUpperCase('es-CL')}`);
+    if (cotizacionesPreviewActivo === 'month') setText('cotizacionesPreviewBadge', periodoCotizaciones);
+    const aviso = document.getElementById('cotizacionesMesAviso');
+    if (aviso) aviso.hidden = disponible;
+    if (cambioDisponibilidad) {
+      mostrarIndicadoresCotizacionesMes();
+      if (!disponible && cotizacionesPreviewActivo === 'month') cerrarDetalleCotizacion();
+    }
+    return cambioDisponibilidad;
   }
 
   function setCotizacionesPreview(tipo, abrirDetalle = true) {
@@ -556,8 +573,8 @@
     setText('cotizacionesPreviewSubtitulo', cotizacionesPreviewActivo === 'total'
       ? 'Resumen general, estado y detalle histórico de cotizaciones.'
       : 'Resumen general, estado y detalle del período seleccionado.');
-    setText('cotizacionesPreviewBadge', cotizacionesPreviewActivo === 'total' ? 'Históricas' : 'Mes seleccionado');
-    renderCotizacionesPreview();
+    setText('cotizacionesPreviewBadge', cotizacionesPreviewActivo === 'total' ? 'Históricas' : (periodoCotizaciones || 'Mes seleccionado'));
+    if (abrirDetalle) void cargarVistaCotizaciones(cotizacionesPreviewActivo);
   }
 
   function ensureCotizacionesSection() {
@@ -587,9 +604,10 @@
               </svg>
             </div>
             <div class="cartera-card-info">
-              <span class="cartera-card-label">COTIZACIONES DEL MES</span>
+              <span class="cartera-card-label" id="cotizacionesMesEtiqueta">COTIZACIONES DEL MES</span>
               <span class="cartera-card-count" id="cotizacionesMesCount">—</span>
               <span class="cartera-card-desc">Monto cotizado: <strong id="cotizacionesMesMonto">—</strong></span>
+              <span class="cartera-card-desc" id="cotizacionesMesAviso" hidden>Período no disponible para Jefatura.</span>
             </div>
             <svg class="cartera-chevron" xmlns="http://www.w3.org/2000/svg" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m6 9 6 6 6-6"/></svg>
           </button>
@@ -608,7 +626,6 @@
                   </tr>
                 </thead>
                 <tbody id="tbodyCotizacionesPreviewMonth">
-                  <tr class="tabla-empty"><td colspan="7">Cargando...</td></tr>
                 </tbody>
               </table>
             </div>
@@ -644,7 +661,6 @@
                   </tr>
                 </thead>
                 <tbody id="tbodyCotizacionesPreviewTotal">
-                  <tr class="tabla-empty"><td colspan="7">Cargando...</td></tr>
                 </tbody>
               </table>
             </div>
@@ -664,16 +680,13 @@
     });
   }
 
-  function renderCotizacionesPreview() {
-    const renderBody = (tbodyId, lista) => {
-      const tbody = document.getElementById(tbodyId);
-      if (!tbody) return;
-      if (!Array.isArray(lista) || !lista.length) {
-        tbody.innerHTML = '<tr class="tabla-empty"><td colspan="7">Sin cotizaciones para mostrar</td></tr>';
-        return;
-      }
+  function renderCotizacionesPreview(tbody, lista) {
+    if (!Array.isArray(lista) || !lista.length) {
+      estadoListado(tbody, 7, 'Sin cotizaciones para mostrar');
+      return;
+    }
 
-      tbody.innerHTML = lista.map(item => `
+    tbody.innerHTML = lista.map(item => `
         <tr>
           <td><strong>N° ${escHtml(item.CotNum) || '—'}</strong></td>
           <td>${escHtml(item.fecha_formato) || '—'}</td>
@@ -687,24 +700,31 @@
         </tr>
       `).join('');
 
-      tbody.querySelectorAll('[data-cot-detalle]').forEach(btn => {
-        btn.addEventListener('click', () => abrirDetalleCotizacion(btn.dataset.cotDetalle));
-      });
-    };
-
-    renderBody('tbodyCotizacionesPreviewMonth', cotizacionesLista('month'));
-    renderBody('tbodyCotizacionesPreviewTotal', cotizacionesLista('total'));
+    tbody.querySelectorAll('[data-cot-detalle]').forEach(btn => {
+      btn.addEventListener('click', () => abrirDetalleCotizacion(btn.dataset.cotDetalle));
+    });
   }
 
-  async function cargarCotizacionesDashboard() {
+  async function cargarVistaCotizaciones(tipo) {
+    const contexto = cotizacionesDetalle;
+    const tbody = document.getElementById(tipo === 'total' ? 'tbodyCotizacionesPreviewTotal' : 'tbodyCotizacionesPreviewMonth');
+    if (!tbody) return;
+    if (tipo === 'month' && !cotizacionesMesDisponible) {
+      tbody.removeAttribute('aria-busy');
+      estadoListado(tbody, 7, 'El detalle mensual de Jefatura está disponible desde 2026.');
+      return;
+    }
+    if (!contexto || !detalleVigente(contexto)) return;
+    const vistaVigente = () => detalleVigente(contexto) && (tipo === 'total' || cotizacionesMesDisponible);
+    prepararListado(tbody);
     try {
-      const {response: res, data} = await guard.json(`${apiCotizacionesDashboard()}/resumen?${new URLSearchParams(getParams())}`, { headers:{ Authorization:`Bearer ${token()}` } });
-      if (!data.ok) throw new Error(data.error);
-      cotizacionesResumen = data;
-      renderCotizacionesResumen();
-    } catch (err) { if (guard.isLeaving() || err.name === 'AbortError') return;
-      console.error('[cargarCotizacionesDashboard]', err);
-      reportarFalloDashboard('No se pudieron cargar las cotizaciones', err);
+      const data = await solicitarLista(contexto, apiCotizacionesDashboard()+'/vista',
+        {...contexto.filtros, alcance:tipo === 'total' ? 'total' : 'mes'});
+      if (vistaVigente()) renderCotizacionesPreview(tbody, data.preview);
+    } catch (error) {
+      if (vistaVigente()) estadoListado(tbody, 7, error.message, () => cargarVistaCotizaciones(tipo));
+    } finally {
+      if (detalleVigente(contexto)) tbody.removeAttribute('aria-busy');
     }
   }
 
@@ -879,7 +899,7 @@
     modal.classList.add('is-open');
     modal.setAttribute('aria-hidden', 'false');
     setText('modalGuiaDespachoDashboardTitulo', `Detalle guia Nro ${folio}`);
-    setText('modalGuiaDespachoDashboardSubtitulo', 'Cargando detalle...');
+    setText('modalGuiaDespachoDashboardSubtitulo', '');
     setText('modalGuiaDespachoDashboardFolio', renderDatoTexto(folio));
     setText('modalGuiaDespachoDashboardFecha', '-');
     setText('modalGuiaDespachoDashboardCliente', '-');
@@ -887,7 +907,7 @@
     setText('modalGuiaDespachoDashboardVendedor', '-');
     setText('modalGuiaDespachoDashboardTotal', formatCLP(0));
     setText('modalGuiaDespachoDashboardFooter', formatCLP(0));
-    tbody.innerHTML = '<tr class="tabla-empty"><td colspan="5">Cargando detalle...</td></tr>';
+    tbody.replaceChildren();
 
     const cached = guiasDespachoDetalleCache.get(key);
     if (cached) {
@@ -993,7 +1013,6 @@
                   </tr>
                 </thead>
                 <tbody id="tbodyGuiasDespacho">
-                  <tr class="tabla-empty"><td colspan="7">Cargando...</td></tr>
                 </tbody>
               </table>
             </div>
@@ -1009,57 +1028,34 @@
     setGuiasDespachoPreview(false);
   }
 
-  async function cargarGuiasDespachoDashboard() {
+  function mostrarGuias(data) {
     const tbody = document.getElementById('tbodyGuiasDespacho');
     const totalBadge = document.getElementById('guiasDespachoTotalBadge');
-    const count = document.getElementById('guiasDespachoCount');
-    const monto = document.getElementById('guiasDespachoMonto');
-    guiasDespachoResumen = null;
-    if (tbody) tbody.innerHTML = '<tr class="tabla-empty"><td colspan="7">Cargando...</td></tr>';
-    if (totalBadge) totalBadge.textContent = 'Cargando...';
-    if (count) count.textContent = '—';
-    if (monto) monto.textContent = '—';
-
-    try {
-      const {response: res, data} = await guard.json(`${API}/guias-despacho?${new URLSearchParams(getCarteraParams())}`, {
-        headers: { Authorization: `Bearer ${token()}` },
-      });
-      if (!res.ok || !data.ok) {
-        throw new Error(data.error || 'No se pudieron cargar las guías de despacho');
-      }
-      guiasDespachoResumen = data;
-      renderGuiasDespachoPreview();
-      setGuiasDespachoPreview(guiasDespachoPreviewAbierto);
-      if (totalBadge) {
-        totalBadge.textContent = `${Number(data.resumen?.total_folios || 0).toLocaleString('es-CL')} registros`;
-      }
-      const guias = guiasDespachoLista();
-      if (!guias.length && tbody) {
-        tbody.innerHTML = '<tr class="tabla-empty"><td colspan="6">Sin guías de despacho para el período seleccionado</td></tr>';
-      }
-    } catch (err) { if (guard.isLeaving() || err.name === 'AbortError') return;
-      console.error('[cargarGuiasDespachoDashboard]', err);
-      guiasDespachoResumen = { periodo: getCarteraParams(), resumen: { total_folios: 0, total_monto: 0 }, guias: [] };
-      if (tbody) {
-        tbody.innerHTML = '<tr class="tabla-empty"><td colspan="6">No se pudo cargar las guías de despacho</td></tr>';
-      }
-      if (totalBadge) totalBadge.textContent = 'Error al cargar';
-      if (count) count.textContent = '0';
-      if (monto) monto.textContent = formatCLP(0);
-      reportarFalloDashboard('No se pudieron cargar las guías de despacho', err);
+    guiasDespachoResumen = data;
+    renderGuiasDespachoPreview();
+    setGuiasDespachoPreview(guiasDespachoPreviewAbierto);
+    if (totalBadge) {
+      totalBadge.textContent = `${Number(data.resumen?.total_folios || 0).toLocaleString('es-CL')} registros`;
+    }
+    const guias = guiasDespachoLista();
+    if (!guias.length && tbody) {
+      tbody.innerHTML = '<tr class="tabla-empty"><td colspan="6">Sin guías de despacho para el período seleccionado</td></tr>';
     }
   }
 
   async function abrirDetalleCotizacion(cotNum) {
     const modal = document.getElementById('modalCotizacionDashboard');
     const tbody = document.getElementById('tbodyDetalleCotizacionDashboard');
-    if (!modal || !tbody || !cotNum) return;
+    const contexto = cotizacionesDetalle;
+    if (!modal || !tbody || !cotNum || !contexto || !detalleVigente(contexto)) return;
+    cotizacionActiva = cotNum;
+    const mostrar = () => detalleVigente(contexto) && cotizacionActiva === cotNum && modal.classList.contains('is-open');
     modal.classList.add('is-open');
     modal.setAttribute('aria-hidden', 'false');
-    tbody.innerHTML = '<tr class="tabla-empty"><td colspan="8">Cargando...</td></tr>';
+    tbody.replaceChildren();
     try {
-      const {response: res, data} = await guard.json(`${apiCotizacionesDashboard()}/detalle/${encodeURIComponent(cotNum)}`, { headers:{ Authorization:`Bearer ${token()}` } });
-      if (!res.ok || !data.ok) throw new Error(data.error || 'No se pudo cargar el detalle');
+      const data = await solicitarLista(contexto, `${apiCotizacionesDashboard()}/detalle/${encodeURIComponent(cotNum)}`, {});
+      if (!mostrar()) return;
       const cot = data.cotizacion || {};
       setText('modalCotizacionDashboardTitulo', `Cotización ${cot.CotNum || cotNum}`);
       setText('modalCotizacionDashboardSubtitulo', cot.fecha_formato ? `Emitida el ${cot.fecha_formato}` : 'Detalle de cotización');
@@ -1085,7 +1081,7 @@
           <td style="text-align:right">${formatCLP(row.CtTotLinea || 0)}</td>
         </tr>
       `).join('');
-    } catch (err) { if (guard.isLeaving() || err.name === 'AbortError') return;
+    } catch (err) { if (!mostrar()) return;
       console.error('[abrirDetalleCotizacion]', err);
       tbody.innerHTML = '<tr class="tabla-empty"><td colspan="8">No se pudo cargar el detalle</td></tr>';
     }
@@ -1094,158 +1090,107 @@
   // Gráfico
   const MESES_LABEL = ['Ene','Feb','Mar','Abr','May','Jun','Jul','Ago','Sep','Oct','Nov','Dic'];
 
-  async function cargarGrafico() {
-    try {
-      const { mes, anio } = getParams();
-      setText('graficoTitulo', `Evolución Mensual — ${MESES_NOMBRE[Number(mes) - 1]} ${anio}`);
-      const {response: res, data} = await guard.json(`${API}/evolucion?${new URLSearchParams({ mes, anio })}`, { headers:{ Authorization:`Bearer ${token()}` } });
-      if (!data.ok) throw new Error(data.error);
-      const labels = data.evolucion.map(e => MESES_LABEL[e.mes - 1]);
-      const ventas = data.evolucion.map(e => e.ventas);
-      const meta   = data.evolucion.map(e => Number(e.meta_mes ?? e.meta ?? 0));
-      const metaOrigen = data.evolucion.map(e => {
-        if (e.prorrateada) return 'Meta anual';
-        if (e.tipo_meta === 'mensual') return 'Meta mensual específica';
-        if (e.tipo_meta === 'anual') return 'Meta anual';
-        return 'Meta';
-      });
-      const canvas = document.getElementById('graficoEvolucion');
-      if (!canvas) return;
-      const ctx = canvas.getContext('2d');
-      if (graficoEvolucion) graficoEvolucion.destroy();
-      graficoEvolucion = new Chart(ctx, {
-        type:'line',
-        data:{ labels, datasets:[
-          { label:'Ventas', data:ventas, borderColor:'#00E2A7', backgroundColor:'rgba(0,226,167,0.08)', tension:0.4, fill:true, pointRadius:5, pointHoverRadius:7, borderWidth:2.5 },
-          { label:'Meta',   data:meta,   borderColor:'#F5A623', backgroundColor:'transparent', borderDash:[6,4], tension:0, fill:false, pointRadius:0, borderWidth:2 }
-        ]},
-        options:{
-          responsive:true, maintainAspectRatio:false,
-          interaction:{ mode:'index', intersect:false },
-          plugins:{
-            datalabels:{ display:false },
-            legend:{ position:'top', labels:{ font:{ family:'Montserrat', size:12 }, usePointStyle:true } },
-            tooltip:{
-              callbacks:{
-                label:ctx2 => {
-                  const monto = new Intl.NumberFormat('es-CL',{style:'currency',currency:'CLP',maximumFractionDigits:0}).format(ctx2.parsed.y);
-                  if (ctx2.dataset.label === 'Meta') {
-                    return ` ${ctx2.dataset.label}: ${monto} (${metaOrigen[ctx2.dataIndex]})`;
-                  }
-                  return ` ${ctx2.dataset.label}: ${monto}`;
+  function mostrarEvolucion(data, params) {
+    setText('graficoTitulo', 'Evolución Mensual — ' + params.anio);
+    const labels = data.evolucion.map(e => MESES_LABEL[e.mes - 1]);
+    const ventas = data.evolucion.map(e => e.ventas);
+    const meta   = data.evolucion.map(e => Number(e.meta_mes ?? e.meta ?? 0));
+    const metaOrigen = data.evolucion.map(e => {
+      if (e.prorrateada) return 'Meta anual';
+      if (e.tipo_meta === 'mensual') return 'Meta mensual específica';
+      if (e.tipo_meta === 'anual') return 'Meta anual';
+      return 'Meta';
+    });
+    const canvas = document.getElementById('graficoEvolucion');
+    if (!canvas) return;
+    const ctx = canvas.getContext('2d');
+    if (graficoEvolucion) graficoEvolucion.destroy();
+    graficoEvolucion = new Chart(ctx, {
+      type:'line',
+      data:{ labels, datasets:[
+        { label:'Ventas', data:ventas, borderColor:'#00E2A7', backgroundColor:'rgba(0,226,167,0.08)', tension:0.4, fill:true, pointRadius:5, pointHoverRadius:7, borderWidth:2.5 },
+        { label:'Meta',   data:meta,   borderColor:'#F5A623', backgroundColor:'transparent', borderDash:[6,4], tension:0, fill:false, pointRadius:0, borderWidth:2 }
+      ]},
+      options:{
+        responsive:true, maintainAspectRatio:false,
+        interaction:{ mode:'index', intersect:false },
+        plugins:{
+          datalabels:{ display:false },
+          legend:{ position:'top', labels:{ font:{ family:'Montserrat', size:12 }, usePointStyle:true } },
+          tooltip:{
+            callbacks:{
+              label:ctx2 => {
+                const monto = new Intl.NumberFormat('es-CL',{style:'currency',currency:'CLP',maximumFractionDigits:0}).format(ctx2.parsed.y);
+                if (ctx2.dataset.label === 'Meta') {
+                  return ` ${ctx2.dataset.label}: ${monto} (${metaOrigen[ctx2.dataIndex]})`;
                 }
+                return ` ${ctx2.dataset.label}: ${monto}`;
               }
             }
-          },
-          scales:{
-            y:{ beginAtZero:true, ticks:{ font:{family:'Open Sans',size:11}, callback: v => new Intl.NumberFormat('es-CL',{notation:'compact',compactDisplay:'short'}).format(v) }, grid:{color:'rgba(0,0,0,0.05)'} },
-            x:{ ticks:{font:{family:'Open Sans',size:11}}, grid:{display:false} }
           }
+        },
+        scales:{
+          y:{ beginAtZero:true, ticks:{ font:{family:'Open Sans',size:11}, callback: v => new Intl.NumberFormat('es-CL',{notation:'compact',compactDisplay:'short'}).format(v) }, grid:{color:'rgba(0,0,0,0.05)'} },
+          x:{ ticks:{font:{family:'Open Sans',size:11}}, grid:{display:false} }
         }
-      });
-    } catch (err) { if (guard.isLeaving() || err.name === 'AbortError') return;
-      console.error('[cargarGrafico]', err);
-      reportarFalloDashboard('No se pudo cargar la evolución mensual', err);
-    }
+      }
+    });
   }
 
   // ── Tabla vendedores ──────────────────────────────────────────────────────────────────────
-  async function cargarVendedores() {
-    try {
+  function mostrarVendedores(data) {
+    const tbody = document.getElementById('tbodyVendedores');
+    if (!tbody) return;
+    if (!Array.isArray(data.vendedores) || !data.vendedores.length) {
       renderVendedoresVacios();
-      const {response: res, data} = await guard.json(`${API}/vendedores?${new URLSearchParams(getParams())}`, { headers:{ Authorization:`Bearer ${token()}` } });
-      const tbody = document.getElementById('tbodyVendedores');
-      if (!tbody) return;
-      if (!data.ok || !Array.isArray(data.vendedores) || !data.vendedores.length) {
-        renderVendedoresVacios();
-        return;
-      }
-      tbody.innerHTML = data.vendedores.map(v => {
-        const totalVentasCobrado = Number(v.totalVentasCobrado || 0);
-        const ventaRealLista     = Number(v.ventaRealLista     || 0);
-        const pctDescuento       = formatPctDescuento(v.pctDescuento);
-        return `
-        <tr>
-          <td><strong>${escHtml(v.codVendedor)}</strong></td>
-          <td>${escHtml(v.nombreVendedor) || '—'}</td>
-          <td>${v.totalFolios}</td>
-          <td style="text-align:right">${formatCLP(totalVentasCobrado)}</td>
-          <td style="text-align:right">${formatCLP(ventaRealLista)}</td>
-          <td style="text-align:right">${pctDescuento}</td>
-        </tr>`;
-      }).join('');
-      const totales = data.totales || {};
-      const sumVentas = Number(totales.totalVentasCobrado ?? data.vendedores.reduce((s, v) => s + Number(v.totalVentasCobrado || 0), 0));
-      const sumLista  = Number(totales.ventaRealLista ?? data.vendedores.reduce((s, v) => s + Number(v.ventaRealLista || 0), 0));
-      const descuento = totales.pctDescuento !== undefined && totales.pctDescuento !== null
-        ? Number(totales.pctDescuento)
-        : (sumLista > 0 ? Math.round((1 - sumVentas / sumLista) * 10000) / 100 : null);
-      renderVendedoresFooter(sumVentas, sumLista, descuento);
-    } catch (err) { if (guard.isLeaving() || err.name === 'AbortError') return;
-      console.error('[cargarVendedores]', err);
-      reportarFalloDashboard('No se pudo cargar la tabla de vendedores', err);
+      return;
     }
+    tbody.innerHTML = data.vendedores.map(v => {
+      const totalVentasCobrado = Number(v.totalVentasCobrado || 0);
+      const ventaRealLista     = Number(v.ventaRealLista     || 0);
+      const pctDescuento       = formatPctDescuento(v.pctDescuento);
+      return `
+      <tr>
+        <td><strong>${escHtml(v.codVendedor)}</strong></td>
+        <td>${escHtml(v.nombreVendedor) || '—'}</td>
+        <td>${v.totalFolios}</td>
+        <td style="text-align:right">${formatCLP(totalVentasCobrado)}</td>
+        <td style="text-align:right">${formatCLP(ventaRealLista)}</td>
+        <td style="text-align:right">${pctDescuento}</td>
+      </tr>`;
+    }).join('');
+    const totales = data.totales || {};
+    const sumVentas = Number(totales.totalVentasCobrado ?? data.vendedores.reduce((s, v) => s + Number(v.totalVentasCobrado || 0), 0));
+    const sumLista  = Number(totales.ventaRealLista ?? data.vendedores.reduce((s, v) => s + Number(v.ventaRealLista || 0), 0));
+    const descuento = totales.pctDescuento !== undefined && totales.pctDescuento !== null
+      ? Number(totales.pctDescuento)
+      : (sumLista > 0 ? Math.round((1 - sumVentas / sumLista) * 10000) / 100 : null);
+    renderVendedoresFooter(sumVentas, sumLista, descuento);
   }
 
   // ── Tabla ventas del mes ──────────────────────────────────────────────────────────────────
-  async function cargarVentasCompartidasRecibidas() {
-    try {
-      renderVentasCompartidasRecibidasEmpty('Cargando...');
-      const {response: res, data} = await guard.json(`${API}/ventas-compartidas-resumen?${new URLSearchParams(getParams())}`, { headers:{ Authorization:`Bearer ${token()}` } });
-      if (!data.ok) throw new Error(data.error || 'Error al cargar el resumen de ventas compartidas');
-      ventasCompartidasRecibidas = {
-        rows: Array.isArray(data.ventasCompartidasRecibidas) ? data.ventasCompartidasRecibidas : [],
-        totales: data.totales || { folios: 0, monto: 0 },
-      };
-      renderVentasCompartidasRecibidas();
-    } catch (err) { if (guard.isLeaving() || err.name === 'AbortError') return;
-      console.error('[cargarVentasCompartidasRecibidas]', err);
-      ventasCompartidasRecibidas = { rows: [], totales: { folios: 0, monto: 0 } };
-      renderVentasCompartidasRecibidasEmpty('No se pudieron cargar las ventas compartidas recibidas.');
-      reportarFalloDashboard('No se pudieron cargar las ventas compartidas recibidas', err);
-    }
+  function mostrarCompartidasRecibidas(data) {
+    ventasCompartidasRecibidas = {
+      rows: Array.isArray(data.ventasCompartidasRecibidas) ? data.ventasCompartidasRecibidas : [],
+      totales: data.totales || { folios: 0, monto: 0 },
+    };
+    renderVentasCompartidasRecibidas();
   }
 
-  async function cargarVentasCompartidasEntregadas() {
-    const section = document.getElementById('seccionCompartidasEntregadas');
-    const coordCodes = codigosCoordinadorUsuario();
-    if (!coordCodes.length && !usuarioSesion?.is_admin) {
-      if (section) section.hidden = true;
-      return;
-    }
-
-    try {
-      renderVentasCompartidasEntregadasEmpty('Cargando...');
-      const {response: res, data} = await guard.json(`${API}/ventas-compartidas-entregadas-resumen?${new URLSearchParams(getParams())}`, { headers:{ Authorization:`Bearer ${token()}` } });
-      if (!data.ok) throw new Error(data.error || 'Error al cargar las ventas compartidas entregadas');
-      ventasCompartidasEntregadas = {
-        rows: Array.isArray(data.ventasCompartidasEntregadas) ? data.ventasCompartidasEntregadas : [],
-        totales: data.totales || { folios: 0, monto: 0 },
-      };
-      renderVentasCompartidasEntregadas();
-    } catch (err) { if (guard.isLeaving() || err.name === 'AbortError') return;
-      console.error('[cargarVentasCompartidasEntregadas]', err);
-      ventasCompartidasEntregadas = { rows: [], totales: { folios: 0, monto: 0 } };
-      renderVentasCompartidasEntregadasEmpty('No se pudieron cargar las ventas compartidas entregadas.');
-      reportarFalloDashboard('No se pudieron cargar las ventas compartidas entregadas', err);
-    }
+  function mostrarCompartidasEntregadas(data) {
+    ventasCompartidasEntregadas = {
+      rows: Array.isArray(data.ventasCompartidasEntregadas) ? data.ventasCompartidasEntregadas : [],
+      totales: data.totales || { folios: 0, monto: 0 },
+    };
+    renderVentasCompartidasEntregadas();
   }
 
   let ventasMesData = [];
 
-  async function cargarVentasMes() {
-    try {
-      const params = new URLSearchParams(getParams());
-      params.set('include_compartidas', '1');
-      const {response: res, data} = await guard.json(`${API}/ventas-mes?${params.toString()}`, { headers:{ Authorization:`Bearer ${token()}` } });
-      if (!data.ok) throw new Error(data.error);
-      ventasMesData = data.ventas || [];
-      poblarFiltroVendedor(ventasMesData);
-      aplicarFiltrosVentasMes();
-    } catch (err) { if (guard.isLeaving() || err.name === 'AbortError') return;
-      console.error('[cargarVentasMes]', err);
-      reportarFalloDashboard('No se pudo cargar las ventas del mes', err);
-    }
+  function mostrarVentasMes(data) {
+    ventasMesData = data.ventas || [];
+    poblarFiltroVendedor(ventasMesData);
+    aplicarFiltrosVentasMes();
   }
 
   function poblarFiltroVendedor(lista) {
@@ -1314,7 +1259,7 @@
     const venta = ventasMesData.find(v => String(v.Folio) === String(folio));
     setText('modalSubtitulo', venta ? `${venta.cliente||''} • ${venta.fecha_formato||''}` : '');
     setText('modalTotalValor', '—');
-    tbody.innerHTML = '<tr><td colspan="8" style="text-align:center;padding:2rem">Cargando...</td></tr>';
+    tbody.replaceChildren();
     overlay.classList.add('modal-overlay--visible');
     overlay.setAttribute('aria-hidden','false');
     document.body.style.overflow = 'hidden';
@@ -1351,48 +1296,26 @@
   }
 
   // ── CARTERA DE CLIENTES ───────────────────────────────────────────────────────────────────
-  async function cargarCartera() {
-    try {
-      const {response: res, data} = await guard.json(`${API_CART}?${new URLSearchParams(getCarteraParams())}`, { headers:{ Authorization:`Bearer ${token()}` } });
-      if (!data.ok) throw new Error(data.error || 'Error cartera');
+  function mostrarCartera(data, filtros) {
+    carteraDetalle = nuevoContextoDetalle(filtros);
+    const total      = data.TotalClientes      ?? data.totalClientes      ?? null;
+    const activos    = data.ClientesActivos    ?? data.clientesActivos    ?? null;
+    const inactivos  = data.ClientesInactivos  ?? data.clientesInactivos  ?? null;
+    const nuevos     = data.ClientesNuevos     ?? data.clientesNuevos     ?? null;
+    const recuperados= data.ClientesRecuperados?? data.clientesRecuperados?? null;
+    actualizarTextoCartera(data.DiasInactividad, data.DiasRecuperacion);
 
-      const total      = data.TotalClientes      ?? data.totalClientes      ?? null;
-      const activos    = data.ClientesActivos    ?? data.clientesActivos    ?? null;
-      const inactivos  = data.ClientesInactivos  ?? data.clientesInactivos  ?? null;
-      const nuevos     = data.ClientesNuevos     ?? data.clientesNuevos     ?? null;
-      const recuperados= data.ClientesRecuperados?? data.clientesRecuperados?? null;
-      actualizarTextoCartera(data.DiasInactividad, data.DiasRecuperacion);
+    setText('countTotal',      total       !== null ? String(total)       : '—');
+    setText('countActivo',     activos     !== null ? String(activos)     : '—');
+    setText('countInactivo',   inactivos   !== null ? String(inactivos)   : '—');
+    setText('countNuevo',      nuevos      !== null ? String(nuevos)      : '—');
+    setText('countRecuperado', recuperados !== null ? String(recuperados) : '—');
 
-      setText('countTotal',      total       !== null ? String(total)       : '—');
-      setText('countActivo',     activos     !== null ? String(activos)     : '—');
-      setText('countInactivo',   inactivos   !== null ? String(inactivos)   : '—');
-      setText('countNuevo',      nuevos      !== null ? String(nuevos)      : '—');
-      setText('countRecuperado', recuperados !== null ? String(recuperados) : '—');
-
-      carteraData.total      = data.total         || [];
-      carteraData.activos    = data.activos        || [];
-      carteraData.inactivos  = data.inactivos      || [];
-      carteraData.nuevos     = data.nuevos         || [];
-      carteraData.recuperados= data.recuperados    || [];
-      carteraData.activosMes = data.activosMesActual || [];
-
-      setText('countActivoMes', String(carteraData.activosMes.length));
-
-      carteraRendered = {
-        total: false, activo: false, inactivo: false,
-        nuevo: false, recuperado: false, activomes: false
-      };
-
-      ['total','activo','inactivo','nuevo','recuperado','activomes'].forEach(tipo => {
-        const lista = document.getElementById(`lista${capitalize(tipo)}`);
-        if (lista && !lista.hidden) renderCartaTipo(tipo);
-      });
-    } catch (err) { if (guard.isLeaving() || err.name === 'AbortError') return;
-      console.error('[cargarCartera]', err);
-      reportarFalloDashboard('No se pudo cargar la cartera de clientes', err);
-      ['countTotal','countActivo','countInactivo','countNuevo','countRecuperado','countActivoMes']
-        .forEach(id => setText(id, '—'));
-    }
+    setText('countActivoMes', String(data.ClientesActivosMesActual ?? 0));
+    Object.keys(CARTERA_KEY).forEach(tipo => {
+      const lista = document.getElementById(`lista${capitalize(tipo)}`);
+      if (lista && !lista.hidden) void cargarListaCartera(tipo);
+    });
   }
 
   const CARTERA_KEY = {
@@ -1401,7 +1324,7 @@
     inactivo:   'inactivos',
     nuevo:      'nuevos',
     recuperado: 'recuperados',
-    activomes:  'activosMes'
+    activomes:  'activosMesActual'
   };
   const CARTERA_VACIO = {
     total:      'Sin clientes en cartera',
@@ -1412,9 +1335,30 @@
     activomes:  'Sin clientes activos este mes'
   };
 
-  function renderCartaTipo(tipo, filtro) {
-    const q = (filtro || '').toLowerCase();
-    const fuente = carteraData[CARTERA_KEY[tipo]] || [];
+  async function cargarListaCartera(tipo) {
+    const contexto = carteraDetalle;
+    const tbody = document.getElementById(`tbody${capitalize(tipo)}`);
+    if (!tbody || !contexto || !detalleVigente(contexto)) return;
+    if (contexto.datos) return renderCartaTipo(tipo);
+    prepararListado(tbody);
+    try {
+      const data = await solicitarLista(contexto, API_CART);
+      if (detalleVigente(contexto)) {
+        contexto.datos = data;
+        renderCartaTipo(tipo);
+      }
+    } catch (error) {
+      if (detalleVigente(contexto)) estadoListado(tbody, 5, error.message, () => cargarListaCartera(tipo));
+    } finally {
+      if (detalleVigente(contexto)) tbody.removeAttribute('aria-busy');
+    }
+  }
+
+  function renderCartaTipo(tipo) {
+    if (!carteraDetalle?.datos || !detalleVigente(carteraDetalle)) return;
+    const sufijo = capitalize(tipo);
+    const q = (document.getElementById(`busqueda${sufijo}`)?.value || '').toLowerCase();
+    const fuente = carteraDetalle.datos[CARTERA_KEY[tipo]] || [];
     const lista = q
       ? fuente.filter(c =>
           (c.CodAux  || '').toLowerCase().includes(q) ||
@@ -1424,44 +1368,23 @@
           (c.FonAux2 || '').toLowerCase().includes(q))
       : fuente;
 
-    const tbodyMap = {
-      total:      'tbodyTotal',
-      activo:     'tbodyActivo',
-      inactivo:   'tbodyInactivo',
-      nuevo:      'tbodyNuevo',
-      recuperado: 'tbodyRecuperado',
-      activomes:  'tbodyActivoMes'
-    };
-    renderTablaCartera(tbodyMap[tipo], lista, CARTERA_VACIO[tipo], tipo);
-    carteraRendered[tipo] = true;
+    renderTablaCartera(`tbody${sufijo}`, lista, CARTERA_VACIO[tipo], tipo);
   }
 
-  async function cargarPuntajeConcurso() {
+  function mostrarPuntajeConcurso(data, params) {
     const card = document.getElementById('kpiConcursoCard');
-    try {
-      const params = getParams();
-      const {response: res, data} = await guard.json(`${API}/concurso-puntaje?${new URLSearchParams({ ...params, historial: '1' })}`, { headers:{ Authorization:`Bearer ${token()}` } });
-      if (!data.ok) throw new Error(data.error || 'Error al cargar puntaje');
-      const visible = data.visible === true || data.activo === true;
-      const historyPanel = document.getElementById('kpiConcursoHistorialPanel');
-      if (historyPanel) historyPanel.hidden = !visible;
-      if (card) {
-        card.hidden = !visible;
-        card.dataset.futuro = String(data.estadoMes === 'PRÓXIMO');
-        const personal = document.getElementById('kpiConcursoToggle');
-        if (personal) personal.disabled = data.estadoMes === 'PRÓXIMO';
-      }
-      setText('kpiConcursoPeriodo', `${MESES_NOMBRE[params.mes - 1]} ${params.anio}`);
-      setText('kpiConcursoPuntos', Number(data.puntosMes ?? data.puntos ?? 0).toLocaleString('es-CL', { maximumFractionDigits: 2 }));
-      renderDetalleConcurso(data);
-    } catch (err) { if (guard.isLeaving() || err.name === 'AbortError') return;
-      console.error('[cargarPuntajeConcurso]', err);
-      if (card) card.hidden = true;
-      const historyPanel = document.getElementById('kpiConcursoHistorialPanel');
-      if (historyPanel) historyPanel.hidden = true;
-      setText('kpiConcursoPuntos', '0');
-      renderDetalleConcurso(null);
+    const visible = data.visible === true || data.activo === true;
+    const historyPanel = document.getElementById('kpiConcursoHistorialPanel');
+    if (historyPanel) historyPanel.hidden = !visible;
+    if (card) {
+      card.hidden = !visible;
+      card.dataset.futuro = String(data.estadoMes === 'PRÓXIMO');
+      const personal = document.getElementById('kpiConcursoToggle');
+      if (personal) personal.disabled = data.estadoMes === 'PRÓXIMO';
     }
+    setText('kpiConcursoPeriodo', `${MESES_NOMBRE[params.mes - 1]} ${params.anio}`);
+    setText('kpiConcursoPuntos', Number(data.puntosMes ?? data.puntos ?? 0).toLocaleString('es-CL', { maximumFractionDigits: 2 }));
+    renderDetalleConcurso(data);
   }
 
   function renderDetalleConcurso(data) {
@@ -1495,7 +1418,7 @@
       return `<${tag} class="concurso-mes${item?.actual ? ' concurso-mes--actual' : ''}${closed ? ' concurso-mes--cerrado' : ''}" title="${hint}" ${closed ? `type="button" data-ranking-mes="${mes}"` : ''}>
         <span class="concurso-mes-nombre">${escHtml(MESES_NOMBRE[mes - 1])}</span>
         <strong>${item?.puntos == null ? '—' : `${formatPoints(item.puntos)} pts`}</strong>
-        <span class="concurso-mes-estado">${escHtml(item?.estado || 'Cargando')}</span>
+        <span class="concurso-mes-estado">${escHtml(item?.estado || '')}</span>
       </${tag}>`;
     }).join('');
     historial.onclick = event => {
@@ -1519,7 +1442,7 @@
     dialog.querySelector('h2').textContent = `${MESES_NOMBRE[mes - 1]} 2026`;
     dialog.dataset.mes = String(mes);
     const body = dialog.querySelector('.concurso-ranking-body');
-    body.innerHTML = '<p role="status">Cargando resultados oficiales…</p>';
+    body.replaceChildren();
     if (!dialog.open) dialog.showModal();
     try {
       const {response: res, data} = await guard.json(`${API}/concurso-ranking?${new URLSearchParams({ anio: '2026', mes })}`, { headers: { Authorization: `Bearer ${token()}` } });
@@ -1542,8 +1465,6 @@
       card.classList.toggle('is-loading', loading);
       card.setAttribute('aria-busy', String(loading));
       toggle.disabled = loading || card.dataset.futuro === 'true';
-      const chevron = card.querySelector('.kpi-concurso-chevron');
-      if (chevron) chevron.textContent = loading ? 'Cargando' : 'Ver';
     };
     toggle.addEventListener('click', async () => {
       if (card.hidden || !window.ConcursoDetalleModal) return;
@@ -1552,10 +1473,11 @@
         await window.ConcursoDetalleModal.openFromEndpoint({
           apiBase: '/api/dashboard/concurso-detalle',
           params: getParams(),
+          sinTextoCarga: true,
         });
       } catch (error) { if (guard.isLeaving() || error.name === 'AbortError') return;
         console.error('[ConcursoDetalleModal]', error);
-        mostrarEstado(error.message || 'No se pudo abrir el detalle del concurso.', 'error');
+        mostrarEstadoDashboard(error.message || 'No se pudo abrir el detalle del concurso.', 'error');
       } finally {
         if (!guard.isLeaving()) setLoading(false);
       }
@@ -1614,7 +1536,7 @@
           lista.hidden = false;
           btn.setAttribute('aria-expanded', 'true');
           btn.closest('.cartera-card').classList.add('cartera-card--abierta');
-          if (!carteraRendered[tipo]) renderCartaTipo(tipo);
+          void cargarListaCartera(tipo);
         }
       });
     });
@@ -1629,7 +1551,7 @@
     ];
     busquedas.forEach(([id, tipo]) => {
       const el = document.getElementById(id);
-      if (el) el.addEventListener('input', e => renderCartaTipo(tipo, e.target.value));
+      if (el) el.addEventListener('input', () => renderCartaTipo(tipo));
     });
   }
 
@@ -1700,113 +1622,352 @@
     });
   }
 
-  async function cargarGraficoClientes() {
-    try {
-      const {response: res, data} = await guard.json(`${API}/categorias-vendedor?${new URLSearchParams(getParams())}`, { headers:{ Authorization:`Bearer ${token()}` } });
-      const tabsEl = document.getElementById('tortaVendedorTabs');
-      if (!data.ok || !data.vendedores.length) {
-        if (tabsEl) tabsEl.style.display = 'none';
-        renderGraficoClientesDistribucion([]);
-        return;
-      }
-      const vendedores = data.vendedores;
-      const todasLasCategorias = data.todasLasCategorias || [];
-      const aggMap = {};
-      for (const v of vendedores) { for (const c of v.categorias) { aggMap[c.categoria] = (aggMap[c.categoria] || 0) + c.total; } }
-      const maestro = Object.entries(aggMap)
-        .sort((a, b) => b[1] - a[1])
-        .map(([label], i) => ({ label, color: COLORES_TORTA[i % COLORES_TORTA.length] }));
-      function padear(categorias) {
-        const mapa = Object.fromEntries(categorias.map(c => [c.categoria, Number(c.total || 0)]));
-        return maestro
-          .map(m => ({ label: m.label, valor: mapa[m.label] || 0, color: m.color }))
-          .filter(item => Number(item.valor) > 0);
-      }
-      const datosTotal = maestro
-        .map(m => ({ label: m.label, valor: aggMap[m.label] || 0, color: m.color }))
+  function mostrarCategorias(data) {
+    const tabsEl = document.getElementById('tortaVendedorTabs');
+    if (!data.vendedores.length) {
+      if (tabsEl) tabsEl.style.display = 'none';
+      renderGraficoClientesDistribucion([]);
+      return;
+    }
+    const vendedores = data.vendedores;
+    const todasLasCategorias = data.todasLasCategorias || [];
+    const aggMap = {};
+    for (const v of vendedores) { for (const c of v.categorias) { aggMap[c.categoria] = (aggMap[c.categoria] || 0) + c.total; } }
+    const maestro = Object.entries(aggMap)
+      .sort((a, b) => b[1] - a[1])
+      .map(([label], i) => ({ label, color: COLORES_TORTA[i % COLORES_TORTA.length] }));
+    function padear(categorias) {
+      const mapa = Object.fromEntries(categorias.map(c => [c.categoria, Number(c.total || 0)]));
+      return maestro
+        .map(m => ({ label: m.label, valor: mapa[m.label] || 0, color: m.color }))
         .filter(item => Number(item.valor) > 0);
-      if (vendedores.length === 1) {
-        if (tabsEl) tabsEl.style.display = 'none';
-        renderGraficoClientesDistribucion(padear(vendedores[0].categorias || []));
-      } else {
-        if (tabsEl) {
-          tabsEl.style.display = 'flex';
-          const tabTodos = `<button class="torta-tab torta-tab--activo" data-idx="-1">Todos</button>`;
-          const tabsVendedores = vendedores.map((v, i) => `<button class="torta-tab" data-idx="${i}">${v.codVendedor}</button>`).join('');
-          tabsEl.innerHTML = tabTodos + tabsVendedores;
-          tabsEl.querySelectorAll('.torta-tab').forEach(btn => {
-            btn.addEventListener('click', () => {
-              tabsEl.querySelectorAll('.torta-tab').forEach(b => b.classList.remove('torta-tab--activo'));
-              btn.classList.add('torta-tab--activo');
-              const idx = Number(btn.dataset.idx);
-              renderGraficoClientesDistribucion(idx === -1 ? datosTotal : padear(vendedores[idx].categorias || []));
-            });
+    }
+    const datosTotal = maestro
+      .map(m => ({ label: m.label, valor: aggMap[m.label] || 0, color: m.color }))
+      .filter(item => Number(item.valor) > 0);
+    if (vendedores.length === 1) {
+      if (tabsEl) tabsEl.style.display = 'none';
+      renderGraficoClientesDistribucion(padear(vendedores[0].categorias || []));
+    } else {
+      if (tabsEl) {
+        tabsEl.style.display = 'flex';
+        const tabTodos = `<button class="torta-tab torta-tab--activo" data-idx="-1">Todos</button>`;
+        const tabsVendedores = vendedores.map((v, i) => `<button class="torta-tab" data-idx="${i}">${v.codVendedor}</button>`).join('');
+        tabsEl.innerHTML = tabTodos + tabsVendedores;
+        tabsEl.querySelectorAll('.torta-tab').forEach(btn => {
+          btn.addEventListener('click', () => {
+            tabsEl.querySelectorAll('.torta-tab').forEach(b => b.classList.remove('torta-tab--activo'));
+            btn.classList.add('torta-tab--activo');
+            const idx = Number(btn.dataset.idx);
+            renderGraficoClientesDistribucion(idx === -1 ? datosTotal : padear(vendedores[idx].categorias || []));
           });
-        }
-        renderGraficoClientesDistribucion(datosTotal);
+        });
       }
-    } catch (err) { if (guard.isLeaving() || err.name === 'AbortError') return;
-      console.error('[cargarGraficoClientes]', err);
-      reportarFalloDashboard('No se pudo cargar la distribución por categoría', err);
+      renderGraficoClientesDistribucion(datosTotal);
     }
   }
 
   // ── Clientes por vendedor ─────────────────────────────────────────────────────────────────
-  async function cargarClientesResumen() {
-    try {
-      const {response: res, data} = await guard.json(`${API}/clientes-resumen?${new URLSearchParams(getParams())}`, { headers:{ Authorization:`Bearer ${token()}` } });
-      const tbody = document.getElementById('tbodyClientesResumen');
-      if (!tbody) return;
-      if (!data.ok || !data.clientes.length) {
-        tbody.innerHTML = '<tr class="tabla-empty"><td colspan="4">Sin datos</td></tr>'; return;
-      }
-      tbody.innerHTML = data.clientes.map(c => `<tr>
-          <td><strong>${escHtml(c.codVendedor)}</strong></td>
-          <td style="text-align:right">${c.totalClientesHist.toLocaleString('es-CL')}</td>
-          <td style="text-align:right">${c.totalClientesPeriodo.toLocaleString('es-CL')}</td>
-        </tr>`).join('');
-      const tfoot = document.getElementById('tfootClientesResumen');
-      if (tfoot) {
-        const totalPeriodo = data.clientes.reduce((s, c) => s + (c.totalClientesPeriodo || 0), 0);
-        tfoot.innerHTML = `<tr><td><strong>Total</strong></td><td></td><td style="text-align:right"><strong>${totalPeriodo.toLocaleString('es-CL')}</strong></td></tr>`;
-      }
-    } catch (err) { if (guard.isLeaving() || err.name === 'AbortError') return;
-      console.error('[cargarClientesResumen]', err);
-      reportarFalloDashboard('No se pudo cargar el resumen de clientes', err);
+  function mostrarClientesResumen(data) {
+    const tbody = document.getElementById('tbodyClientesResumen');
+    if (!tbody) return;
+    if (!data.clientes.length) {
+      tbody.innerHTML = '<tr class="tabla-empty"><td colspan="4">Sin datos</td></tr>'; return;
+    }
+    tbody.innerHTML = data.clientes.map(c => `<tr>
+        <td><strong>${escHtml(c.codVendedor)}</strong></td>
+        <td style="text-align:right">${c.totalClientesHist.toLocaleString('es-CL')}</td>
+        <td style="text-align:right">${c.totalClientesPeriodo.toLocaleString('es-CL')}</td>
+      </tr>`).join('');
+    const tfoot = document.getElementById('tfootClientesResumen');
+    if (tfoot) {
+      const totalPeriodo = data.clientes.reduce((s, c) => s + (c.totalClientesPeriodo || 0), 0);
+      tfoot.innerHTML = `<tr><td><strong>Total</strong></td><td></td><td style="text-align:right"><strong>${totalPeriodo.toLocaleString('es-CL')}</strong></td></tr>`;
     }
   }
 
-  // ── Cargar todo ───────────────────────────────────────────────────────────────────────────
-  async function cargarTodo() {
-    mostrarCarga();
-    ocultarEstadoDashboard();
-    try {
-      await Promise.all([
-        cargarResumen(),
-        window.VentasMuestras?.cargar(),
-        cargarPuntajeConcurso(),
-        cargarCotizacionesDashboard(),
-        cargarGuiasDespachoDashboard(),
-        cargarGrafico(),
-        cargarCartera(),
-        cargarVendedores(),
-        cargarVentasCompartidasRecibidas(),
-        cargarVentasCompartidasEntregadas(),
-        cargarVentasMes(),
-        cargarGraficoClientes(),
-        cargarClientesResumen()
-      ]);
-    } catch (err) { if (guard.isLeaving() || err.name === 'AbortError') return;
-      console.error('[cargarTodo]', err);
-    } finally {
-      if (!guard.isLeaving()) ocultarCarga();
+  const secciones = [];
+  const seccionesIngreso = new Set(['resumen', 'guias', 'concurso', 'evolucion']);
+  let cargaOverlay;
+  let loteActual;
+  let ocultarProgreso;
+  let sesionActual;
+  const etiquetaPeriodo = ({mes, anio}) => `${MESES_NOMBRE[mes - 1]} ${anio}`;
+
+  function mostrarCargaInicial() {
+    cargaOverlay = document.createElement('div');
+    cargaOverlay.id = 'cargaOverlay';
+    cargaOverlay.className = 'carga-overlay';
+    cargaOverlay.setAttribute('role', 'status');
+    cargaOverlay.setAttribute('aria-label', 'Cargando datos iniciales del Dashboard');
+    cargaOverlay.innerHTML = `
+      <div class="carga-ring" aria-hidden="true">
+        <svg viewBox="0 0 72 72">
+          <circle class="carga-track" cx="36" cy="36" r="27"/>
+          <circle class="carga-arc" cx="36" cy="36" r="27"/>
+        </svg>
+        <div class="carga-dot"></div>
+      </div>`;
+    document.body.appendChild(cargaOverlay);
+    cargaOverlay.offsetHeight;
+    cargaOverlay.classList.add('carga-overlay--visible');
+  }
+
+  function ocultarCargaInicial() {
+    cargaOverlay?.remove();
+    cargaOverlay = null;
+  }
+
+  function registrarSecciones() {
+    const mes = contexto => contexto.ventas;
+    const cartera = contexto => contexto.cartera;
+    const periodoFolio = contexto => contexto.muestras;
+    const soloAnio = ({ventas}) => ({anio:ventas.anio});
+    const cotizaciones = ({ventas, muestras, hoy}) => {
+      if (apiCotizacionesDashboard() !== API_COT) return ventas;
+      const {mes, anio} = muestras;
+      const prefijo = `${anio}-${String(mes).padStart(2, '0')}`;
+      const ultimoDia = new Date(Date.UTC(anio, mes, 0)).getUTCDate();
+      return {desde:`${prefijo}-01`, hasta:prefijo === hoy.slice(0, 7) ? hoy : `${prefijo}-${ultimoDia}`};
+    };
+    const configuracion = [
+      {id:'resumen', titulo:'Indicadores de ventas', ancla:'#kpiTotalVentas', ruta:API+'/resumen', filtros:mes, render:mostrarResumen,
+        datos:'#kpiTotalVentas, #kpiMeta, #kpiDescuento, #kpiProgresoPct, #progresoFill'},
+      {id:'guias', titulo:'Guías de despacho', ancla:'#seccionGuiasDespachoDashboard', primeroEn:'#kpiTotalGuias', ruta:API+'/guias-despacho', filtros:cartera, render:mostrarGuias,
+        datos:'#kpiTotalGuias, #guiasDespachoBadge, #seccionGuiasDespachoDashboard > :not(.dashboard-seccion-estado, .cartera-header)',
+        vacia:data=>!data.guias?.length},
+      {id:'muestras', titulo:'Muestras', ancla:'#seccionMuestrasVentas', filtros:periodoFolio,
+        consultar:window.VentasMuestras?.cargar, vacia:data=>!data.mes?.folios && !data.historico?.folios && !data.comparativo?.some(fila=>fila.meses.some(Boolean))},
+      {id:'evolucion', titulo:'Evolución mensual', ancla:'#graficoEvolucion', ruta:API+'/evolucion', filtros:soloAnio, render:mostrarEvolucion,
+        datos:'#graficoEvolucion', vacia:data=>!data.evolucion?.length},
+      {id:'categorias', titulo:'Distribución por Categoría', ancla:'#graficoClientesDistribucion', ruta:API+'/categorias-vendedor', filtros:mes, render:mostrarCategorias,
+        datos:'#graficoClientesDistribucion, #tortaVendedorTabs, #graficoClientesDistribucionLeyenda', vacia:data=>!data.vendedores?.some(v=>v.categorias?.length)},
+      {id:'concurso', titulo:'Concurso de Ventas', ancla:'#kpiConcursoCard', ruta:API+'/concurso-puntaje',
+        filtros:({ventas})=>({...ventas,historial:'1'}), render:mostrarPuntajeConcurso,
+        datos:'#kpiConcursoCard', aplica:({anio,mes})=>anio===2026 && mes>=10, vacia:data=>!data.visible && !data.activo},
+      {id:'cotizaciones', titulo:'Cotizaciones', ancla:'#seccionCotizacionesDashboard', ruta:()=>apiCotizacionesDashboard()+'/indicadores',
+        filtros:cotizaciones, render:mostrarCotizaciones,
+        datos:'#cotizacionesMesCount, #cotizacionesMesMonto, #cotizacionesTotalCount, #cotizacionesTotalMonto, [data-cot-body]',
+        vacia:data=>!Number(data.mes?.totalCotizaciones) && !Number(data.total?.totalCotizaciones)},
+      {id:'cartera', titulo:'Cartera de Clientes', ancla:'#seccionCartera, #countTotal', ruta:API_CART+'/indicadores', filtros:cartera, render:mostrarCartera,
+        datos:'.cartera-seccion .cartera-cards', vacia:data=>!(data.TotalClientes ?? data.totalClientes) && !(data.ClientesRecuperados ?? data.clientesRecuperados)},
+      {id:'vendedores', titulo:'Ventas por Vendedor', ancla:'#tbodyVendedores', ruta:API+'/vendedores', filtros:mes, render:mostrarVendedores,
+        datos:'#tbodyVendedores, #tfootVendedores', vacia:data=>!data.vendedores?.length},
+      {id:'recibidas', titulo:'Ventas Compartidas Recibidas', ancla:'#tbodyVentasCompartidasRecibidas', ruta:API+'/ventas-compartidas-resumen', filtros:mes,
+        render:mostrarCompartidasRecibidas, datos:'#tbodyVentasCompartidasRecibidas, #tfootVentasCompartidasRecibidas, #badgeVentasCompartidasRecibidas',
+        vacia:data=>!data.ventasCompartidasRecibidas?.length},
+      {id:'entregadas', titulo:'Ventas Compartidas Entregadas', ancla:'#seccionCompartidasEntregadas', ruta:API+'/ventas-compartidas-entregadas-resumen', filtros:mes,
+        render:mostrarCompartidasEntregadas, datos:'#seccionCompartidasEntregadas', vacia:data=>!data.ventasCompartidasEntregadas?.length},
+      {id:'ventas', titulo:'Ventas del Mes', ancla:'#tbodyVentasMes', ruta:API+'/ventas-mes', filtros:({ventas})=>({...ventas,include_compartidas:'1'}),
+        render:mostrarVentasMes, datos:'#tbodyVentasMes, #totalVentasMes', vacia:data=>!data.ventas?.length},
+      {id:'clientes', titulo:'Clientes por vendedor', ancla:'#tbodyClientesResumen', ruta:API+'/clientes-resumen', filtros:mes,
+        render:mostrarClientesResumen, datos:'#tbodyClientesResumen, #tfootClientesResumen', vacia:data=>!data.clientes?.length},
+    ];
+    for (const config of configuracion) {
+      const nodo = document.querySelector(config.ancla);
+      if (!nodo || (config.id === 'muestras' && !config.consultar)
+          || (config.id === 'entregadas' && !codigosCoordinadorUsuario().length && !usuarioSesion?.is_admin)) continue;
+      const ancla = nodo.closest('section, .tabla-seccion, .kpis-grid') || nodo.closest('table')?.parentElement || nodo;
+      const estado = document.createElement('div');
+      estado.className = 'dashboard-seccion-estado';
+      estado.dataset.dashboardSeccion = config.id;
+      estado.hidden = true;
+      const texto = document.createElement('span');
+      texto.setAttribute('role', 'status');
+      const reintentar = document.createElement('button');
+      reintentar.type = 'button';
+      reintentar.className = 'btn-buscar';
+      reintentar.textContent = 'Reintentar';
+      reintentar.setAttribute('aria-label', `Reintentar ${config.titulo}`);
+      estado.append(texto, reintentar);
+      if (ancla.matches('.kpis-grid') || config.id === 'entregadas') ancla.before(estado);
+      else ancla.prepend(estado);
+      reintentar.addEventListener('click', () => actualizarDashboard({reintento:config.id}));
+      const posicion = (config.primeroEn && document.querySelector(config.primeroEn)) || nodo;
+      secciones.push({...config, posicion, estado, texto, reintentar, contenidos:config.datos ? [...document.querySelectorAll(config.datos)] : []});
     }
+    secciones.sort((a, b) => {
+      const orden = a.posicion.compareDocumentPosition(b.posicion);
+      return orden & Node.DOCUMENT_POSITION_PRECEDING ? 1 : orden & Node.DOCUMENT_POSITION_FOLLOWING ? -1 : 0;
+    });
+    secciones.forEach((seccion, prioridad) => { seccion.prioridad = prioridad; });
+  }
+
+  function actualizarProgreso() {
+    if (cargaOverlay && !secciones.some(seccion=>seccionesIngreso.has(seccion.id) && seccion.fase==='cargando')) {
+      ocultarCargaInicial();
+    }
+    const progreso = document.getElementById('dashboardProgreso');
+    if (!progreso || !loteActual) return;
+    const {secciones:seccionesDelLote, inicial} = loteActual;
+    const pendientes = seccionesDelLote.filter(seccion=>seccion.fase === 'cargando').length;
+    const fallos = secciones.filter(seccion=>seccion.fase === 'error').length;
+    const porcentaje = Math.floor(100 * (seccionesDelLote.length - pendientes) / seccionesDelLote.length);
+    const texto = progreso.querySelector('[role="status"]');
+    const barra = progreso.querySelector('progress');
+    clearTimeout(ocultarProgreso);
+    progreso.hidden = false;
+    progreso.dataset.fase = pendientes ? 'cargando' : fallos ? 'error' : 'lista';
+    barra.value = porcentaje;
+    texto.textContent = pendientes
+      ? `${inicial ? 'Cargando' : 'Actualizando'} datos del Dashboard... ${porcentaje}%`
+      : fallos ? `Carga finalizada con incidencias · ${fallos} ${fallos === 1 ? 'sección requiere' : 'secciones requieren'} reintento.`
+        : 'Datos actualizados · 100%.';
+    if (!pendientes) ocultarProgreso = setTimeout(() => { progreso.hidden = true; }, fallos ? 6000 : 3000);
+  }
+
+  function mostrarSalidaDashboard() {
+    window.GICOTEXLecturas?.suspender();
+    ocultarCargaInicial();
+    clearTimeout(ocultarProgreso);
+    const progreso = document.getElementById('dashboardProgreso');
+    const salida = document.getElementById('dashboardSalida');
+    if (progreso) progreso.hidden = true;
+    if (salida) salida.textContent = 'Abriendo menú seleccionado... Esperando respuesta del servidor.';
+  }
+
+  function mostrarEstadoSeccion(seccion, fase, mensaje = '') {
+    seccion.fase = fase;
+    seccion.mensaje = mensaje;
+    seccion.estado.dataset.fase = fase;
+    seccion.texto.textContent = `${seccion.titulo} · ${seccion.periodo}${mensaje ? ' · ' + mensaje : ''}`;
+    seccion.reintentar.hidden = fase !== 'error';
+    seccion.estado.hidden = fase === 'omitida' || ((fase === 'lista' || fase === 'cargando') && !seccion.indicarPeriodo);
+    for (const contenido of seccion.contenidos) {
+      const pendiente = fase === 'cargando' || fase === 'error';
+      contenido.classList.toggle('dashboard-datos-pendientes', pendiente);
+      contenido.inert = pendiente;
+    }
+  }
+
+  async function cargarSeccion(seccion, filtros, controller) {
+    const {signal} = controller;
+    try {
+      let data;
+      if (seccion.consultar) {
+        data = await seccion.consultar(filtros, signal, seccion.prioridad);
+      } else {
+        const ruta = typeof seccion.ruta === 'function' ? seccion.ruta() : seccion.ruta;
+        const resultado = await guard.json(`${ruta}?${new URLSearchParams(filtros)}`,
+          {signal, headers:{Authorization:`Bearer ${token()}`}}, seccion.prioridad);
+        data = resultado.data;
+        if (!resultado.response.ok || !data?.ok) throw new Error(data?.error || 'No se pudo obtener la información.');
+      }
+      if (signal.aborted || guard.isLeaving()) return;
+      seccion.render?.(data, filtros);
+      if (seccion.vacia?.(data)) mostrarEstadoSeccion(seccion, 'vacia', 'Sin datos para el período.');
+      else mostrarEstadoSeccion(seccion, 'lista');
+    } catch (error) {
+      if (!signal.aborted && !guard.isLeaving()) mostrarEstadoSeccion(seccion, 'error', error.message || 'Falló la consulta.');
+    } finally {
+      if (seccion.controller === controller && !guard.isLeaving()) actualizarProgreso();
+    }
+  }
+
+  function cerrarDetalleCotizacion() {
+    cotizacionActiva = null;
+    const modal = document.getElementById('modalCotizacionDashboard');
+    modal?.classList.remove('is-open');
+    modal?.setAttribute('aria-hidden', 'true');
+  }
+
+  function invalidarDetalles(cambios) {
+    if (cambios.has('cartera')) {
+      carteraDetalle?.controller.abort();
+      carteraDetalle = null;
+    }
+    if (cambios.has('guias')) {
+      guard.cancelarRutas([API+'/guias-despacho/detalle/']);
+      guiasDespachoDetalleCache.clear();
+      cerrarDetalleGuia();
+    }
+    if (cambios.has('ventas')) {
+      guard.cancelarRutas(['/api/ventas/detalle/']);
+      cerrarModal();
+    }
+    if (cambios.has('cotizaciones')) {
+      cotizacionesDetalle?.controller.abort();
+      cotizacionesDetalle = null;
+      cerrarDetalleCotizacion();
+      for (const id of ['tbodyCotizacionesPreviewMonth', 'tbodyCotizacionesPreviewTotal']) {
+        document.getElementById(id)?.replaceChildren();
+      }
+    }
+    if (cambios.has('concurso')) {
+      guard.cancelarRutas([API+'/concurso-detalle', API+'/concurso-ranking']);
+      window.ConcursoDetalleModal?.close();
+      document.getElementById('concursoRankingDialog')?.close();
+    }
+  }
+
+  function actualizarDashboard({forzar = false, reintento, ingreso = false} = {}) {
+    if (guard.isLeaving()) return;
+    if (!ingreso) ocultarCargaInicial();
+    const muestras = getParams(true);
+    const cambioDisponibilidadCotizaciones = actualizarPeriodoCotizaciones(muestras);
+    const soloMuestras = muestras.anio === 2025;
+    if (!soloMuestras) ultimoPeriodoVentas = muestras;
+    const ventas = getParams();
+    const aviso = document.getElementById('periodoSoloMuestras');
+    if (aviso) {
+      aviso.hidden = !soloMuestras;
+      if (soloMuestras) aviso.textContent = `Muestras usa ${etiquetaPeriodo(muestras)}. Los demás indicadores mensuales de Ventas conservan ${etiquetaPeriodo(ventas)}. Evolución y Cotizaciones indican su propio período.`;
+    }
+    const hoy = new Intl.DateTimeFormat('sv-SE', {timeZone:'America/Santiago',year:'numeric',month:'2-digit',day:'2-digit'}).format(new Date());
+    const contexto = {ventas, muestras, cartera:getCarteraParams(), hoy};
+    const cambioSesion = sesionActual !== token();
+    sesionActual = token();
+    const cambios = [];
+    guard.actualizarCola(() => {
+      for (const seccion of secciones) {
+        const filtros = seccion.filtros(contexto);
+        const clave = JSON.stringify(filtros);
+        seccion.indicarPeriodo = soloMuestras;
+        seccion.periodo = seccion.id === 'cotizaciones' && !cotizacionesMesDisponible ? 'Histórico acumulado'
+          : filtros.desde ? `${periodoCotizaciones} hasta ${filtros.hasta.split('-').reverse().join('-')} · histórico acumulado disponible`
+          : filtros.mes ? etiquetaPeriodo(filtros) : `Año ${filtros.anio}`;
+        if (!forzar && !cambioSesion && reintento !== seccion.id && seccion.clave === clave) {
+          mostrarEstadoSeccion(seccion, seccion.fase, seccion.mensaje);
+          continue;
+        }
+        seccion.clave = clave;
+        seccion.controller?.abort();
+        cambios.push({seccion, filtros});
+      }
+      const cambiosPorSeccion = new Set(cambios.map(({seccion})=>seccion.id));
+      invalidarDetalles(cambiosPorSeccion);
+      if (cambioDisponibilidadCotizaciones && !cambiosPorSeccion.has('cotizaciones')
+          && document.querySelector('[data-cot-body="month"]:not([hidden])')) {
+        void cargarVistaCotizaciones('month');
+      }
+      for (const {seccion, filtros} of cambios) {
+        if (seccion.aplica && !seccion.aplica(filtros)) {
+          seccion.controller = null;
+          const card = document.getElementById('kpiConcursoCard');
+          if (card) card.hidden = true;
+          mostrarEstadoSeccion(seccion, 'omitida');
+        } else {
+          seccion.controller = new AbortController();
+          mostrarEstadoSeccion(seccion, 'cargando');
+          void cargarSeccion(seccion, filtros, seccion.controller);
+        }
+      }
+      const seccionesPendientes = secciones.filter(seccion=>seccion.fase==='cargando');
+      if (cambios.length && seccionesPendientes.length) {
+        loteActual = {secciones:seccionesPendientes, inicial:!loteActual};
+        actualizarProgreso();
+      }
+    });
   }
 
   // ── Init ──────────────────────────────────────────────────────────────────────────────────
   async function init() {
+    guard.configurarDashboard(CONCURRENCIA_DASHBOARD, ESPERA_SOLICITUD_MS, mostrarSalidaDashboard);
+    mostrarCargaInicial();
+    const limiteSesion = setTimeout(ocultarCargaInicial, ESPERA_SOLICITUD_MS);
     const usuario = await verificarSesion();
-    if (!usuario) return;
+    clearTimeout(limiteSesion);
+    if (!usuario) return ocultarCargaInicial();
     cargarSidebar(usuario);
     initSelectores();
     initCarteraCards();
@@ -1814,11 +1975,12 @@
     ensureCotizacionesSection();
     ensureGuiasSection();
     setCotizacionesPreview('month', false);
+    registrarSecciones();
 
     ['filtroMes', 'filtroAnio'].forEach(id => {
       const el = document.getElementById(id);
       if (el && !el.dataset.boundDashboard) {
-        el.addEventListener('change', () => cargarTodo());
+        el.addEventListener('change', () => actualizarDashboard());
         el.dataset.boundDashboard = '1';
       }
     });
@@ -1874,9 +2036,10 @@
       }
     });
     const btnAct = document.getElementById('btnActualizar');
-    if (btnAct) btnAct.addEventListener('click', () => cargarTodo());
+    if (btnAct) btnAct.addEventListener('click', () => actualizarDashboard({forzar:true}));
 
-    cargarTodo();
+    actualizarDashboard({ingreso:true});
+    window.GICOTEXLecturas?.primerDespacho();
   }
 
   if (document.readyState==='loading') document.addEventListener('DOMContentLoaded', init);

@@ -57,7 +57,7 @@ $fixture = static function (bool $automaticRecovered = true, bool $alias = false
         [['CodAux'=>'R1','RutAux'=>'84.807.200-1'],['CodAux'=>'R2','RutAux'=>'848072001'],['CodAux'=>'N1','RutAux'=>'76.123.456-K']],
         [['CodAux'=>'OMITIDO'],['CodAux'=>'R1']]];
 };
-$run = static function (bool $enabled = true, bool $recovered = true, bool $alias = false, array $codes = ['479'], bool $forUser = false) use ($fixture,$mysql,$central,$payload,$query): array {
+$run = static function (bool $enabled = true, bool $recovered = true, bool $alias = false, array $codes = ['479'], bool $forUser = false, bool $indicadores = false) use ($fixture,$mysql,$central,$payload,$query): array {
     $batches = $fixture($recovered,$alias);
     if ($codes === ['652']) {
         $batches[0] = [['CodAux'=>'N1']]; $batches[1] = [$batches[1][1]];
@@ -65,6 +65,7 @@ $run = static function (bool $enabled = true, bool $recovered = true, bool $alia
     }
     $pdo = new ConcursoClientPDO($batches);
     $analytics = new AnalyticsService(new CarteraOverrideDB($pdo,$mysql,$codes), $enabled ? $central : null);
+    if ($indicadores) return $analytics->carteraIndicadores($payload,$query);
     return $forUser ? $analytics->carteraForUser(1,$query) : $analytics->cartera($payload,$query);
 };
 $make = static function (string $type,string $action,string $rut,string $code = 'R1',string $period = '2026-10') use ($central,$actor): array {
@@ -87,6 +88,7 @@ $excluded=$run();
 $eq($excluded['recuperados'],[],'Desaparece de detalle recuperados');
 $eq($excluded['ClientesRecuperados'],$automatic['ClientesRecuperados']-1,'KPI recuperados disminuye uno');
 $eq($mysql->reads,1,'Sin consulta por cliente');
+$eq($run(indicadores:true)['ClientesRecuperados'],0,'Los indicadores del Dashboard respetan ajustes manuales activos');
 $mysql->reads=0;
 $eq($run(forUser:true),$excluded,'carteraForUser excluye exactamente igual que cartera');
 $eq($mysql->reads,1,'carteraForUser carga overrides una vez por período');
@@ -130,4 +132,70 @@ $result=$run();
 $eq($result['recuperados'],[],'Misma regla compartida: inclusión Nuevo suprime Recuperado');
 $eq($result['ClientesNuevos'],2,'Incluye Nuevo del propietario');
 $revert($row);
+
+final class CarteraIndicadoresSqlite extends PDO
+{
+    public int $consultas = 0;
+
+    public function prepare(string $query, array $options = []): PDOStatement|false
+    {
+        if (!preg_match('/^SELECT\s|^WITH ComprasActuales\b/', $query)) throw new LogicException('Se esperaba una lectura de Cartera');
+        $this->consultas++;
+        $query = str_replace('[PRODIN].[softland].', '', $query);
+        $query = preg_replace('/(?:CONVERT\(date, ([\w.]+)\)|CAST\(([\w.]+) AS date\))/', 'DATE($1$2)', $query);
+        $query = preg_replace('/CONVERT\(varchar\(max\), ([\w.]+)\)/', 'CAST($1 AS TEXT)', $query);
+        if (preg_match('/OUTER APPLY \((.*?)\) prev\s+WHERE/s', $query, $apply)) {
+            $subquery = str_replace('SELECT TOP 1', 'SELECT', trim($apply[1])) . ' LIMIT 1';
+            $query = str_replace($apply[0], 'WHERE', $query);
+            $query = preg_replace('/^\s+prev\.FechaCompraAnterior,/m', "\n ($subquery) AS FechaCompraAnterior,", $query);
+            $query = str_replace(['prev.FechaCompraAnterior','DATEDIFF(DAY,','ca.FechaCompra) > ?'],
+                ["($subquery)", "DATEDIFF('DAY',", 'ca.FechaCompra) > CAST(? AS INTEGER)'], $query);
+        }
+        return parent::prepare($query, $options);
+    }
+}
+$sqlite = new CarteraIndicadoresSqlite('sqlite::memory:', null, null, [PDO::ATTR_ERRMODE=>PDO::ERRMODE_EXCEPTION]);
+$sqlite->sqliteCreateFunction('DATEDIFF', static fn($unit, $desde, $hasta) =>
+    (int)((strtotime($hasta) - strtotime($desde)) / 86400), 3);
+$sqlite->exec("CREATE TABLE cwtauxven (CodAux TEXT, VenCod TEXT);
+    CREATE TABLE cwtauxi (CodAux TEXT, NomAux TEXT, FonAux1 TEXT, FonAux2 TEXT, EMail TEXT);
+    CREATE TABLE iw_gsaen (CodAux TEXT, Fecha TEXT, Estado TEXT, Tipo TEXT, CodVendedor TEXT, Folio INT, NroInt INT);
+    WITH RECURSIVE nums(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM nums WHERE i<500)
+    INSERT INTO cwtauxi SELECT 'C'||i,'Cliente '||i,'123','456','fixture@example.test' FROM nums;
+    INSERT INTO cwtauxven SELECT CodAux,'479' FROM cwtauxi;
+    INSERT INTO cwtauxven VALUES ('Z','652'),(' SIN_FACTURA ','479'),('   ','777'),('0','777');
+    INSERT INTO cwtauxi VALUES ('Z','Otro vendedor','','',''),('C1','Duplicado en el maestro','','','');
+    INSERT INTO iw_gsaen SELECT CodAux,'2024-01-01','V','F','479',ROWID,ROWID FROM cwtauxi WHERE CodAux <> 'C4';
+    INSERT INTO iw_gsaen VALUES ('C1','2026-10-02','V','F','479',601,601),('C2','2026-10-06','A','F','479',602,602),
+        ('C3','2026-10-12','V','N','479',603,603),('C4','2026-10-20','V','F','652',604,604),
+        ('C5','2026-10-31 12:00:00','V','F','479',605,605),('Z','2026-10-05','V','F','652',606,606);");
+$servicio = new AnalyticsService(new CarteraOverrideDB($sqlite, $mysql, ['479','652','777']));
+$soloCartera = static function (array $legacy): array {
+    foreach (['total','activos','inactivos','nuevos','recuperados','activosMesActual'] as $clave) unset($legacy[$clave]);
+    ksort($legacy);
+    return $legacy;
+};
+foreach (['479','652','777','999'] as $codigo) {
+    $filtros = $query + ['cod_vendedor'=>$codigo];
+    $sqlite->consultas = 0;
+    $antes = hrtime(true);
+    $legacy = $servicio->cartera($payload,$filtros);
+    $msLegacy = (hrtime(true) - $antes) / 1e6;
+    $consultasLegacy = $sqlite->consultas;
+    $sqlite->consultas = 0;
+    $antes = hrtime(true);
+    $compacto = $servicio->carteraIndicadores($payload,$filtros);
+    $msCompacto = (hrtime(true) - $antes) / 1e6;
+    $eq($soloCartera($compacto),$soloCartera($legacy),"Paridad de los indicadores por código $codigo");
+    if ($codigo === '479') {
+        $eq($consultasLegacy,3,'Cartera completa consulta asignaciones, clientes y recuperados');
+        $eq($sqlite->consultas,2,'Indicadores agregan dentro de SQL');
+        $eq($compacto['ClientesNuevos'],1,'Factura de otro vendedor mantiene el criterio de nuevo');
+        $eq($compacto['ClientesActivosMesActual'],1,'Ventana activa conserva la fecha de corte histórica');
+        $eq($compacto['ClientesRecuperados'],2,'Recuperados mantiene su propia ventana al fin de mes');
+        printf("Cartera SQLite: %d → %d consultas; %d → 2 filas SQL devueltas; %d → %d bytes; %.2f → %.2f ms.\n",
+            $consultasLegacy,$sqlite->consultas,501+count($legacy['total'])+count($legacy['recuperados']),
+            strlen(json_encode($legacy)),strlen(json_encode($compacto)),$msLegacy,$msCompacto);
+    }
+}
 echo "OK cartera overrides: $checksCartera validaciones; dobles controlados y SQLite en memoria, sin conexiones reales.\n";

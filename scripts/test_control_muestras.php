@@ -171,6 +171,20 @@ final class MuestrasSoftlandFixture extends PDO
                 }
                 return [$monthly];
             }
+            if (str_contains($query, 'GROUP BY GROUPING SETS ((enHistorico), (anio, mes, enComparativo))')) {
+                [$inicioHistorico,$finHistorico,$inicioComparativo,$finComparativo] = array_slice($params, -4);
+                $historicas = $grupos = [];
+                foreach ($own as $row) {
+                    if ($row[0] >= $inicioHistorico && $row[0] < $finHistorico) $historicas[] = $row;
+                    if ($row[0] >= $inicioComparativo && $row[0] < $finComparativo) $grupos[substr($row[0],0,7)][] = $row;
+                }
+                $out = $historicas ? [['historico'=>1] + $metrics($historicas)] : [];
+                foreach ($grupos as $periodo=>$filas) {
+                    [$anio,$mes] = explode('-', $periodo);
+                    $out[] = ['historico'=>0,'anio'=>(int)$anio,'mes'=>(int)$mes] + $metrics($filas);
+                }
+                return [$out];
+            }
             if (!preg_match('/GROUP BY GROUPING SETS \(\(\)([^\r\n]*)/', $query, $sets)) {
                 throw new LogicException('El dashboard debe agregar en SQL.');
             }
@@ -517,9 +531,21 @@ $pdo->documentosExtra = [
     [$manana,'10',$tipoFecha($manana),'pe','FUERA_FECHA','QUIMICOS',1,500,30],
     [$hoyTexto,'20',$tipoFecha($hoyTexto),'pf','VENDEDOR_AJENO','QUIMICOS',1,500,30],
 ];
-$productosMes = $sales('resumen',['vendedorId'=>2,'vendedor'=>'20']);
-$expect($productosMes['periodoMes'], ['mes'=>(int)$hoyMuestras->format('n'),'anio'=>(int)$hoyMuestras->format('Y')],
+$antesResumen = count($pdo->consultas);
+$resumenMuestras = $sales('resumen',['vendedorId'=>2,'vendedor'=>'20']);
+$consultasResumen = array_slice($pdo->consultas,$antesResumen);
+$expect(count($consultasResumen),1,'Un agregado sirve para resumen mensual, histórico y comparativo');
+$expect(str_contains($consultasResumen[0][0],'nombreProducto'),false,'El resumen no consulta el catálogo de productos');
+$expect(array_keys($resumenMuestras),['ok','mes','periodoMes','historico','comparativo'],'El resumen no transfiere detalle');
+$expect($resumenMuestras['periodoMes'], ['mes'=>(int)$hoyMuestras->format('n'),'anio'=>(int)$hoyMuestras->format('Y')],
     'Período predeterminado del mes actual en Santiago');
+$expect([$resumenMuestras['historico']['desde'],$resumenMuestras['historico']['hasta']],['2022-01-01',$hoyTexto], 'Rango histórico efectivo');
+$expect($resumenMuestras['historico']['folios'],$sales('historico',['desde'=>'2022-01-01','hasta'=>$hoyTexto])['resumen']['folios'],
+    'Folios históricos distintos en todo el rango');
+$antesProductos = count($pdo->consultas);
+$productosMes = $sales('productos',['vendedorId'=>2,'vendedor'=>'20']);
+$expect(count($pdo->consultas)-$antesProductos,1,'El detalle consulta solo el mes seleccionado');
+$expect($productosMes['mes'],$resumenMuestras['mes'],'Detalle y resumen concilian métricas y permisos');
 $expect(array_column($productosMes['productosMes'],'codigoProducto'), ['PX','PZ-A','PA-Z'],
     'Una fila por producto, importe descendente y nombre en empate. Excluye fechas futuras y vendedores ajenos');
 $expect(array_column($productosMes['productosMes'],'cantidad'), [3.0,1.0,2.0],'Cantidades agregadas en SQL');
@@ -534,8 +560,55 @@ foreach (['valorMuestras','ventaPotencial','diferencia'] as $metric) {
         "Conciliación de $metric con tarjeta mensual");
 }
 $expect($sales('mes')['resumen'], $productosMes['mes'], 'Modal mensual usa el mismo fin de período');
-$sinProductos = $ventas->route(['sub'=>999,'area'=>'Ventas'],'GET','/muestras/resumen',[],[]);
+$sinProductos = $ventas->route(['sub'=>999,'area'=>'Ventas'],'GET','/muestras/productos',['vendedorId'=>1],[]);
 $expect([$sinProductos['productosMes'],$sinProductos['cantidadMes']], [[],0.0],'Mes sin productos');
+$pdo->documentosExtra = [
+    ['2024-12-05','10','NV','ca','PA','QUIMICOS',1,12,20],
+    ['2025-06-05','10','NV','cb','PA','QUIMICOS',1,14,20],
+    ['2025-08-05','10','NV','cc','PA','QUIMICOS',1,15,20],
+    ['2025-12-05','10','NV','cd','PA','QUIMICOS',1,17,20],
+    ['2026-06-05','10','NV','ce','PA','QUIMICOS',1,18,20],
+    ['2026-12-01','10','F','cf','PA','QUIMICOS',1,19,20],
+    ['2026-06-05','20','NV','cg','OTRO VENDEDOR','QUIMICOS',1,999,20],
+    ['2027-01-01','10','F','ch','PA','QUIMICOS',1,23,20],
+];
+foreach ([[2026,12,2025,19.0,46.0],[2026,6,2025,18.0,46.0],[2025,8,2024,15.0,12.0],[2027,1,2026,23.0,127.0]]
+    as [$anio,$mes,$anterior,$valor,$totalAnterior]) {
+    $rango = ['anio'=>$anio,'mes'=>$mes];
+    $resumen = $sales('resumen',$rango);
+    [$filaAnterior,$filaActual] = $resumen['comparativo'];
+    $expect([$filaAnterior['anio'],$filaActual['anio']],[$anterior,$anio],'Años consecutivos en orden');
+    $expect([$filaAnterior['total'],$filaActual['meses'][$mes-1],$resumen['mes']['valorMuestras']],
+        [$totalAnterior,$valor,$valor],'Año anterior completo y mes seleccionado e indicador equivalentes');
+    $expect([count($filaActual['meses']),$filaActual['total'],array_slice($filaActual['meses'],$mes)],
+        [12,array_sum($filaActual['meses']),array_fill(0,12-$mes,null)],'Total de los meses incluidos y exclusión de meses posteriores');
+    $expect($resumen['mes'],$sales('productos',$rango+['vendedorId'=>2])['mes'],'Detalle del mismo mes, sin ampliar los códigos autorizados');
+}
+$expect($sales('resumen',['mes'=>6,'anio'=>2026])['comparativo'][1]['meses'][0],0.0,'Mes transcurrido sin muestras');
+$error(400,fn()=>$sales('resumen',['mes'=>6,'anio'=>2024]));
+
+final class RespuestaMuestrasFixture extends RuntimeException
+{
+    public function __construct(public array $datos) { parent::__construct(); }
+}
+function require_current_user(bool $inicializarMenus = true): array { return $GLOBALS['actorRutaMuestras']; }
+function json_response(array $datos): never { throw new RespuestaMuestrasFixture($datos); }
+$rutaVentas = require __DIR__.'/../api/routes/ventas.php';
+$GLOBALS['actorRutaMuestras'] = ['sub'=>51,'area'=>'jefatura_comercial',
+    'vendedores'=>[['cod_vendedor'=>'10','tipo'=>'P']], 'menus'=>[['codigo'=>VentasPropiasAccess::COTIZACIONES]]];
+$servicios = ['ventas'=>$ventas,'sales'=>null];
+$consultaRuta = static fn(string $vista) => $rutaVentas('GET','/muestras/'.$vista,['anio'=>2026,'mes'=>6,'vendedorId'=>2],[],$servicios);
+$error(403,fn()=>$consultaRuta('resumen'));
+$error(403,fn()=>$consultaRuta('productos'));
+$GLOBALS['actorRutaMuestras']['menus'] = [['codigo'=>VentasPropiasAccess::DASHBOARD]];
+foreach (['resumen','productos'] as $vista) {
+    try {
+        $consultaRuta($vista);
+        throw new LogicException('La ruta de Muestras no devolvió respuesta');
+    } catch (RespuestaMuestrasFixture $respuesta) {
+        $expect($respuesta->datos['mes']['valorMuestras'],18.0,'La ruta limita la consulta a los códigos autorizados, aun con identificador ajeno');
+    }
+}
 echo "OK $checks verificaciones de muestras con Softland simulado.\n";
 
 if (in_array('--mysql', $argv, true)) {

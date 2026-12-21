@@ -22,7 +22,7 @@ return static function (
             => [VentasPropiasAccess::ASIGNADAS],
         $method === 'GET' && in_array($path, ['/','/kpis','/total','/resumen','/resumen-vendedores','/evolucion','/meta','/descuentos'], true)
             => [VentasPropiasAccess::DASHBOARD],
-        $method === 'GET' && preg_match('#^/muestras/(resumen|mes|historico)$#D', $path)
+        $method === 'GET' && preg_match('#^/muestras/(resumen|mes|historico|productos)$#D', $path)
             => [VentasPropiasAccess::DASHBOARD],
         default => [],
     };
