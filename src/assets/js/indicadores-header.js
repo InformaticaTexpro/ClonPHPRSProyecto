@@ -31,10 +31,10 @@
   const MENSAJERIA_BELL_BADGE_ID = 'texproMensajeriaBadge';
 
   function ensureRealtimeClientLoaded() {
-    if (document.getElementById('gicotexRealtimeClientScript')) return;
+    if (window.GICOTEXLecturas || document.getElementById('gicotexRealtimeClientScript')) return;
     const script = document.createElement('script');
     script.id = 'gicotexRealtimeClientScript';
-    script.src = '/src/assets/js/realtime-client.js?v=1.0.0';
+    script.src = '/src/assets/js/realtime-client.js?v=1.1.1';
     script.defer = true;
     document.head.appendChild(script);
   }
@@ -540,7 +540,7 @@
         if (!ok) return;
         const card = btn.closest('[data-alerta-id]');
         if (card) card.remove();
-        await cargarBadgeAlertasGlobal();
+        await Promise.all([cargarBadgeAlertasGlobal(true), fetchAlertasPendientesGlobal(true)]);
         if (!lista.children.length) cerrarAlertasPendientesGlobal();
       });
     });
@@ -554,7 +554,7 @@
         if (!ok) return;
         const card = btn.closest('[data-alerta-id]');
         if (card) card.remove();
-        await cargarBadgeAlertasGlobal();
+        await Promise.all([cargarBadgeAlertasGlobal(true), fetchAlertasPendientesGlobal(true)]);
         if (!lista.children.length) cerrarAlertasPendientesGlobal();
       });
     });
@@ -563,11 +563,16 @@
     overlay.setAttribute('aria-hidden', 'false');
   }
 
-  async function fetchAlertasPendientesGlobal() {
+  async function fetchAlertasPendientesGlobal(renovar = false) {
     if (!FEATURE_FLAGS.alertas) return null;
     const token = getToken();
     if (!token) return null;
     try {
+      const coordinador = window.GICOTEXLecturas;
+      if (coordinador) {
+        const data = await coordinador.leer('/api/alertas/pendientes', {renovar});
+        return Array.isArray(data?.data) ? data.data : null;
+      }
       const res = await originalFetch('/api/alertas/pendientes', {
         headers: { Authorization: `Bearer ${token}` },
       });
@@ -580,11 +585,14 @@
     }
   }
 
-  async function cargarBadgeAlertasGlobal() {
+  async function cargarBadgeAlertasGlobal(renovar = false) {
     if (!FEATURE_FLAGS.alertas) return 0;
     const token = getToken();
     if (!token) return 0;
     try {
+      if (window.GICOTEXLecturas) {
+        return Number((await window.GICOTEXLecturas.leer('/api/alertas/badge', {renovar}))?.total || 0);
+      }
       const res = await originalFetch('/api/alertas/badge', {
         headers: { Authorization: `Bearer ${token}` },
       });
@@ -643,8 +651,7 @@
         const ok = await archivarAlertaPendienteGlobal(id);
         btn.disabled = false;
         if (!ok) return;
-        await cargarBadgeAlertasGlobal();
-        const alertasActuales = await fetchAlertasPendientesGlobal();
+        const [, alertasActuales] = await Promise.all([cargarBadgeAlertasGlobal(true), fetchAlertasPendientesGlobal(true)]);
         renderResumenCampanaGlobal(alertasActuales);
       });
     });
@@ -655,8 +662,7 @@
         const ok = await descartarAlertaPendienteGlobal(id);
         btn.disabled = false;
         if (!ok) return;
-        await cargarBadgeAlertasGlobal();
-        const alertasActuales = await fetchAlertasPendientesGlobal();
+        const [, alertasActuales] = await Promise.all([cargarBadgeAlertasGlobal(true), fetchAlertasPendientesGlobal(true)]);
         renderResumenCampanaGlobal(alertasActuales);
       });
     });
@@ -693,6 +699,7 @@
     if (!badge) return 0;
 
     try {
+      if (window.GICOTEXLecturas) return window.GICOTEXRealtime.refreshChatBadge();
       const res = await originalFetch('/api/mensajeria/no-leidos', {
         headers: { Authorization: `Bearer ${getToken()}` },
       });
@@ -888,7 +895,7 @@
     ].filter(Boolean);
 
     const boton = document.getElementById('btnActualizar');
-    if (!filtros.length || !boton || boton.dataset.autoRefreshBound === '1') return;
+    if (!filtros.length || !boton || boton.hasAttribute('data-actualizacion-dashboard') || boton.dataset.autoRefreshBound === '1') return;
 
     boton.dataset.autoRefreshBound = '1';
     let timer = null;
@@ -934,7 +941,7 @@ function cargarSidebarModulos() {
   if (!document.getElementById('sidebarNav')) return;
   if (window.__APP_SIDEBAR_LOADED__) return;
   const script = document.createElement('script');
-  script.src = '/src/assets/js/app-sidebar.js?v=1.0.0';
+  script.src = '/src/assets/js/app-sidebar.js?v=1.1.7';
   script.defer = true;
   document.head.appendChild(script);
 }

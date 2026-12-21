@@ -194,16 +194,32 @@ if (in_array('--ui', $argv, true)) {
         if ($finish===false) throw new RuntimeException('No se encontró límite UI: '.$end);
         return substr($dashboard,$position,$finish-$position);
     };
-    $functions=$extract('  function getParams() {','  function getCarteraParams() {')
-        .$extract('  async function cargarPuntajeConcurso() {','  function renderDetalleConcurso(data) {');
+    $functions=$extract('  let ultimoPeriodoVentas;', '  function getCarteraParams() {')
+        .$extract('  function mostrarPuntajeConcurso(', '  function renderDetalleConcurso(data) {')
+        .$extract('  async function cargarSeccion(', '  function cerrarDetalleCotizacion() {')
+        .$extract('  function actualizarDashboard(', '  async function init() {');
+    $concurso=rtrim($extract("{id:'concurso',", "{id:'cotizaciones',"), ", \r\n\t");
     $binding=$extract("    ['filtroMes', 'filtroAnio'].forEach",'    const bVentas =');
     $fixture=json_encode($selectorResponses,JSON_UNESCAPED_UNICODE|JSON_THROW_ON_ERROR);
     $script=<<<'JS'
 const API='/api/dashboard',token=()=>'',periodoActual=()=>({mes:1,anio:2099}),MESES_NOMBRE=Array.from({length:12},(_,i)=>String(i+1));
-const setText=()=>{};let rendered,pending,requests=[];
+const setText=()=>{}, getCarteraParams=getParams, ocultarCargaInicial=()=>{}, actualizarPeriodoCotizaciones=()=>false;
+const invalidarDetalles=()=>{}, etiquetaPeriodo=()=>'', actualizarProgreso=()=>{};
+const mostrarEstadoSeccion=(seccion,fase,mensaje)=>{seccion.fase=fase;if(fase==='error')throw Error(mensaje);};
+let rendered, loteActual, sesionActual, requests=[];
 const renderDetalleConcurso=data=>{rendered=data;};
-const cargarTodo=()=>{pending=cargarPuntajeConcurso();};
-window.fetch=async url=>{const params=new URL(url,'http://localhost').searchParams;const mes=params.get('mes');if(params.get('anio')!=='2026')throw Error('Usó fecha actual');requests.push(Number(mes));return {json:async()=>fixtures[mes]};};
+const guard={
+ isLeaving:()=>false,
+ actualizarCola:callback=>callback(),
+ async json(url){
+  const {pathname,searchParams:params}=new URL(url,'http://localhost');
+  const mes=params.get('mes');
+  if(pathname!==API+'/concurso-puntaje'||params.get('historial')!=='1')throw Error('Ruta o filtros de Concurso incorrectos');
+  if(params.get('anio')!=='2026')throw Error('Usó fecha actual');
+  requests.push(Number(mes));
+  return {response:{ok:true},data:fixtures[mes]};
+ }
+};
 JS;
     $checksJs=<<<'JS'
 (async()=>{
@@ -211,7 +227,7 @@ JS;
   for(const month of [11,10,11]) {
    document.getElementById('filtroMes').value=String(month);
    document.getElementById('filtroMes').dispatchEvent(new Event('change'));
-   await pending;
+   await new Promise(resolve=>setTimeout(resolve,0));
    if(JSON.stringify(rendered)!==JSON.stringify(fixtures[month]))throw Error('Respuesta del período incorrecta');
    if(month===10&&rendered.estadoMes!=='CERRADO')throw Error('Octubre no muestra cierre');
    if(month===11&&(rendered.documentos.length!==7||rendered.documentos.some(doc=>doc.categoriaConcurso!=='ACCESORIOS'||!doc.codigoProducto.trim().toUpperCase().startsWith('SA-'))))throw Error('Noviembre no es exclusivo');
@@ -224,14 +240,14 @@ JS;
     $temp=sys_get_temp_dir().'/concurso-sa-periodo-'.bin2hex(random_bytes(6));
     mkdir($temp);
     $path=$temp.'/selector.html';
-    file_put_contents($path,'<!doctype html><select id="filtroMes"><option>10</option><option>11</option></select><select id="filtroAnio"><option>2026</option></select><script>const fixtures='.$fixture.';'.$script.$functions.$binding.$checksJs.'</script>');
+    file_put_contents($path,'<!doctype html><meta charset="utf-8"><select id="filtroMes"><option>10</option><option>11</option></select><select id="filtroAnio"><option>2026</option></select><script>const fixtures='.$fixture.';'.$script.$functions.'const secciones=['.$concurso.'];'.$binding.$checksJs.'</script>');
     $chrome='C:/Program Files/Google/Chrome/Application/chrome.exe';
     if(!is_file($chrome))throw new RuntimeException('Chrome local no disponible.');
     $process=proc_open([$chrome,'--headless','--disable-gpu','--disable-background-networking','--disable-extensions','--no-first-run','--dump-dom','--virtual-time-budget=10000','--user-data-dir='.$temp.'/profile','file:///'.str_replace('\\','/',$path)],
         [0=>['pipe','r'],1=>['pipe','w'],2=>['file',$temp.'/chrome.log','w']],$pipes);
     if(!is_resource($process))throw new RuntimeException('No se pudo iniciar Chrome.');
     fclose($pipes[0]);$output=stream_get_contents($pipes[1]);fclose($pipes[1]);proc_close($process);
-    if(!preg_match('#<output id="ui-result">([^<]+)#',$output,$match))throw new RuntimeException('Chrome no devolvió resultado. Log: '.$temp);
+    if(!preg_match('#<output id="ui-result">([^<]+)</output>#',$output,$match))throw new RuntimeException('Chrome no devolvió resultado. Log: '.$temp);
     if(!str_starts_with($match[1],'OK '))throw new RuntimeException($match[1]);
     echo html_entity_decode($match[1])."\n";
     $check(serialize($store->load(10))===$before,'Snapshot octubre idéntico después de UI');

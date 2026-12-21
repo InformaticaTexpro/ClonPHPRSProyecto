@@ -8,6 +8,7 @@ require_once __DIR__.'/ControlGuiasSiiService.php';
 final class ControlGuiasService
 {
     public const MENU = 'facturacion_control_guias';
+    private const TOLERANCIA_MONETARIA_CLP = 5;
 
     public function __construct(private ControlGuiasSoftlandService $softland, private ControlGuiasSiiService $sii) {}
 
@@ -21,7 +22,8 @@ final class ControlGuiasService
             throw new RuntimeException('Sin permiso para acceder a Control de Guías.', 403);
         }
         return match ([$metodo, $ruta]) {
-            ['GET','/contexto'] => ['hoy'=>(new DateTimeImmutable('today',new DateTimeZone('America/Santiago')))->format('Y-m-d')],
+            ['GET','/contexto'] => ['hoy'=>(new DateTimeImmutable('today',new DateTimeZone('America/Santiago')))->format('Y-m-d'),
+                'toleranciaMonetaria'=>self::TOLERANCIA_MONETARIA_CLP],
             ['GET','/control'] => $this->control($this->fecha($query['desde'] ?? null), $this->fecha($query['hasta'] ?? null)),
             ['GET','/softland'] => $this->control($this->fecha($query['desde'] ?? null), $this->fecha($query['hasta'] ?? null), false),
             ['GET','/cargas'] => ['cargas'=>$this->sii->historial()],
@@ -53,6 +55,15 @@ final class ControlGuiasService
         return self::comparar($softland, $sii, $cortes) + ['cargas'=>$cargas];
     }
 
+    private static function monto(mixed $valor, string $origen): int|float|null
+    {
+        if ($valor === null || $valor === '') return null;
+        if (!is_numeric($valor) || !is_finite((float)$valor) || abs((float)$valor) >= 1e15) {
+            throw new RuntimeException("$origen: monto neto inválido.", 422);
+        }
+        return $valor + 0;
+    }
+
     public static function comparar(array $softland, array $sii, array $cortes): array
     {
         $indiceSoftland = $indiceSii = [];
@@ -60,13 +71,13 @@ final class ControlGuiasService
             $folio = (int)$fila['folio'];
             if (isset($indiceSoftland[$folio])) throw new RuntimeException("Softland devolvió más de una guía para el folio $folio.", 502);
             $estado = trim((string)$fila['estado']);
-            $indiceSoftland[$folio] = ['fecha'=>$fila['fecha'], 'monto'=>ControlGuiasExcel::pesos($fila['monto'], "Softland, folio $folio"),
+            $indiceSoftland[$folio] = ['fecha'=>$fila['fecha'], 'monto'=>self::monto($fila['monto'] ?? null, "Softland, folio $folio"),
                 'estado'=>match ($estado) {'V'=>'Vigente', 'N'=>'Anulada', default=>'Desconocido'}];
         }
         foreach ($sii as $fila) {
             $folio = (int)$fila['folio'];
             if (isset($indiceSii[$folio])) throw new RuntimeException("El folio $folio aparece en más de una versión vigente SII del rango.", 409);
-            $indiceSii[$folio] = ['fecha'=>$fila['fecha'], 'monto'=>(int)$fila['monto'],
+            $indiceSii[$folio] = ['fecha'=>$fila['fecha'], 'monto'=>self::monto($fila['monto'] ?? null, "SII, folio $folio"),
                 'estado'=>$fila['anulada'] ? 'Anulada' : 'Vigente'];
         }
         $kpi = ['softland'=>count($softland), 'sii'=>$cortes ? count($sii) : null,
@@ -89,13 +100,19 @@ final class ControlGuiasService
             $pendiente = $real && ($corte === null || $real['fecha'] > $corte);
             $validaciones = [];
             $diferencias = [];
+            $comparable = $real && $declarada && !$pendiente;
             foreach (['folio', 'fecha', 'estado', 'monto'] as $campo) {
                 $valorSoftland = $real ? ($campo === 'folio' ? $folio : $real[$campo]) : null;
                 $valorSii = $declarada ? ($campo === 'folio' ? $folio : $declarada[$campo]) : null;
-                $coincide = $real && $declarada && !$pendiente ? $valorSoftland === $valorSii : null;
+                $delta = null;
+                $coincide = $comparable ? $valorSoftland === $valorSii : null;
+                if ($comparable && $campo === 'monto') {
+                    if ($valorSoftland !== null && $valorSii !== null) $delta = $valorSoftland - $valorSii;
+                    $coincide = $delta !== null && abs($delta) <= self::TOLERANCIA_MONETARIA_CLP;
+                }
                 $validacion = ['campo'=>$campo, 'softland'=>$valorSoftland, 'sii'=>$valorSii, 'coincide'=>$coincide];
                 if ($coincide === false) {
-                    if ($campo === 'monto') $validacion['diferencia'] = $valorSoftland - $valorSii;
+                    if ($delta !== null) $validacion['diferencia'] = $delta;
                     $diferencias[] = $validacion;
                 }
                 $validaciones[] = $validacion;

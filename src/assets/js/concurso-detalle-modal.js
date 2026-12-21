@@ -16,6 +16,9 @@
   const formatPoints = value => Number(value || 0).toLocaleString('es-CL', { maximumFractionDigits: 2 });
   const esc = value => String(value ?? '').replace(/[&<>"']/g, char => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[char]));
   const loadingMarkup = '<div class="concurso-detail-loading"><div class="gerencia-loading-card"><div class="gerencia-loading-spinner" aria-hidden="true"></div><div class="gerencia-loading-copy"><strong>Cargando datos...</strong></div></div></div>';
+  const cargaDetalle = () => $('concursoDetalleModal').classList.contains('concurso-detalle--sin-texto-carga')
+    ? '<div class="concurso-detail-loading"><div class="gerencia-loading-spinner" aria-hidden="true"></div></div>'
+    : loadingMarkup;
 
   let row = null;
   let rendered = null;
@@ -128,7 +131,8 @@
     const privateMoney = value => value == null ? '—' : money(value);
     const area = $('cdmMiBaseDetalle');
     area.hidden = false;
-    area.textContent = 'Cargando origen de la base...';
+    if ($('concursoDetalleModal').classList.contains('concurso-detalle--sin-texto-carga')) area.innerHTML = cargaDetalle();
+    else area.textContent = 'Cargando origen de la base...';
     $('cdmMiBase').disabled = true;
     try {
       const {response,data} = await getJson('/api/dashboard/concurso-detalle/mi-base/detalle', {
@@ -230,7 +234,7 @@
     $('cdmProductoDetalle').hidden = false;
     $('cdmProductoDetalle').setAttribute('aria-busy', 'true');
     $('cdmProductoDetalleTitulo').textContent = `${kind === 'base' ? 'Base oficial' : 'Venta mes'} · ${categoryLabels[category] || category}`;
-    $('cdmProductoDetalleEstado').innerHTML = loadingMarkup;
+    $('cdmProductoDetalleEstado').innerHTML = cargaDetalle();
     $('cdmProductoDetalleHead').innerHTML = '';
     $('cdmProductoDetalleBody').innerHTML = '';
     $('cdmProductoDetalle').scrollIntoView({ behavior: 'smooth', block: 'nearest' });
@@ -274,7 +278,7 @@
     $('cdmBaseMesDetalle').hidden = false;
     $('cdmBaseMesDetalle').setAttribute('aria-busy', 'true');
     $('cdmBaseMesTitulo').textContent = `${categoryLabels[category] || category} · ${month}`;
-    $('cdmBaseMesEstado').innerHTML = loadingMarkup;
+    $('cdmBaseMesEstado').innerHTML = cargaDetalle();
     $('cdmBaseMesHead').innerHTML = ''; $('cdmBaseMesBody').innerHTML = ''; $('cdmBaseMesTotales').textContent = '';
     try {
       const key = `${category}|${month}`;
@@ -326,7 +330,7 @@
     $('cdmClientes').hidden = false;
     $('cdmClientes').setAttribute('aria-busy', 'true');
     $('cdmClientesTitulo').textContent = kind === 'nuevos' ? 'Clientes Nuevos' : 'Clientes Recuperados';
-    $('cdmClientesEstado').innerHTML = loadingMarkup;
+    $('cdmClientesEstado').innerHTML = cargaDetalle();
     $('cdmClientesHead').innerHTML = '';
     $('cdmClientesBody').innerHTML = '';
     try {
@@ -368,7 +372,7 @@
     $('cdmFolios').hidden = false;
     $('cdmFolios').setAttribute('aria-busy', 'true');
     $('cdmFoliosTitulo').textContent = `Folios — ${client.cliente} · ${periodo}`;
-    $('cdmFoliosEstado').innerHTML = loadingMarkup;
+    $('cdmFoliosEstado').innerHTML = cargaDetalle();
     $('cdmFoliosBody').innerHTML = '';
     $('cdmFoliosTotal').textContent = '';
     try {
@@ -390,6 +394,7 @@
   function openFromRow(options) {
     ensureModal();
     productSequence += 1; baseMonthCache.clear();
+    $('concursoDetalleModal').classList.toggle('concurso-detalle--sin-texto-carga', options.sinTextoCarga === true);
     row = options.row;
     rendered = options.rendered;
     activeView = options.activeView || 'mes';
@@ -430,6 +435,7 @@
       activeView: 'mes',
       apiBase,
       privateBase: data.detalleBasePrivado === true,
+      sinTextoCarga: options.sinTextoCarga,
     });
   }
 

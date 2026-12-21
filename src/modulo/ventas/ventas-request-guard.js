@@ -2,7 +2,14 @@
 
 (() => {
   document.documentElement.classList.add('ventas-guard');
-  const active = new Set();
+  const active = new Map();
+  const cola = [];
+  let limite = Infinity;
+  let plazo = 0;
+  let enCurso = 0;
+  let profundidadLote = 0;
+  let dashboard = false;
+  let mostrarSalida;
   let leaving = false;
   let pending = null;
   let dialog;
@@ -20,6 +27,12 @@
         <button class="btn-buscar btn-buscar--ghost" autofocus>Continuar esperando</button>
         <button type="button" class="btn-buscar ventas-leave-action">Cancelar y salir</button>
       </form>`;
+    if (dashboard) {
+      dialog.querySelector('h2').textContent = 'Dashboard en proceso de carga';
+      dialog.querySelector('p').textContent = 'El Dashboard todavía está consultando información. Si cambias de menú, se interrumpirá la carga pendiente del navegador.';
+      dialog.querySelector('button').textContent = 'Permanecer aquí';
+      dialog.querySelector('.ventas-leave-action').textContent = 'Cambiar de menú';
+    }
     const stay = event => {
       event.preventDefault();
       const link = pending?.link;
@@ -43,9 +56,10 @@
       const {href} = pending;
       leaving = true;
       pending = null;
-      for (const controller of active) controller.abort();
+      for (const controller of active.keys()) controller.abort();
       active.clear();
       dialog.close();
+      mostrarSalida?.();
       location.assign(href);
     });
     document.body.append(dialog);
@@ -71,23 +85,72 @@
     if (event.persisted && leaving) location.reload();
   });
 
+  function procesarCola() {
+    if (leaving || profundidadLote) return;
+    while (enCurso < limite && cola.length) cola.shift().iniciar();
+  }
+
   window.VentasRequestGuard = {
     isLeaving: () => leaving,
-    async json(url, options = {}) {
+    configurarDashboard(concurrencia, tiempoEspera, alSalir) {
+      dashboard = true;
+      limite = concurrencia;
+      plazo = tiempoEspera;
+      mostrarSalida = alSalir;
+    },
+    actualizarCola(operacion) {
+      profundidadLote++;
+      try { operacion(); }
+      finally {
+        profundidadLote--;
+        procesarCola();
+      }
+    },
+    cancelarRutas(prefijos) {
+      for (const [controller, url] of active) {
+        if (typeof url === 'string' && prefijos.some(prefijo => url.startsWith(prefijo))) controller.abort();
+      }
+    },
+    json(url, options = {}, prioridad = Infinity) {
       const controller = new AbortController();
       if (leaving) controller.abort();
       const signal = options.signal ? AbortSignal.any([controller.signal,options.signal]) : controller.signal;
-      signal.throwIfAborted();
-      active.add(controller);
-      try {
-        const response = await fetch(url, {...options,signal});
-        signal.throwIfAborted();
-        const data = await response.json();
-        signal.throwIfAborted();
-        return {response,data};
-      } finally {
-        active.delete(controller);
-      }
+      return new Promise((resolve, reject) => {
+        if (signal.aborted) return reject(signal.reason);
+        let iniciada = false;
+        let temporizador;
+        const terminar = (notificar, resultado) => {
+          if (!active.delete(controller)) return;
+          signal.removeEventListener('abort', cancelar);
+          clearTimeout(temporizador);
+          if (iniciada) enCurso--;
+          else cola.splice(cola.indexOf(solicitud), 1);
+          notificar(resultado);
+          procesarCola();
+        };
+        const cancelar = () => terminar(reject, signal.reason);
+        const iniciar = async () => {
+          iniciada = true;
+          enCurso++;
+          if (plazo) temporizador = setTimeout(() => controller.abort(
+            new DOMException('Se agotó el tiempo de espera.', 'TimeoutError')), plazo);
+          try {
+            const response = await fetch(url, {...options,signal});
+            signal.throwIfAborted();
+            const data = await response.json();
+            signal.throwIfAborted();
+            terminar(resolve, {response,data});
+          } catch (error) {
+            terminar(reject, error);
+          }
+        };
+        const solicitud = {iniciar, prioridad};
+        active.set(controller, url);
+        signal.addEventListener('abort', cancelar, {once:true});
+        const siguiente = cola.findIndex(pendiente => pendiente.prioridad > prioridad);
+        cola.splice(siguiente === -1 ? cola.length : siguiente, 0, solicitud);
+        procesarCola();
+      });
     }
   };
 })();

@@ -36,8 +36,23 @@ const veAerosoles=['aerosoles','gerencia-aerosoles','admin'].includes(rolMuestra
 const veGerencia=['gerencia','gerencia-aerosoles','ambos','admin'].includes(rolMuestras);
 let permisoAerosolesAdicional=false;
 const muestraDashboard=params.has('muestras-dashboard');
+const cotizacionesVentas=params.has('cotizaciones-ventas');
+const salidaDashboard=params.has('salida-dashboard');
+const errorIngreso=params.has('error-ingreso');
+const peticionesDashboard=[];
+const auxiliaresDashboard=[];
+let auxiliaresAbortadas=0;
+let progresoInicialDashboard;
+let indicadoresAntesDelDashboard=false;
+let simultaneasDashboard=0, maxDashboard=0, abortadasDashboard=0;
+let faseDashboard='inicio', liberarResumenDashboard, resumenLento = new Promise(resolve=>{liberarResumenDashboard=resolve;});
+let liberarVentasDashboard, ventasLentas = new Promise(resolve=>{liberarVentasDashboard=resolve;});
+let fallarEvolucion = errorIngreso;
+let mesLento;
+let detalleCarteraLento, vistaCotizacionesLenta, fallarVistaCotizaciones = false;
 let sinProductosDashboard=false;
 let consultaResumenMuestras;
+let numProductosDashboard=0, pausaProductos=null, fallarProductos=false, fallarResumenMuestras=false;
 let isAdmin=Number(params.has('admin')||rolMuestras==='admin');
 const ventasNormal=params.has('cp-normal');
 const casosVentas={
@@ -70,7 +85,7 @@ const grupoNuevo=params.has('grupo-nuevo')?[
   {...menu(62,'operaciones_zeta','Zeta','Operaciones','/operaciones/zeta'),orden:1}
 ]:[];
 const graficos={};
-if (rolMuestras||muestraDashboard) window.Chart=class {
+if (rolMuestras||muestraDashboard||errorIngreso||cotizacionesVentas) window.Chart=class {
   constructor(canvas,config){graficos[(canvas.canvas||canvas).id]=config;}
   destroy(){}
 };
@@ -110,12 +125,12 @@ window.fetch = async (url) => {
     const antiguo={...menu(30,'facturacion','Facturación','Facturación',rutaFactAnterior),orden:1};
     const habituales=isJefatura?[...menus,...jefatura,...ventasPermitidas]:ventasNormal?[...menus,menusVentas[3]]:[...menus,antiguo,...autorizadosMuestras];
     if(permisosGerencia==='revocado') habituales.push(menuGerencia);
-    const area=permisosGerencia?'Contabilidad':isJefatura?'jefatura_comercial':esFactura||!rolMuestras?'Facturación':
+    const area=cotizacionesVentas?'Ventas':permisosGerencia?'Contabilidad':isJefatura?'jefatura_comercial':esFactura||!rolMuestras?'Facturación':
       rolMuestras.startsWith?.('aerosoles')?'Aerosoles':rolMuestras.startsWith?.('gerencia')?'Gerencia':
         ({ventas:'Ventas',bodega:'Bodega',laboratorio:'Laboratorio'})[rolMuestras]||'Otra área';
     const data = {ok:true,user:{id:rolMuestras||100,nombre:'Ana Prueba',area,is_admin:isAdmin,
       devoluciones_habilitada:rolMuestras==='otra'&&!devolucionesLocal?undefined:devolucionesLocal,
-      perfiles:isJefatura?[{codigo:'jefe_comercial'},{codigo:'ventas'}]:[], vendedores,
+      perfiles:isJefatura&&!cotizacionesVentas?[{codigo:'jefe_comercial'},{codigo:'ventas'}]:[], vendedores,
       menus:rolMuestras?[...habituales.filter(menu=>!entradasDevoluciones.includes(menu)),
         ...(['admin','fact-con'].includes(rolMuestras)?entradasDevoluciones:[])]
         :isJefatura?habituales.filter(menu=>!entradasDevoluciones.includes(menu)):habituales},
@@ -150,16 +165,28 @@ window.fetch = async (url) => {
     {linea:'AEROSOLES',monto:40,participacion:40,...m(1,40,80)}];
   const productosMes=[{codigoProducto:'PQ03',producto:'Fosfaclean',categoria:'QUIMICOS',cantidad:2,participacion:60,...m(1,60,100)},
     {codigoProducto:'AE01',producto:'Aerosol de prueba',categoria:'AEROSOLES',cantidad:1,participacion:40,...m(1,40,80)}];
-  if (path==='/api/ventas/muestras/resumen') consultaResumenMuestras=apiUrl.searchParams;
+  const mesDashboard=Number(apiUrl.searchParams.get('mes')||12), anioDashboard=Number(apiUrl.searchParams.get('anio')||2026);
+  if (path==='/api/ventas/muestras/resumen') {
+    consultaResumenMuestras=apiUrl.searchParams;
+    if(fallarResumenMuestras) return new Response(JSON.stringify({error:'Fuente de muestras no disponible'}),{status:503});
+  }
+  if (path==='/api/ventas/muestras/productos') {
+    numProductosDashboard++;
+    if(pausaProductos) await pausaProductos;
+    if(fallarProductos) return new Response(JSON.stringify({error:'No se pudo cargar el detalle'}),{status:503});
+  }
+  const mesMuestras=sinProductosDashboard?m(0,0,0):metricas;
   const muestrasResponses={
     '/api/gerencia/comercial/control-muestras/vendedores':{vendedores:[{usuarioId:42,nombre:'Vendedor de prueba',codigoPrincipal:'42'}]},
     '/api/gerencia/comercial/control-muestras':{resumen:seleccionado?m(1,70,110):metricas,filtros:Object.fromEntries(apiUrl.searchParams),
       evolucion:[],lineas:[],vendedores:seleccionado?[vendor]:[vendor,tercero],advertencias:[],evolucionMensual:{anio:2032,
         meses:Array.from({length:12},(_,i)=>({mes:i+1,montoMuestras:i===0?(apiUrl.searchParams.has('vendedorId')?40:100):0,
           ventaPotencial:i===0?(apiUrl.searchParams.has('vendedorId')?60:180):0}))}},
-    '/api/ventas/muestras/resumen':{mes:sinProductosDashboard?{folios:0,valorMuestras:0,ventaPotencial:0,diferencia:0}:metricas,
-      historico:{...m(4,220,360),desde:'2022-01-01',hasta:'2026-12-13'},periodoMes:{mes:12,anio:2026},
-      productosMes:sinProductosDashboard?[]:productosMes,cantidadMes:sinProductosDashboard?0:3},
+    '/api/ventas/muestras/resumen':{mes:mesMuestras,
+      historico:{...m(4,220,360),desde:'2022-01-01',hasta:'2026-12-13'},periodoMes:{mes:mesDashboard,anio:anioDashboard},
+      comparativo:[{anio:anioDashboard-1,meses:[40,...Array(11).fill(0)],total:40},
+        {anio:anioDashboard,meses:Array.from({length:12},(_,i)=>i+1>mesDashboard?null:i+1===mesDashboard?mesMuestras.valorMuestras:0),total:mesMuestras.valorMuestras}]},
+    '/api/ventas/muestras/productos':{mes:mesMuestras,productosMes:sinProductosDashboard?[]:productosMes,cantidadMes:sinProductosDashboard?0:3},
     '/api/ventas/muestras/mes':{resumen:metricas,categorias:categoriasMes},
     '/api/ventas/muestras/historico':{resumen:historicoResumen,filtros:Object.fromEntries(apiUrl.searchParams),
       categorias:[{linea:historicoFiltrado?'OTRO':'AEROSOLES',monto:historicoResumen.valorMuestras,participacion:100,...historicoResumen}]},
@@ -168,6 +195,74 @@ window.fetch = async (url) => {
     ? {ok:true,totalVentas:72000,meta:80000,progreso:90} : {ok:true};
   return new Response(JSON.stringify(data),{headers:{'Content-Type':'application/json'}});
 };
+if(muestraDashboard || salidaDashboard || errorIngreso || cotizacionesVentas){
+  const fetchFixture=window.fetch;
+  window.fetch=async(url, opciones={})=>{
+    const apiUrl=new URL(url,location.origin);
+    const path=apiUrl.pathname;
+    const negocio=/^\/api\/(dashboard\/|ventas\/muestras\/|cotizaciones\/|cartera(?:\/|$))/.test(path);
+    if(['/api/mensajeria/no-leidos','/api/alertas/badge','/api/alertas/pendientes','/api/notificaciones'].includes(path)){
+      auxiliaresDashboard.push({path, negocios:peticionesDashboard.length});
+      if(salidaDashboard) await new Promise(resolve=>opciones.signal?.addEventListener('abort',()=>{
+        auxiliaresAbortadas++;
+        resolve();
+      },{once:true}));
+      return Response.json(path.endsWith('pendientes')?{ok:true,data:[]}:{ok:true,total:0,data:{total:0},notificaciones:[]});
+    }
+    if(path==='/api/indicadores'&&!peticionesDashboard.length) indicadoresAntesDelDashboard=true;
+    if(!negocio) return fetchFixture(url,opciones);
+    if(!peticionesDashboard.length) progresoInicialDashboard=el('dashboardProgreso').textContent.trim();
+    peticionesDashboard.push(path);
+    simultaneasDashboard++;
+    maxDashboard=Math.max(maxDashboard,simultaneasDashboard);
+    let activa=true;
+    const finalizar=()=>{if(activa){activa=false;simultaneasDashboard--;}};
+    const cancelar=()=>{abortadasDashboard++;finalizar();};
+    opciones.signal?.addEventListener('abort',cancelar,{once:true});
+    try{
+      if(!cotizacionesVentas&&(salidaDashboard||path==='/api/dashboard/resumen')&&faseDashboard==='inicio') await resumenLento;
+      if(muestraDashboard&&path==='/api/dashboard/ventas-mes') await ventasLentas;
+      if(path==='/api/dashboard/resumen'&&mesLento&&new URL(url,location.origin).searchParams.get('mes')==='7'){
+        await mesLento;
+        return Response.json({ok:true,totalVentas:7,meta:100,progreso:7});
+      }
+      await new Promise(resolve=>setTimeout(resolve,8));
+      if(path==='/api/dashboard/evolucion') return fallarEvolucion
+        ? Response.json({ok:false,error:'Evolución no disponible'},{status:503})
+        : Response.json({ok:true,evolucion:[{mes:1,ventas:100,meta:120}]});
+      if(path==='/api/dashboard/categorias-vendedor') return Response.json({ok:true,vendedores:[]});
+      if(path==='/api/cartera/indicadores') return Response.json({ok:true,TotalClientes:1,ClientesActivos:1,ClientesActivosMesActual:1});
+      if(path==='/api/cartera'){
+        const codigo=apiUrl.searchParams.get('cod_vendedor')||'GENERAL';
+        if(detalleCarteraLento&&codigo==='10001') await detalleCarteraLento;
+        const clientes=[{CodAux:codigo,NomAux:'Cliente '+codigo,EMail:'local@example.test'}];
+        return Response.json({ok:true,total:clientes,activos:clientes,activosMesActual:clientes});
+      }
+      if(path==='/api/cotizaciones/dashboard/indicadores'){
+        const julio=apiUrl.searchParams.get('mes')==='7';
+        return Response.json({ok:true,mes:{totalCotizaciones:julio?2:1,montoCotizado:julio?219:119},total:{totalCotizaciones:2,montoCotizado:357}});
+      }
+      if(path==='/api/cotizaciones/indicadores'||path==='/api/cotizaciones/vista'){
+        const desde=apiUrl.searchParams.get('desde');
+        const hasta=apiUrl.searchParams.get('hasta');
+        const historico=apiUrl.searchParams.get('alcance')==='total';
+        const junio2025=desde==='2025-06-01'&&hasta==='2025-06-30';
+        const mes={totalCotizaciones:junio2025?3:1,montoCotizado:junio2025?525:119};
+        return Response.json({ok:true,mes,total:{totalCotizaciones:9,montoCotizado:900},
+          preview:[{CotNum:historico?909:junio2025?525:119,fecha_formato:desde,Cliente:'Cliente de prueba',CtMonto:mes.montoCotizado}]});
+      }
+      if(path==='/api/cotizaciones/dashboard/vista'){
+        if(fallarVistaCotizaciones) return Response.json({ok:false,error:'Listado no disponible'},{status:503});
+        const mes=apiUrl.searchParams.get('mes');
+        if(vistaCotizacionesLenta&&mes==='6') await vistaCotizacionesLenta;
+        const CotNum=apiUrl.searchParams.get('alcance')==='total'?102:mes==='7'?701:101;
+        return Response.json({ok:true,preview:[{CotNum,Cliente:'Cliente de cotización',CtMonto:119}]});
+      }
+      if(path==='/api/cotizaciones/dashboard/detalle/102') return Response.json({ok:true,cotizacion:{CotNum:102,CtMonto:119}});
+      return await fetchFixture(url,opciones);
+    }finally{finalizar();opciones.signal?.removeEventListener('abort',cancelar);}
+  };
+}
 JS;
 $checks = <<<'JS'
 (async()=>{
@@ -176,9 +271,9 @@ $checks = <<<'JS'
   const abiertos = () => [...document.querySelectorAll('#sidebarNav .nav-module.is-open')];
   const boton = nombre => q('.nav-module-btn[title="'+nombre+'"]');
   const verificar = (condicion,mensaje) => {if(!condicion)throw Error(mensaje);count++;};
-  const esperar = async predicado => {
-    for(let i=0;i<160;i++){if(predicado())return;await new Promise(resolve=>setTimeout(resolve,20));}
-    throw Error('Tiempo agotado');
+  const esperar = async (predicado, mensaje = 'Tiempo agotado', intentos = 160) => {
+    for(let i=0;i<intentos;i++){if(predicado())return;await new Promise(resolve=>setTimeout(resolve,20));}
+    throw Error(mensaje);
   };
   const mostrar = () => document.body.append(Object.assign(document.createElement('output'),{id:'sidebar-result',textContent:result}));
   let count=0,result,fase='inicio';
@@ -388,16 +483,168 @@ $checks = <<<'JS'
         enlace.click();
       }
       if(original===rutaDashboardVentas){
+        if(cotizacionesVentas){
+          await esperar(()=>el('cotizacionesTotalMonto')?.textContent==='$900');
+          const cambiar=(id,valor)=>{el(id).value=valor;el(id).dispatchEvent(new Event('change'));};
+          cambiar('filtroMes','6'); cambiar('filtroAnio','2025');
+          verificar(el('cotizacionesMesEtiqueta').textContent==='COTIZACIONES — JUNIO 2025','Etiqueta inmediata del mes y año seleccionados');
+          await esperar(()=>el('cotizacionesMesMonto').textContent==='$525');
+          verificar(el('cotizacionesMesCount').textContent==='3'&&el('cotizacionesTotalMonto').textContent==='$900'
+            &&!peticionesDashboard.includes('/api/cotizaciones/vista'),'Los indicadores usan junio completo y el detalle sigue bajo demanda');
+          q('[data-cot-toggle="month"]').click();
+          await esperar(()=>el('tbodyCotizacionesPreviewMonth').textContent.includes('2025-06-01'));
+          verificar(el('tbodyCotizacionesPreviewMonth').textContent.includes('525'),'El listado mantiene el mismo rango que cantidad y monto');
+          const antes=peticionesDashboard.length;
+          cambiar('filtroMes','6');
+          verificar(peticionesDashboard.length===antes,'Volver a mostrar la etiqueta no genera una solicitud');
+          q('[data-cot-toggle="total"]').click();
+          await esperar(()=>el('tbodyCotizacionesPreviewTotal').textContent.includes('909'));
+          verificar(el('cotizacionesPreviewBadge').textContent==='Históricas'&&el('cotizacionesTotalCount').textContent==='9',
+            'La tarjeta histórica mantiene su alcance');
+          parent.postMessage('Cotizaciones Ventas',location.origin);
+          return;
+        }
+        if(salidaDashboard){
+          await esperar(()=>peticionesDashboard.length===2&&auxiliaresDashboard.length===4);
+          verificar(el('cargaOverlay')?.classList.contains('carga-overlay--visible')
+            &&getComputedStyle(el('cargaOverlay')).pointerEvents==='none'
+            &&Number(getComputedStyle(el('cargaOverlay')).zIndex)<Number(getComputedStyle(el('sidebar')).zIndex),
+            'El overlay original permite ver y usar el sidebar');
+          const enlace=document.createElement('a');
+          enlace.href='/src/modulo/varios/sin-acceso/index.html?dashboard-salida=1';
+          el('sidebarNav').append(enlace);
+          enlace.click();
+          const dialog=q('.ventas-leave-dialog');
+          verificar(dialog.open&&dialog.textContent.includes('Permanecer aquí')&&dialog.textContent.includes('Cambiar de menú'),'Aviso durante la carga');
+          dialog.querySelector('button[type="submit"], button').click();
+          verificar(!dialog.open&&abortadasDashboard===0&&peticionesDashboard.length===2,'Permanecer conserva las solicitudes');
+          let salidaInmediata=false;
+          navigation.addEventListener('navigate',evento=>{
+            if(new URL(evento.destination.url).searchParams.has('dashboard-salida')){
+              salidaInmediata=abortadasDashboard===2&&auxiliaresAbortadas===4&&peticionesDashboard.length===2&&simultaneasDashboard===0
+                &&!dialog.open&&!el('cargaOverlay')&&el('dashboardSalida').textContent==='Abriendo menú seleccionado... Esperando respuesta del servidor.';
+            }
+          },{once:true});
+          window.addEventListener('pagehide',()=>sessionStorage.setItem('dashboard-salida-fixture',String(salidaInmediata)),{once:true});
+          enlace.click();
+          dialog.querySelector('.ventas-leave-action').click();
+          verificar(salidaInmediata,'La navegación se inicia al confirmar con feedback visible y sin esperar las promesas');
+          return;
+        }
+        if(errorIngreso){
+          await esperar(()=>q('[data-dashboard-seccion="evolucion"]')?.dataset.fase==='error','Evolución no terminó con el error simulado');
+          const evolucion=q('[data-dashboard-seccion="evolucion"]');
+          verificar(el('cargaOverlay')&&el('kpiProgresoPct').textContent!=='90%','Un error no adelanta el cierre si aún espera otro indicador');
+          faseDashboard='resto';
+          liberarResumenDashboard();
+          await esperar(()=>!el('cargaOverlay'));
+          const reintentar=evolucion.querySelector('button');
+          verificar(!reintentar.hidden&&evolucion.textContent.includes('Evolución no disponible'),'El overlay se retira tras el error y permite reintentar');
+          fallarEvolucion=false;
+          reintentar.click();
+          verificar(!el('cargaOverlay'),'El reintento usa solo la barra general');
+          await esperar(()=>evolucion.dataset.fase==='lista');
+          parent.postMessage('Overlay con error',location.origin);
+          return;
+        }
+        if(muestraDashboard){
+          await esperar(()=>el('muestrasMesMonto')?.textContent==='$100');
+          verificar(auxiliaresDashboard.length===4&&auxiliaresDashboard.every(item=>item.negocios>=2),
+            'Las cuatro lecturas auxiliares ceden el primer despacho de negocio sin esperar al overlay '+JSON.stringify(auxiliaresDashboard));
+          verificar(authReads===1&&indicadoresAntesDelDashboard&&peticionesDashboard[0]==='/api/dashboard/resumen'&&maxDashboard<=2
+            &&!peticionesDashboard.includes('/api/dashboard/clientes-resumen')&&el('kpiProgresoPct').textContent!=='90%'
+            &&!el('dashboardProgreso').hidden,'Sesión única, prioridad de ventas, cola acotada y render independiente');
+          const progreso=el('dashboardProgreso');
+          const secciones=[...document.querySelectorAll('[data-dashboard-seccion][data-fase]:not([data-fase="omitida"])')];
+          const porcentaje=Math.floor(100*secciones.filter(item=>item.dataset.fase!=='cargando').length/secciones.length);
+          verificar(progresoInicialDashboard==='Cargando datos del Dashboard... 0%'&&porcentaje>0&&porcentaje<100
+            &&progreso.querySelector('progress').value===porcentaje&&progreso.textContent.trim()===`Cargando datos del Dashboard... ${porcentaje}%`,
+            'El avance va de cero al porcentaje de secciones procesadas');
+          verificar([...document.querySelectorAll('[data-dashboard-seccion][data-fase="cargando"] button')].every(b=>getComputedStyle(b).display==='none'),
+            'Reintentar se mantiene oculto mientras carga');
+          verificar(![...document.querySelectorAll('[data-dashboard-seccion][data-fase="cargando"]')].some(item=>!item.hidden)
+            &&!el('seccionMuestrasVentas').innerText.match(/cargando|\bpendiente\b/i),
+            'Las secciones carecen de mensajes secundarios de carga');
+          verificar(el('cargaOverlay')?.querySelector('.carga-ring')&&!el('cargaOverlay').textContent.trim(),
+            'El overlay conserva el anillo original mientras esperan los indicadores');
+          faseDashboard='resto';
+          liberarResumenDashboard();
+        }
         await esperar(()=>el('kpiProgresoPct')?.textContent==='90%');
         if(muestraDashboard){
+          const progreso=el('dashboardProgreso');
+          const barra=progreso.querySelector('progress');
+          const reintentoMuestras=q('[data-dashboard-seccion="muestras"] button');
+          verificar(!el('cargaOverlay')&&progreso.dataset.fase==='cargando','El overlay termina aunque sigan pendientes las secciones posteriores');
+          liberarVentasDashboard();
+          await esperar(()=>progreso.dataset.fase==='lista','La carga inicial no terminó correctamente');
+          const orden=peticionesDashboard.filter(path=>path!=='/api/dashboard/compartidos'&&path!=='/api/dashboard/concurso-puntaje');
+          verificar(orden.join('|')===[
+            '/api/dashboard/resumen','/api/dashboard/guias-despacho','/api/dashboard/evolucion','/api/cartera/indicadores',
+            '/api/cotizaciones/dashboard/indicadores','/api/ventas/muestras/resumen','/api/dashboard/categorias-vendedor','/api/dashboard/vendedores',
+            '/api/dashboard/ventas-compartidas-resumen','/api/dashboard/ventas-compartidas-entregadas-resumen','/api/dashboard/ventas-mes',
+          ].join('|')&&(!peticionesDashboard.includes('/api/dashboard/concurso-puntaje')||peticionesDashboard[2]==='/api/dashboard/concurso-puntaje'),
+            'Orden visual de solicitudes con indicadores, Evolución y Cartera primero ('+peticionesDashboard.join(', ')+')');
+          verificar(!progreso.hidden&&barra.value===100&&progreso.textContent.trim()==='Datos actualizados · 100%.',
+            'Al completar todas las secciones se informa el éxito al 100%');
+          verificar(el('countTotal').textContent==='1'&&el('countActivoMes').textContent==='1'
+            &&el('cotizacionesMesMonto').textContent==='$119'&&el('cotizacionesTotalMonto').textContent==='$357'
+            &&!peticionesDashboard.includes('/api/cartera')&&!peticionesDashboard.includes('/api/cotizaciones/dashboard/vista'),
+            'Cartera y Cotizaciones pintan sus indicadores sin cargar listados');
+          const totalCartera=q('[data-tipo="total"]');
+          const activosCartera=q('[data-tipo="activo"]');
+          totalCartera.click(); activosCartera.click();
+          await esperar(()=>el('tbodyActivo').textContent.includes('Cliente GENERAL'));
+          verificar(peticionesDashboard.filter(path=>path==='/api/cartera').length===1&&el('tbodyTotal').textContent.includes('Cliente GENERAL'),
+            'Cartera comparte la consulta entre tarjetas y mantiene los contactos');
+          el('busquedaTotal').value='inexistente';
+          el('busquedaTotal').dispatchEvent(new Event('input'));
+          verificar(el('tbodyTotal').textContent.includes('Sin clientes'), 'Cartera conserva la búsqueda local');
+          el('busquedaTotal').value='';
+          totalCartera.click(); activosCartera.click();
+          const cotMes=q('[data-cot-toggle="month"]'), cotHistorico=q('[data-cot-toggle="total"]');
+          cotMes.click();
+          await esperar(()=>el('tbodyCotizacionesPreviewMonth').textContent.includes('101'));
+          fallarVistaCotizaciones=true;
+          cotHistorico.click();
+          await esperar(()=>el('tbodyCotizacionesPreviewTotal').textContent.includes('Listado no disponible'));
+          verificar(el('cotizacionesTotalMonto').textContent==='$357', 'Un error de listado conserva los totales');
+          fallarVistaCotizaciones=false;
+          q('#tbodyCotizacionesPreviewTotal button').click();
+          await esperar(()=>el('tbodyCotizacionesPreviewTotal').textContent.includes('102'));
+          const antesReapertura=peticionesDashboard.length;
+          cotHistorico.click(); cotHistorico.click();
+          await esperar(()=>el('tbodyCotizacionesPreviewTotal').textContent.includes('102'));
+          verificar(peticionesDashboard.length===antesReapertura,'Reabrir las cotizaciones históricas usa la caché');
+          q('[data-cot-detalle="102"]').click();
+          await esperar(()=>el('modalCotizacionDashboardTitulo').textContent==='Cotización 102');
+          q('#modalCotizacionDashboard [data-close="true"]').click();
+          cotHistorico.click();
           verificar(!el('controlEvolucionMensual'),'La sección es exclusiva de Control de Muestras');
           await esperar(()=>el('muestrasMesMonto').textContent==='$100');
           const seccion=el('seccionMuestrasVentas');
           const tablaProductos=el('muestrasProductosMes').closest('table');
           const contenedorTabla=tablaProductos.closest('.tabla-wrapper');
-          verificar(el('muestrasHistoricoMonto').textContent==='$220'&&!el('muestrasCategorias')&&!seccion.querySelector('canvas')
-            &&el('muestrasProductosTitulo').textContent==='Productos solicitados del mes'&&tablaProductos.tHead.rows[0].cells.length===8,
-            'Productos reemplaza la tabla de categorías debajo de las tarjetas');
+          const toggle=el('muestrasProductosToggle'), panel=el('muestrasProductosPanel');
+          const comparar=el('muestrasComparativoFilas');
+          verificar(seccion.nextElementSibling.contains(el('graficoClientesDistribucion'))&&seccion.querySelectorAll('.muestras-resumen button').length===2
+            &&el('muestrasHistoricoPeriodo').textContent.includes('01-01-2022 al 13-12-2026'),'Orden, dos tarjetas y período histórico');
+          verificar(panel.hidden&&numProductosDashboard===0&&tablaProductos.tHead.rows[0].cells.length===8
+            &&/^Ver muestras solicitadas — .+ \d{4}$/.test(toggle.textContent)&&!el('muestrasProductosPeriodo'),
+            'La carga inicial no consulta productos y el período figura dentro del botón');
+          verificar(comparar.rows.length===2&&comparar.rows[0].cells.length===14
+            &&comparar.querySelector('.muestras-mes-seleccionado').textContent===el('muestrasMesMonto').textContent
+            &&comparar.closest('.tabla-wrapper').getBoundingClientRect().right<=innerWidth
+            &&(innerWidth>768||comparar.closest('.tabla-wrapper').scrollWidth>comparar.closest('.tabla-wrapper').clientWidth),
+            'Tabla horizontal, monto seleccionado y desplazamiento contenido');
+          let liberarProductos;
+          pausaProductos=new Promise(resolve=>{liberarProductos=resolve;});
+          toggle.click(); toggle.click();
+          await esperar(()=>numProductosDashboard===1);
+          verificar(toggle.disabled&&toggle.getAttribute('aria-busy')==='true'&&!el('muestrasProductosEstado').textContent,
+            'Carga de productos accesible sin texto visible ni solicitudes duplicadas');
+          liberarProductos(); pausaProductos=null;
+          await esperar(()=>!panel.hidden);
           const filasProductos=[...tablaProductos.tBodies[0].rows];
           verificar(filasProductos.length===2&&[...filasProductos[0].cells].map(c=>c.textContent).join('|').replace(/\s/g,'')
             ==='PQ03·Fosfaclean|QUIMICOS|2|$60|$100|$40|40%|60%',
@@ -405,7 +652,11 @@ $checks = <<<'JS'
           const totalesProductos=[...tablaProductos.tFoot.rows[0].cells].map(c=>c.textContent);
           verificar(totalesProductos[0]==='TOTAL'&&totalesProductos[1]==='3'&&totalesProductos[2]===el('muestrasMesMonto').textContent
             &&totalesProductos[3]===el('muestrasMesPotencial').textContent&&totalesProductos[4]==='$80','Totales concilian con tarjeta');
-          verificar(consultaResumenMuestras.size===0,'El resumen usa el mes en curso del servidor, sin códigos de vendedor');
+          verificar(consultaResumenMuestras.size===2&&!consultaResumenMuestras.has('vendedorId'),'El resumen recibe solo mes y año');
+          toggle.click();
+          verificar(panel.hidden&&numProductosDashboard===1&&toggle.textContent.startsWith('Ver muestras solicitadas — '),'Ocultar no consulta y conserva el período');
+          toggle.click();
+          verificar(!panel.hidden&&numProductosDashboard===1&&toggle.textContent.startsWith('Ocultar muestras solicitadas — '),'Reabrir usa el detalle del mismo período y actualiza el botón');
           verificar(contenedorTabla.getBoundingClientRect().right<=innerWidth&&getComputedStyle(contenedorTabla).overflowX==='auto'
             &&(innerWidth>768||contenedorTabla.scrollWidth>contenedorTabla.clientWidth),'Tabla de productos con scroll horizontal en móvil');
           for (const [tipo,valor,folios] of [['Mes','$180','2 folios'],['Historico','$360','4 folios']]) {
@@ -448,10 +699,120 @@ $checks = <<<'JS'
             &&el('muestrasDetalleDiferencia').textContent==='$25'&&el('muestrasHistoricoMonto').textContent==='$220',
             'Actualizar recarga categorías y totales sin cambiar la tarjeta acumulada');
           el('muestrasCerrar').click();
-          sinProductosDashboard=true;
-          await window.VentasMuestras.cargar();
-          verificar(tablaProductos.tBodies[0].textContent==='Sin muestras en el mes actual.'&&tablaProductos.tFoot.rows.length===0,
+          const cambiar=(id,valor)=>{el(id).value=valor;el(id).dispatchEvent(new Event('change'));};
+          const finCarga=()=>!q('[data-dashboard-seccion][data-fase="cargando"]');
+          await esperar(finCarga);
+          const inicioCartera=peticionesDashboard.length;
+          cambiar('filtroVendedorCartera','10001');
+          verificar(!el('cargaOverlay'), 'Los filtros posteriores usan solo la barra general');
+          await esperar(finCarga);
+          verificar(peticionesDashboard.slice(inicioCartera).sort().join('|')==='/api/cartera/indicadores|/api/dashboard/guias-despacho','Cartera solo actualiza sus dos dependencias');
+          let liberarCartera;
+          detalleCarteraLento=new Promise(resolve=>{liberarCartera=resolve;});
+          totalCartera.click();
+          const abortadasAntes=abortadasDashboard;
+          cambiar('filtroVendedorCartera','10002');
+          await esperar(()=>el('tbodyTotal').textContent.includes('Cliente 10002'));
+          liberarCartera(); detalleCarteraLento=null;
+          await new Promise(resolve=>setTimeout(resolve,20));
+          verificar(abortadasDashboard>abortadasAntes&&!el('tbodyTotal').textContent.includes('10001'),
+            'El detalle tardío de otro vendedor no reemplaza el listado vigente');
+          totalCartera.click();
+          const inicioMes=peticionesDashboard.length;
+          cambiar('filtroAnio','2026'); cambiar('filtroMes','6');
+          await esperar(finCarga);
+          await new Promise(resolve=>setTimeout(resolve,180));
+          const peticionesMes=peticionesDashboard.slice(inicioMes);
+          verificar(peticionesMes.filter(path=>path==='/api/dashboard/resumen').length===1
+            &&!peticionesMes.includes('/api/dashboard/evolucion'),'Sin segunda carga y Evolución anual reutilizada');
+          let liberarMes;
+          mesLento=new Promise(resolve=>{liberarMes=resolve;});
+          el('btnActualizar').click();
+          const antesRapido=peticionesDashboard.length;
+          cambiar('filtroMes','7');
+          verificar(peticionesDashboard[antesRapido]==='/api/dashboard/resumen','El resumen del nuevo período tiene prioridad sobre las secciones retenidas en cola');
+          cambiar('filtroMes','6');
+          liberarMes(); mesLento=null;
+          await esperar(finCarga);
+          verificar(el('kpiProgresoPct').textContent==='90%'&&abortadasDashboard>0,'La respuesta anterior no reemplaza el resumen vigente');
+          verificar(panel.hidden&&numProductosDashboard===1&&comparar.rows[0].cells[0].textContent==='2025'
+            &&comparar.rows[1].cells[6].textContent==='$100'&&getComputedStyle(comparar.rows[1].cells[7],'::before').content.includes('—')
+            &&comparar.rows[1].cells[1].textContent==='$0'&&comparar.rows[1].cells[13].textContent==='$100','Junio invalida el detalle y alterna cero y guion');
+          let liberarVistaCotizaciones;
+          vistaCotizacionesLenta=new Promise(resolve=>{liberarVistaCotizaciones=resolve;});
+          const abortadasCotAntes=abortadasDashboard;
+          cotMes.click();
+          cambiar('filtroMes','7');
+          await esperar(()=>el('tbodyCotizacionesPreviewMonth').textContent.includes('701'));
+          liberarVistaCotizaciones(); vistaCotizacionesLenta=null;
+          await new Promise(resolve=>setTimeout(resolve,20));
+          verificar(abortadasDashboard>abortadasCotAntes&&el('tbodyCotizacionesPreviewMonth').textContent.includes('701'),
+            'Una cotización tardía del mes anterior no reemplaza la vista vigente');
+          verificar(el('cotizacionesMesEtiqueta').textContent==='COTIZACIONES — JULIO 2026'
+            &&el('cotizacionesMesCount').textContent==='2'&&el('cotizacionesMesMonto').textContent==='$219',
+            'Etiqueta, cantidad y monto de Jefatura siguen el período vigente');
+          cotMes.click();
+          cambiar('filtroMes','6');
+          await esperar(finCarga);
+          pausaProductos=new Promise(resolve=>{liberarProductos=resolve;});
+          toggle.click();
+          await esperar(()=>numProductosDashboard===2);
+          const inicio2025=peticionesDashboard.length;
+          cambiar('filtroAnio','2025'); cambiar('filtroMes','8');
+          await esperar(()=>!toggle.disabled);
+          liberarProductos(); pausaProductos=null;
+          await new Promise(resolve=>setTimeout(resolve,30));
+          verificar(panel.hidden&&numProductosDashboard===2&&toggle.textContent==='Ver muestras solicitadas — Agosto 2025'&&comparar.rows[0].cells[0].textContent==='2024'
+            &&comparar.rows[1].cells[0].textContent==='2025'&&!el('periodoSoloMuestras').hidden,'Un detalle tardío no reaparece en el nuevo período');
+          verificar(peticionesDashboard.slice(inicio2025).every(path=>path==='/api/ventas/muestras/resumen')
+            &&q('[data-dashboard-seccion="resumen"]').textContent.includes('Junio 2026'),'2025 solo actualiza Muestras y etiqueta el período de las ventas');
+          verificar(el('cotizacionesMesEtiqueta').textContent==='COTIZACIONES — AGOSTO 2025'
+            &&/^[-—]$/.test(el('cotizacionesMesMonto').textContent)&&!el('cotizacionesMesAviso').hidden
+            &&el('cotizacionesTotalMonto').textContent==='$357','Jefatura muestra el período solicitado sin atribuirle cifras de otro año');
+          cotMes.click();
+          verificar(el('tbodyCotizacionesPreviewMonth').textContent.includes('desde 2026')
+            &&peticionesDashboard.slice(inicio2025).every(path=>path==='/api/ventas/muestras/resumen'),
+            'El detalle de Jefatura no consulta un año que la API rechaza');
+          cotMes.click();
+          fallarProductos=true;
+          toggle.click();
+          await esperar(()=>el('muestrasProductosEstado').textContent.includes('reintentar'));
+          verificar(panel.hidden&&!toggle.disabled,'Fallo de detalle permite reintentar');
+          fallarProductos=false; sinProductosDashboard=true;
+          toggle.click();
+          await esperar(()=>!panel.hidden);
+          verificar(tablaProductos.tBodies[0].textContent==='Sin muestras en el período seleccionado.'&&tablaProductos.tFoot.rows.length===0,
             'El mes vacío muestra solo el mensaje');
+          fallarResumenMuestras=true;
+          cambiar('filtroMes','9');
+          verificar(progreso.textContent.trim()==='Actualizando datos del Dashboard... 0%'&&getComputedStyle(reintentoMuestras).display==='none',
+            'La actualización inicia al 0% con el reintento oculto');
+          await esperar(()=>q('[data-dashboard-seccion="muestras"]').textContent.includes('no disponible'));
+          verificar(comparar.closest('section').hidden&&el('muestrasMesMonto').textContent==='-'&&panel.hidden&&toggle.disabled,
+            'Un error de resumen no se representa como cero');
+          verificar(progreso.dataset.fase==='error'&&barra.value===100&&progreso.textContent.includes('Carga finalizada con incidencias')
+            &&!progreso.textContent.includes('Datos actualizados')&&getComputedStyle(reintentoMuestras).display!=='none',
+            'El error finaliza el progreso y muestra el reintento sin informar éxito');
+          fallarResumenMuestras=false;
+          const antesReintento=peticionesDashboard.length;
+          reintentoMuestras.click();
+          verificar(getComputedStyle(reintentoMuestras).display==='none','Al iniciar el reintento se oculta su botón');
+          await esperar(finCarga);
+          verificar(peticionesDashboard.slice(antesReintento).join('|')==='/api/ventas/muestras/resumen'&&!toggle.disabled,'Reintento independiente');
+          const antesActualizar=peticionesDashboard.length;
+          el('btnActualizar').click();
+          await esperar(finCarga);
+          verificar(peticionesDashboard.slice(antesActualizar).includes('/api/dashboard/evolucion')
+            &&peticionesDashboard.slice(antesActualizar).includes('/api/ventas/muestras/resumen')
+            &&!peticionesDashboard.slice(antesActualizar).includes('/api/ventas/muestras/productos'),'Actualizar renueva los datos y mantiene el detalle bajo demanda');
+          const enlace=document.createElement('a');
+          enlace.href='/src/modulo/ventas/otra-pagina/index.html';
+          el('sidebarNav').append(enlace);
+          enlace.addEventListener('click',e=>e.preventDefault());
+          enlace.click();
+          verificar(!q('.ventas-leave-dialog[open]')&&maxDashboard<=2,'Sin aviso al terminar y nunca más de dos solicitudes de negocio');
+          await esperar(()=>progreso.hidden,'La barra de progreso no se ocultó');
+          verificar(progreso.textContent.trim()==='Datos actualizados · 100%.','La barra se oculta tras completar la carga');
         }
         parent.postMessage(q('.nav-module--ventas button.nav-module-btn')?.title,location.origin);
       }
@@ -579,7 +940,7 @@ $checks = <<<'JS'
       frame.src=url;
       document.body.append(frame);
       try {
-        await esperar(()=>mensaje!==null);
+        await esperar(()=>mensaje!==null,'El fixture no respondió',url.includes('muestras-dashboard')?320:160);
         verificar(mensaje===esperado,'Navegación de '+url+' devolvió '+mensaje);
       } finally {
         window.removeEventListener('message',recibir);
@@ -597,6 +958,9 @@ $checks = <<<'JS'
     await navegar(rutaCPVentas+'?cp-normal','permitido '+rutaCPVentas);
     await navegar(rutaDashboardVentas+'?caso=principal-y-asociados','Ventas');
     await navegar(rutaDashboardVentas+'?caso=principal-y-asociados&muestras-dashboard','Ventas');
+    await navegar(rutaDashboardVentas+'?caso=principal-y-asociados&cotizaciones-ventas','Cotizaciones Ventas');
+    await navegar(rutaDashboardVentas+'?caso=principal-y-asociados&salida-dashboard','Dashboard cancelado');
+    await navegar(rutaDashboardVentas+'?caso=principal-y-asociados&error-ingreso','Overlay con error');
     for(const rol of ['gerencia','facturacion','fact-con','ambos','admin','aerosoles','gerencia-aerosoles']) await navegar(rutaMuestras+'?muestras='+rol,'muestras '+rol);
     await navegar(original+'?muestras=otra&permisos-gerencia=revocado','muestras otra');
     await navegar(rutaMuestras+'?muestras=gerencia&permisos-gerencia=individual','muestras gerencia');
@@ -638,8 +1002,9 @@ $dashboard = $root . '/src/modulo/ventas/dashboard/';
 $htmlDashboard = preg_replace('~<script\b[^>]*>.*?</script>|<link\b[^>]*>~s', '', file_get_contents($dashboard . 'index.html'));
 $dashboardInline = str_replace(file_get_contents($general . 'general.js'),
     file_get_contents($dashboard . '../ventas-request-guard.js') . ';' . file_get_contents($dashboard . 'muestras.js')
-    . ';' . file_get_contents($dashboard . 'dashboard.js'),$inline);
-file_put_contents($dir . '/dashboard.html', str_replace('</body>', $dashboardInline . '</body>', $htmlDashboard));
+    . ';' . file_get_contents($dashboard . 'dashboard.js') . ';' . file_get_contents($root . '/src/assets/js/realtime-client.js')
+    . ';' . file_get_contents($dashboard . 'notificaciones-ui.js') . ';' . file_get_contents($root . '/src/assets/js/indicadores-header.js'),$inline);
+file_put_contents($dir . '/dashboard.html', str_replace('</body>', '<script id="gicotexRealtimeClientScript"></script>' . $dashboardInline . '</body>', $htmlDashboard));
 $control = $root . '/src/modulo/gerencia/comercial/control-muestras/';
 $htmlControl = preg_replace('~<script\b[^>]*>.*?</script>|<link\b[^>]*>~s', '', file_get_contents($control . 'index.html'));
 $controlInline = str_replace(file_get_contents($general . 'general.js'),
@@ -719,7 +1084,8 @@ if (in_array($path,['/src/modulo/general/general/index.html','/src/modulo/ventas
     header('Content-Type: text/html; charset=utf-8');
     readfile(__DIR__ . '/admin.html');
 } elseif ($path === '/src/modulo/varios/sin-acceso/index.html') {
-    echo '<!doctype html><script>parent.postMessage(new URLSearchParams(location.search).get("from"),location.origin);</script>';
+    echo '<!doctype html><script>const params=new URLSearchParams(location.search);parent.postMessage(params.has("dashboard-salida")'
+        . '?(sessionStorage.getItem("dashboard-salida-fixture")==="true"?"Dashboard cancelado":"ERROR navegación de salida"):params.get("from"),location.origin);</script>';
 } else http_response_code(404);
 PHP);
 $socket = stream_socket_server('tcp://127.0.0.1:0');

@@ -8,7 +8,7 @@
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Montserrat:wght@400;500;600;700&amp;family=Open+Sans:wght@400;500;600&amp;display=swap">
   <link rel="stylesheet" href="../../../assets/styles/tokens.css?v=2.3.1">
-  <link rel="stylesheet" href="../../ventas/dashboard/dashboard.css?v=2.4.2">
+  <link rel="stylesheet" href="../../ventas/dashboard/dashboard.css?v=2.4.14">
   <link rel="stylesheet" href="ventas-diferidas.css">
 </head>
 <body>
@@ -76,6 +76,6 @@
       </section>
     </main>
   </div>
-  <script src="ventas-diferidas.js" defer></script>
+  <script src="ventas-diferidas.js?v=1.0.1" defer></script>
 </body>
 </html>

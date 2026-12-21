@@ -179,15 +179,57 @@ final class ControlMuestrasService
         $fin = $desde === $hoy->format('Y-m-01') ? $hoy->modify('+1 day')->format('Y-m-d')
             : (new DateTimeImmutable($desde))->modify('+1 month')->format('Y-m-d');
         if ($vista === 'mes') return ['ok' => true] + $this->agregar($codigos, $desde, $fin, categorias: true);
+        if ($vista === 'resumen') return $this->resumenDashboard($codigos, $periodo, $fin, $hastaHoy);
 
         $mes = $this->agregar($codigos, $desde, $fin, productos: true);
         usort($mes['productos'], static fn(array $a, array $b): int =>
             ($b['valorMuestras'] <=> $a['valorMuestras']) ?: strcasecmp($a['producto'], $b['producto'])
                 ?: strcmp($a['codigoProducto'], $b['codigoProducto']));
-        $historico = $this->agregar($codigos, self::INICIO_HISTORICO, $hoy->modify('+1 day')->format('Y-m-d'));
         return ['ok' => true, 'mes' => $mes['resumen'], 'periodoMes' => $periodo,
-            'productosMes' => $mes['productos'], 'cantidadMes' => $mes['cantidad'],
-            'historico' => $historico['resumen'] + ['desde' => self::INICIO_HISTORICO, 'hasta' => $hastaHoy]];
+            'productosMes' => $mes['productos'], 'cantidadMes' => $mes['cantidad']];
+    }
+
+    private function resumenDashboard(array $codigos, array $periodo, string $finMes, string $hastaHoy): array
+    {
+        ['anio'=>$anio, 'mes'=>$mes] = $periodo;
+        $anterior = $anio - 1;
+        $inicioComparativo = sprintf('%04d-01-01', $anterior);
+        $finHistorico = (new DateTimeImmutable($hastaHoy))->modify('+1 day')->format('Y-m-d');
+        $historico = $mensual = $this->metricas(0, 0, 0);
+        $comparativo = [$anterior=>array_fill(0, 12, 0.0), $anio=>array_pad(array_fill(0, $mes, 0.0), 12, null)];
+
+        if ($codigos) {
+            [$cte, $params] = $this->importes(min(self::INICIO_HISTORICO, $inicioComparativo), max($finHistorico, $finMes),
+                array_fill_keys($codigos, 0));
+            $rows = $this->rows($cte . ", Periodos AS (
+                SELECT Tipo, Folio, valorMuestras, ventaPotencial, YEAR(fecha) AS anio, MONTH(fecha) AS mes,
+                    CASE WHEN fecha >= ? AND fecha < ? THEN 1 ELSE 0 END AS enHistorico,
+                    CASE WHEN fecha >= ? AND fecha < ? THEN 1 ELSE 0 END AS enComparativo
+                FROM Importes
+            ) SELECT anio, mes, GROUPING(anio) AS historico,
+                COUNT(DISTINCT CONCAT(Tipo,'|',Folio)) AS folios,
+                SUM(valorMuestras) AS valorMuestras, SUM(ventaPotencial) AS ventaPotencial
+            FROM Periodos
+            GROUP BY GROUPING SETS ((enHistorico), (anio, mes, enComparativo))
+            HAVING (GROUPING(anio)=1 AND enHistorico=1) OR (GROUPING(anio)=0 AND enComparativo=1)",
+                [...$params, self::INICIO_HISTORICO, $finHistorico, $inicioComparativo, $finMes]);
+            foreach ($rows as $row) {
+                $metricas = $this->metricas((int)$row['folios'], (float)$row['valorMuestras'], (float)$row['ventaPotencial']);
+                if ((int)$row['historico'] === 1) {
+                    $historico = $metricas;
+                } else {
+                    $anioFila = (int)$row['anio'];
+                    $mesFila = (int)$row['mes'];
+                    $comparativo[$anioFila][$mesFila - 1] = $metricas['valorMuestras'];
+                    if ($anioFila === $anio && $mesFila === $mes) $mensual = $metricas;
+                }
+            }
+        }
+
+        return ['ok'=>true, 'mes'=>$mensual, 'periodoMes'=>$periodo,
+            'historico'=>$historico + ['desde'=>self::INICIO_HISTORICO, 'hasta'=>$hastaHoy],
+            'comparativo'=>array_map(static fn(int $anio, array $meses): array =>
+                ['anio'=>$anio, 'meses'=>$meses, 'total'=>array_sum($meses)], array_keys($comparativo), array_values($comparativo))];
     }
 
     public function vendedorGerencia(array $codigos, string $desde, string $fin): array

@@ -23,7 +23,7 @@ final class VentasService
             $method === 'GET' && $path === '/resumen-vendedores' => $this->resumenVendedores($payload, $query),
             $method === 'GET' && $path === '/evolucion' => $this->evolucion($payload, $query),
             $method === 'GET' && $path === '/meta' => $this->meta($payload, $query),
-            $method === 'GET' && preg_match('#^/muestras/(resumen|mes|historico)$#D', $path, $m)
+            $method === 'GET' && preg_match('#^/muestras/(resumen|mes|historico|productos)$#D', $path, $m)
                 => $this->muestras($payload, $m[1], $query),
             $method === 'GET' && $path === '/clientes' => $this->clientes($payload, $query),
             $method === 'GET' && $path === '/cliente-info' => $this->clienteInfo($payload, $query),
@@ -39,7 +39,8 @@ final class VentasService
     {
         $usuarioId = $this->currentUserIdFromPayload($payload);
         $codes = $this->normalizeVendorCodes(array_column($this->vendorRelationsFromUserId($usuarioId), 'cod_vendedor'));
-        $periodo = $vista !== 'historico' && (isset($query['mes']) || isset($query['anio'])) ? $this->monthYear($query) : null;
+        $periodo = $vista !== 'historico' && (isset($query['mes']) || isset($query['anio']))
+            ? Security::validate_mes_anio($query['mes'] ?? null, $query['anio'] ?? null, 2025) : null;
         return (new ControlMuestrasService($this->db))->dashboard($codes, $vista, $query, $periodo);
     }
 

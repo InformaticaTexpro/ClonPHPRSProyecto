@@ -192,11 +192,12 @@ function initSidebar() {
     document.getElementById('sidebar').classList.toggle('sidebar--mobile-open');
   });
 
-  cargarBadgeAlertas();
+  if (!window.GICOTEXLecturas) cargarBadgeAlertas();
 }
 
-async function cargarBadgeAlertas() {
+async function cargarBadgeAlertas(renovar = false) {
   try {
+    if (window.GICOTEXLecturas) return await window.GICOTEXLecturas.leer(API+'/badge', {renovar});
     const r = await fetch(`${API}/badge`, { headers: headers() });
     const j = await r.json();
     if (!j.ok) return;
@@ -209,6 +210,11 @@ async function cargarBadgeAlertas() {
       badge.style.display = 'none';
     }
   } catch { /* fallo silencioso */ }
+}
+
+function renovarContadoresAlertas() {
+  void cargarBadgeAlertas(true);
+  void window.GICOTEXLecturas?.leer(API+'/pendientes', {renovar:true});
 }
 
 function initHeader() {
@@ -475,8 +481,8 @@ async function guardarAlerta(e) {
     const j = await r.json();
     if (!j.ok) throw new Error(j.error);
     cerrarModal();
+    renovarContadoresAlertas();
     await cargarAlertas();
-    cargarBadgeAlertas();
   } catch (err) {
     alert('Error: ' + err.message);
   } finally {
@@ -498,8 +504,8 @@ async function accionAlerta(id, accion) {
     const r = await fetch(`${API}/${id}/${accion}`, { method: 'PATCH', headers: headers() });
     const j = await r.json();
     if (!j.ok) throw new Error(j.error);
+    renovarContadoresAlertas();
     await cargarAlertas();
-    cargarBadgeAlertas();
   } catch (e) {
     alert('Error: ' + e.message);
   }
@@ -511,8 +517,8 @@ async function eliminarAlerta(id) {
     const r = await fetch(`${API}/${id}`, { method: 'DELETE', headers: headers() });
     const j = await r.json();
     if (!j.ok) throw new Error(j.error);
+    renovarContadoresAlertas();
     await cargarAlertas();
-    cargarBadgeAlertas();
   } catch (e) {
     alert('Error: ' + e.message);
   }
@@ -523,9 +529,9 @@ async function mostrarRecordatorioLogin() {
   if (localStorage.getItem(flagKey)) return;
 
   try {
-    const r = await fetch(`${API}/pendientes`, { headers: headers() });
-    const j = await r.json();
-    if (!j.ok || !j.data.length) return;
+    const j = window.GICOTEXLecturas ? await window.GICOTEXLecturas.leer(API+'/pendientes')
+      : await (await fetch(API+'/pendientes', {headers:headers()})).json();
+    if (!j?.ok || !j.data.length) return;
 
     localStorage.setItem(flagKey, '1');
 
@@ -553,7 +559,9 @@ async function mostrarRecordatorioLogin() {
     recordatorioLista.querySelectorAll('.btn-no-mostrar').forEach(btn => {
       btn.addEventListener('click', async () => {
         const id = Number(btn.dataset.id);
-        await fetch(`${API}/${id}/descartar`, { method: 'PATCH', headers: headers() });
+        const respuesta = await fetch(`${API}/${id}/descartar`, {method:'PATCH', headers:headers()});
+        if (!respuesta.ok || !(await respuesta.json())?.ok) return;
+        renovarContadoresAlertas();
         const li = document.getElementById(`rec-${id}`);
         if (li) {
           li.style.opacity    = '0';

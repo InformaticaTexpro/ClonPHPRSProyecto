@@ -166,7 +166,7 @@ try {
         $rows[103]['diferencias']===[
             ['campo'=>'fecha','softland'=>'2026-12-02','sii'=>'2026-12-01','coincide'=>false],
             ['campo'=>'estado','softland'=>'Anulada','sii'=>'Vigente','coincide'=>false],
-            ['campo'=>'monto','softland'=>999,'sii'=>1101,'coincide'=>false,'diferencia'=>-102]
+            ['campo'=>'monto','softland'=>999.0,'sii'=>1101,'coincide'=>false,'diferencia'=>-102.0]
         ], 'Equivalencias y diferencias múltiples estructuradas con delta firmado');
     $expect($rows[104]['resultado']==='solo_softland' && $rows[107]['resultado']==='solo_sii',
         'Cruce en ambas direcciones');
@@ -176,6 +176,51 @@ try {
         && array_column($rows[112]['validaciones'],'coincide') === [null,null,null,null],
         'Del 16 al 20 queda pendiente y sin diferencias');
     $expect(array_column($rows[105]['diferencias'],'campo')===['estado'],'Softland N y SII N difieren');
+    $expect($rows[100]['softland']['monto'] === 1000.4 && $rows[100]['sii']['monto'] === 1000,
+        'La consulta conserva el monto decimal Softland y el monto almacenado SII');
+    $contexto = $service->route($admin,'GET','/contexto',[],[],[]);
+    $expect($contexto['toleranciaMonetaria'] === 5, 'El contexto publica la tolerancia del servicio');
+    $cortes = ['2026-12'=>'2026-12-15'];
+    $real = ['folio'=>1,'fecha'=>'2026-12-01','estado'=>'V'];
+    $declarada = ['folio'=>1,'fecha'=>'2026-12-01','anulada'=>0];
+    foreach ([[100000,100000,true],[1,0,true],[0,1,true],[100000,99996,true],[100000,99995,true],
+        [99995,100000,true],[100000,99994,false],[99994,100000,false],[358193,0,false],
+        [100000.25,99995,false],[99995.25,100000,true]] as [$montoReal,$montoSii,$conforme]) {
+        $cruce = ControlGuiasService::comparar([$real + ['monto'=>$montoReal]], [$declarada + ['monto'=>$montoSii]], $cortes);
+        $fila = $cruce['filas'][0];
+        $expect($fila['resultado'] === ($conforme ? 'conforme' : 'diferencias')
+            && $fila['validaciones'][3]['coincide'] === $conforme
+            && [$cruce['kpi']['conformes'],$cruce['kpi']['diferencias']] === [(int)$conforme,(int)!$conforme],
+            "Tolerancia e indicadores para $montoReal y $montoSii");
+        $expect([$fila['softland']['monto'], $fila['sii']['monto']] === [$montoReal, $montoSii]
+            && $fila['diferencias'] === ($conforme ? [] : [$fila['validaciones'][3]])
+            && ($conforme || $fila['diferencias'][0]['diferencia'] === $montoReal-$montoSii), 'Montos originales y delta de detalle');
+    }
+    foreach (['fecha'=>'2026-12-02','anulada'=>1] as $campo=>$valor) {
+        $siiDistinto = array_replace($declarada, [$campo=>$valor, 'monto'=>0]);
+        $fila = ControlGuiasService::comparar([$real + ['monto'=>1]], [$siiDistinto], $cortes)['filas'][0];
+        $expect($fila['resultado']==='diferencias' && $fila['validaciones'][3]['coincide']
+            && array_column($fila['diferencias'],'campo')===[$campo==='anulada' ? 'estado' : 'fecha'], 'La tolerancia solo afecta al monto');
+    }
+    foreach ([[$real, $declarada + ['monto'=>0]], [$real + ['monto'=>0], $declarada + ['monto'=>null]],
+        [$real + ['monto'=>null], $declarada]] as [$filaReal,$filaSii]) {
+        $fila = ControlGuiasService::comparar([$filaReal], [$filaSii], $cortes)['filas'][0];
+        $expect($fila['resultado']==='diferencias' && $fila['diferencias'] === [['campo'=>'monto',
+            'softland'=>$filaReal['monto'] ?? null,'sii'=>$filaSii['monto'] ?? null,'coincide'=>false]], 'Monto ausente o nulo sin delta');
+    }
+    $noExiste = ControlGuiasService::comparar([$real + ['monto'=>0]],
+        [array_replace($declarada, ['folio'=>2,'monto'=>0])], $cortes);
+    $expect(array_column($noExiste['filas'],'resultado') === ['solo_softland','solo_sii']
+        && $noExiste['kpi']['conformes'] === 0 && $noExiste['kpi']['diferencias'] === 2, 'Dos montos iguales no concilian folios distintos');
+    $foliosObservados = [42707=>1,42708=>1,42712=>358193,42713=>1];
+    $reales = $declaradas = [];
+    foreach ($foliosObservados as $folio=>$monto) {
+        $reales[] = array_replace($real, ['folio'=>$folio,'monto'=>$monto]);
+        $declaradas[] = array_replace($declarada, ['folio'=>$folio,'monto'=>0]);
+    }
+    $cruceObservado = ControlGuiasService::comparar($reales, $declaradas, $cortes);
+    $expect(array_column(array_filter($cruceObservado['filas'],fn($fila)=>$fila['tipo']==='guia'),'resultado','folio')
+        === [42707=>'conforme',42708=>'conforme',42712=>'diferencias',42713=>'conforme'], 'Folios observados reproducidos con fixtures');
     $expect(ControlGuiasService::comparar([['folio'=>10,'fecha'=>'2026-12-01','estado'=>'V','monto'=>1]],
         [['folio'=>10,'fecha'=>'2026-12-01','anulada'=>1,'monto'=>1]], ['2026-12'=>'2026-12-15'])
         ['filas'][0]['diferencias'][0]['campo']==='estado','Softland V y SII S difieren');

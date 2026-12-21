@@ -9,12 +9,27 @@
  *         Polling 30 s para ambas fuentes.
  */
 
-(function () {
+(function iniciarCampana() {
+  const btn = document.getElementById('notifBtn');
+  if (!btn || btn.dataset.notificacionesInit === 'lista') return;
+
+  const lecturas = window.GICOTEXLecturas;
+  if (!lecturas) {
+    if (btn.dataset.notificacionesInit !== 'pendiente') {
+      btn.dataset.notificacionesInit = 'pendiente';
+      window.addEventListener('gicotex:lecturas-listas', iniciarCampana, {once:true});
+    }
+    return;
+  }
+  btn.dataset.notificacionesInit = 'lista';
 
   /* ── Helpers ──────────────────────────────────────────────────── */
   const ENABLE_ALERTAS = true;
   const API_NOTIF  = '/api/notificaciones';
   const API_ALERTA = '/api/alertas';
+  const LISTA_NOTIF = API_NOTIF + '?limit=30';
+  const ALERTAS_PENDIENTES = API_ALERTA + '/pendientes';
+  const POLL_MS = 30_000;
   const token = () => localStorage.getItem('token') || sessionStorage.getItem('token') || '';
   const hdrs  = () => ({ 'Content-Type': 'application/json', 'Authorization': 'Bearer ' + token() });
 
@@ -75,7 +90,6 @@
   }
 
   /* ── DOM refs ─────────────────────────────────────────────────── */
-  const btn      = document.getElementById('notifBtn');
   const badge    = document.getElementById('notifBadge');
   const panel    = document.getElementById('notifPanel');
   const lista    = document.getElementById('notifLista');
@@ -89,8 +103,6 @@
     toastCnt.setAttribute('aria-live', 'polite');
     document.body.appendChild(toastCnt);
   }
-
-  if (!btn) return;
 
   /* ── Estado ───────────────────────────────────────────────────── */
   let panelAbierto   = false;
@@ -221,50 +233,46 @@
   }
 
   /* ── Marcar notificación como leída ────────────────────────────────── */
-  function marcarLeida(id, el) {
-    fetch(`${API_NOTIF}/${id}/leer`, { method: 'PATCH', headers: hdrs() })
-      .then(r => r.json())
-      .then(() => {
-        const n = notificaciones.find(x => x.id === id);
-        if (n) n.leida = 1;
-        if (el) el.classList.add('notif-item--leida');
-        actualizarBadge();
-      })
-      .catch(console.error);
+  async function marcarLeida(id, el) {
+    const sesion = token();
+    const res = await fetch(`${API_NOTIF}/${id}/leer`, {method:'PATCH', headers:hdrs()});
+    if (!res.ok || !(await res.json())?.ok) throw new Error('No se pudo marcar la notificación como leída.');
+    if (token() !== sesion) return;
+    const n = notificaciones.find(x => Number(x.id) === id);
+    if (n) n.leida = 1;
+    el?.classList.add('notif-item--leida');
+    actualizarBadge();
+    void fetchNotificaciones({renovar:true});
   }
 
   async function manejarNotificacionClick(id, el, tipo) {
     const notif = notificaciones.find(x => Number(x.id) === Number(id));
     const target = buildNotificationTarget(notif || { tipo });
-    if (!target) {
-      marcarLeida(id, el);
-      return;
-    }
-
+    const sesion = token();
     try {
-      await fetch(`${API_NOTIF}/${id}/leer`, { method: 'PATCH', headers: hdrs() });
+      await marcarLeida(id, el);
     } catch (err) {
-      console.warn('[notificaciones-ui] no se pudo marcar como leida antes de navegar:', err.message);
+      console.warn('[notificaciones-ui]', err.message);
     }
-
-    const n = notificaciones.find(x => x.id === id);
-    if (n) n.leida = 1;
-    if (el) el.classList.add('notif-item--leida');
-    actualizarBadge();
+    if (!target || token() !== sesion) return;
     cerrarPanel();
     window.location.href = target;
   }
 
   /* ── Marcar todas las notificaciones como leídas ───────────────────── */
-  leerTodo.addEventListener('click', () => {
-    fetch(`${API_NOTIF}/leer-todo`, { method: 'PATCH', headers: hdrs() })
-      .then(r => r.json())
-      .then(() => {
-        notificaciones.forEach(n => n.leida = 1);
-        actualizarBadge();
-        renderLista();
-      })
-      .catch(console.error);
+  leerTodo.addEventListener('click', async () => {
+    const sesion = token();
+    try {
+      const res = await fetch(`${API_NOTIF}/leer-todo`, {method:'PATCH', headers:hdrs()});
+      if (!res.ok || !(await res.json())?.ok) throw new Error('No se pudieron marcar las notificaciones como leídas.');
+      if (token() !== sesion) return;
+      notificaciones.forEach(n => n.leida = 1);
+      actualizarBadge();
+      renderLista();
+      void fetchNotificaciones({renovar:true});
+    } catch (error) {
+      console.warn('[notificaciones-ui]', error.message);
+    }
   });
 
   /* ── Toast motivacional ─────────────────────────────────────────────── */
@@ -291,58 +299,46 @@
     if (!toast.parentNode) return;
     toast.classList.add('notif-toast--saliendo');
     setTimeout(() => toast.remove(), 280);
-    marcarLeida(id, null);
+    marcarLeida(Number(id), null).catch(error => console.warn('[notificaciones-ui]', error.message));
   }
 
   /* ── Fetch notificaciones ─────────────────────────────────────────────── */
-  function fetchNotificaciones() {
-    fetch(`${API_NOTIF}?limit=30`, { headers: hdrs() })
-      .then(r => r.ok ? r.json() : null)
-      .then(data => {
-        if (!data?.ok) return;
-        notificaciones = data.notificaciones || [];
-        actualizarBadge();
-        if (panelAbierto) renderLista();
-        notificaciones
-          .filter(n => !n.leida && (n.tipo === 'meta_cumplida' || n.tipo === 'meta_superada'))
-          .forEach(mostrarToast);
-      })
-      .catch(() => {});
-  }
+  const puedeConsultar = () => !document.hidden && !window.VentasRequestGuard?.isLeaving();
+  const fetchNotificaciones = opciones => lecturas.leer(LISTA_NOTIF, {
+    disponible:opciones?.renovar ? () => !window.VentasRequestGuard?.isLeaving() : puedeConsultar,
+    ...opciones,
+  });
+  const fetchAlertas = opciones => ENABLE_ALERTAS
+    ? lecturas.leer(ALERTAS_PENDIENTES, {disponible:puedeConsultar, ...opciones}) : Promise.resolve(null);
+  const actualizar = opciones => Promise.all([fetchNotificaciones(opciones), fetchAlertas(opciones)]);
 
-  /* ── Fetch alertas pendientes ───────────────────────────────────────────── */
-  function fetchAlertas() {
-    if (!ENABLE_ALERTAS) {
-      alertasPend = [];
-      actualizarBadge();
-      return Promise.resolve([]);
+  lecturas.suscribir(LISTA_NOTIF, data => {
+    notificaciones = data?.notificaciones || [];
+    if (!data) {
+      toastsVistos.clear();
+      toastCnt.replaceChildren();
     }
-    fetch(`${API_ALERTA}/pendientes`, { headers: hdrs() })
-      .then(r => r.ok ? r.json() : null)
-      .then(data => {
-        if (!data?.ok) return;
-        alertasPend = data.data || [];
-        actualizarBadge();
-        if (panelAbierto) renderLista();
-      })
-      .catch(() => {});
-  }
-
-  /* ── Polling cada 30 s ─────────────────────────────────────────────────── */
-  fetchNotificaciones();
-  if (ENABLE_ALERTAS) fetchAlertas();
-  setInterval(() => {
-    fetchNotificaciones();
-    if (ENABLE_ALERTAS) fetchAlertas();
-  }, 30_000);
+    actualizarBadge();
+    if (panelAbierto) renderLista();
+    notificaciones
+      .filter(n => !n.leida && (n.tipo === 'meta_cumplida' || n.tipo === 'meta_superada'))
+      .forEach(mostrarToast);
+  });
+  if (ENABLE_ALERTAS) lecturas.suscribir(ALERTAS_PENDIENTES, data => {
+    alertasPend = data?.data || [];
+    actualizarBadge();
+    if (panelAbierto) renderLista();
+  });
+  lecturas.alRetomar(() => actualizar());
+  lecturas.iniciarSondeo(() => {
+    void actualizar();
+    setInterval(() => actualizar({intervalo:POLL_MS}), POLL_MS);
+  });
 
   window.GICOTEXNotificacionesRealtime = {
     refreshNotificaciones: fetchNotificaciones,
     refreshAlertas: fetchAlertas,
-    refreshAll: () => {
-      fetchNotificaciones();
-      if (ENABLE_ALERTAS) fetchAlertas();
-    },
+    refreshAll: actualizar,
   };
 
   /* ── Estilos inline para los nuevos elementos de alerta ───────────────── */

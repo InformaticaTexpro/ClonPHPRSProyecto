@@ -462,7 +462,7 @@ final class AnalyticsService
 
     /** Clasificación comercial efectiva y venta calificadora. Concurso usa el mes completo. */
     public function concursoClientes(array $relations, int $mes, ?int $detailUser = null, ?string $clientCode = null, bool $includeFolios = false, bool $allDetails = false,
-        ?array $rango = null, int $anio = 2026): array
+        ?array $rango = null, int $anio = 2026, ?array &$primerasCompras = null): array
     {
         $this->concursoDiagnosticosOverride = $this->concursoTrazabilidadOverride = [];
         if ($mes < 1 || $mes > 12) throw new RuntimeException('Mes inválido.', 400);
@@ -514,8 +514,17 @@ final class AnalyticsService
             foreach ($overrides as $override) if ($override['accion'] === 'INCLUIR') $this->concursoVerificarInclusionSinCandidato($override, $desde, $hasta);
             return ['resumen' => $summary, 'clientes' => []];
         }
-        $firstsByRut = $detailScope === null ? $this->firstPurchasesByRut(array_keys($clients))
-            : $this->firstPurchasesByRut($detailScope['codes'], $detailScope['identity']);
+        if ($detailScope !== null) {
+            $firstsByRut = $this->firstPurchasesByRut($detailScope['codes'], $detailScope['identity']);
+        } elseif ($primerasCompras === null) {
+            $firstsByRut = $this->firstPurchasesByRut(array_keys($clients));
+        } else {
+            // La primera compra por RUT usa todo el historial, sin depender del mes del Concurso.
+            $faltantes = array_diff_key($clients, $primerasCompras);
+            $consultadas = $this->firstPurchasesByRut(array_keys($faltantes));
+            foreach ($faltantes as $codigo => $_) $primerasCompras[$codigo] = $consultadas[$codigo] ?? null;
+            $firstsByRut = array_filter(array_intersect_key($primerasCompras, $clients));
+        }
         $stmt = $this->softland()->prepare("WITH Candidatos AS ($candidateSql)
             SELECT DISTINCT LTRIM(RTRIM(a.CodAux)) AS clienteCodigo, LTRIM(RTRIM(a.VenCod)) AS vendedor
             FROM [PRODIN].[softland].[cwtauxven] a INNER JOIN Candidatos c ON c.CodAux = a.CodAux");
@@ -1726,14 +1735,29 @@ final class AnalyticsService
             }
             return $rows;
         }
-        $folioPlaceholders = implode(',', array_fill(0, count($folioValues), '?'));
-        $originPlaceholders = implode(',', array_fill(0, count($originValues), '?'));
         $start = $rango[0] ?? $this->monthStart($anio, $mes);
         $end = $rango[1] ?? (new DateTimeImmutable($start))->modify('+1 month')->format('Y-m-d');
+        [$filtro, $params] = $this->filtroDocumentosCompartidos($folioValues, $originValues, $start, $end);
+        return $this->consultarDocumentosCompartidos($filtro, $params);
+    }
+
+    private function filtroDocumentosCompartidos(array $folios, array $origenes, string $desde, string $hasta): array
+    {
+        $folioPlaceholders = implode(',', array_fill(0, count($folios), '?'));
+        $originPlaceholders = implode(',', array_fill(0, count($origenes), '?'));
+        return ["(h.Fecha >= ? AND h.Fecha < ?
+            AND h.Folio IN ($folioPlaceholders) AND LTRIM(RTRIM(h.CodVendedor)) IN ($originPlaceholders))",
+            [$desde, $hasta, ...$folios, ...$origenes]];
+    }
+
+    private function consultarDocumentosCompartidos(string $filtro, array $params, bool $agruparMes = false): array
+    {
+        $columnaMes = $agruparMes ? 'MONTH(h.Fecha) AS mesCompartido,' : '';
+        $grupoMes = $agruparMes ? ', MONTH(h.Fecha)' : '';
         $saleExpression = $this->commercialAmountSql('h.Tipo', 'm.TotLinea');
         $realExpression = $this->commercialAmountSql('h.Tipo', 'm.CantFacturada * ISNULL(t.PrecioVta, 0)');
         $stmt = $this->softland()->prepare(
-            "SELECT
+            "SELECT $columnaMes
                 h.CodVendedor AS codigoOrigen,
                 CONVERT(varchar(50), h.Folio) AS folio,
                 MIN(h.Tipo) AS tipoDocumento,
@@ -1746,13 +1770,10 @@ final class AnalyticsService
                 ON t.CodProd = m.CodProd
              WHERE h.Tipo IN ('F', 'N', 'D')
                AND h.Estado <> 'A'
-               AND h.Fecha >= ?
-               AND h.Fecha < ?
-               AND h.Folio IN ($folioPlaceholders)
-               AND LTRIM(RTRIM(h.CodVendedor)) IN ($originPlaceholders)
-             GROUP BY h.CodVendedor, h.Folio"
+               AND ($filtro)
+             GROUP BY h.CodVendedor, h.Folio$grupoMes"
         );
-        $stmt->execute(array_merge([$start, $end], $folioValues, $originValues));
+        $stmt->execute($params);
         $rows = $stmt->fetchAll(PDO::FETCH_ASSOC);
         $stmt->closeCursor();
         return $rows;
@@ -2053,6 +2074,63 @@ final class AnalyticsService
             return [];
         }
         return $this->sharedVendorBalancesFromAssignments($codes, $this->fetchSharedAssignments($codes, $mes, $anio, $rango));
+    }
+
+    private function saldosCompartidosEvolucion(array $filasPorMes, array $vendCodes, int $anio): array
+    {
+        $asignaciones = $referencias = $codigos = $documentos = [];
+        $lotes = [];
+        $filtros = $params = [];
+        foreach (range(1, 12) as $mes) {
+            // Misma selección por mes que applySharedSalesToVendorRows, incluidas variantes de un código.
+            $codigosBase = [];
+            foreach ($filasPorMes[$mes] ?? [] as $fila) {
+                $codigo = trim((string)$fila['codigoVendedor']);
+                if ($codigo !== '') $codigosBase[$this->sharedCodeKey($codigo)] = $codigo;
+            }
+            $codigos[$mes] = $this->normalizeVendorCodes([...array_values($codigosBase), ...$vendCodes]);
+            $asignaciones[$mes] = $this->cargarAsignacionesCompartidas($codigos[$mes], $mes, $anio, null);
+            $referencias[$mes] = [$folios, $origenes] = $this->referenciasCompartidas($asignaciones[$mes]);
+            if (!$folios || !$origenes) continue;
+            if (count($folios) + count($origenes) > 2098) {
+                $documentos[$mes] = $this->documentosCompartidos($folios, $origenes, $mes, $anio, null);
+                continue;
+            }
+            $desde = $this->monthStart($anio, $mes);
+            $hasta = (new DateTimeImmutable($desde))->modify('+1 month')->format('Y-m-d');
+            [$filtro, $valores] = $this->filtroDocumentosCompartidos($folios, $origenes, $desde, $hasta);
+            if (count($params) + count($valores) > 2100) {
+                $lotes[] = [implode(' OR ', $filtros), $params];
+                $filtros = $params = [];
+            }
+            $filtros[] = $filtro;
+            array_push($params, ...$valores);
+        }
+        if ($filtros) $lotes[] = [implode(' OR ', $filtros), $params];
+        foreach ($lotes as [$filtro, $params]) {
+            foreach ($this->consultarDocumentosCompartidos($filtro, $params, true) as $fila) {
+                $documentos[(int)$fila['mesCompartido']][] = $fila;
+            }
+        }
+
+        $saldos = [];
+        foreach ($asignaciones as $mes => $mesAsignaciones) {
+            $filas = $documentos[$mes] ?? [];
+            $claves = [];
+            foreach ($filas as $fila) {
+                $clave = $this->sharedCodeKey($fila['codigoOrigen']) . '|' . $this->sharedFolioKey($fila['folio']);
+                if (isset($fila['mesCompartido'], $claves[$clave])) {
+                    // Si la normalización colisiona, conservar la resolución de la consulta mensual.
+                    [$folios, $origenes] = $referencias[$mes];
+                    $filas = $this->documentosCompartidos($folios, $origenes, $mes, $anio, null);
+                    break;
+                }
+                $claves[$clave] = true;
+            }
+            $saldos[$mes] = $this->sharedVendorBalancesFromAssignments($codigos[$mes],
+                $this->valorarAsignacionesCompartidas($mesAsignaciones, $filas));
+        }
+        return $saldos;
     }
 
     private function sharedVendorBalancesFromAssignments(array $codes, array $assignments): array
@@ -2725,6 +2803,9 @@ final class AnalyticsService
     private function filasVentaDashboard(array $vendCodes, int $mes, int $anio, ?array $rango = null, bool $corporativo = true, bool $agruparMes = false): array
     {
         $pool = $this->softland();
+        $inicio = $this->monthStart($anio, $mes);
+        $fechas = $rango ?? [$inicio, (new DateTimeImmutable($inicio))->modify('+1 month')->format('Y-m-d')];
+        $limiteFecha = $rango === null ? 'CONVERT(date, ?, 23)' : '?';
         $saleExpression = $this->commercialAmountSql('enc.Tipo', 'm.TotLinea');
         $realExpression = $this->commercialAmountSql('enc.Tipo', 'm.CantFacturada * ISNULL(t.PrecioVta, 0)');
         $mesSelect = $agruparMes ? 'MONTH(enc.Fecha) AS mes, ' : '';
@@ -2742,15 +2823,14 @@ final class AnalyticsService
              WHERE enc.Tipo IN ('F', 'N', 'D')
                AND enc.Estado <> 'A'
                AND enc.CodVendedor IN (%s)
-               AND %s
+               AND enc.Fecha >= $limiteFecha AND enc.Fecha < $limiteFecha
              GROUP BY LTRIM(RTRIM(enc.CodVendedor)){$mesGroup}",
             $saleExpression,
             $realExpression,
-            implode(',', array_fill(0, count($vendCodes), '?')),
-            $rango === null ? 'MONTH(enc.Fecha) = ? AND YEAR(enc.Fecha) = ?' : 'enc.Fecha >= ? AND enc.Fecha < ?'
+            implode(',', array_fill(0, count($vendCodes), '?'))
         );
         $stmt = $pool->prepare($this->fuenteVentaComercial($sql, $corporativo));
-        $stmt->execute(array_merge($vendCodes, $rango ?? [$mes, $anio]));
+        $stmt->execute(array_merge($vendCodes, $fechas));
         $rows = $stmt->fetchAll(PDO::FETCH_ASSOC);
         $stmt->closeCursor();
         return $rows;
@@ -2924,7 +3004,7 @@ final class AnalyticsService
              FROM {$this->fuenteVentaComercial('[PRODIN].[softland].[iw_gsaen]',true)} enc
              INNER JOIN {$this->fuenteVentaComercial('[PRODIN].[softland].[iw_gmovi]',true)} m ON m.NroInt = enc.NroInt AND m.Tipo = enc.Tipo
              WHERE enc.CodVendedor IN (%s)
-               AND YEAR(enc.Fecha) = ?
+               AND enc.Fecha >= CONVERT(date, ?, 23) AND enc.Fecha < CONVERT(date, ?, 23)
                AND enc.Tipo IN ('F', 'N', 'D')
                AND enc.Estado <> 'A'
              GROUP BY MONTH(enc.Fecha), LTRIM(RTRIM(enc.CodVendedor))
@@ -2933,7 +3013,7 @@ final class AnalyticsService
             implode(',', array_fill(0, count($vendCodes), '?'))
         );
         $stmt = $pool->prepare($sql);
-        $stmt->execute(array_merge($vendCodes, [$anio]));
+        $stmt->execute(array_merge($vendCodes, [$this->monthStart($anio, 1), $this->monthStart($anio + 1, 1)]));
         $rowsByMonth = [];
         foreach ($stmt->fetchAll(PDO::FETCH_ASSOC) as $row) {
             $rowMonth = (int)($row['mes'] ?? 0);
@@ -2943,13 +3023,15 @@ final class AnalyticsService
         }
 
         $codeTypeMap = $this->vendorCodeTypeMapFromUserId($userId);
+        $saldosPorMes = $this->saldosCompartidosEvolucion($rowsByMonth, $vendCodes, $anio);
         foreach (range(1, 12) as $month) {
             $weightedRows = $this->applySharedSalesToVendorRows(
                 $rowsByMonth[$month] ?? [],
                 $month,
                 $anio,
                 $vendCodes,
-                $codeTypeMap
+                $codeTypeMap,
+                balances: $saldosPorMes[$month]
             );
             $evolucion[$month - 1]['ventas'] = (int)round(array_sum(array_column($weightedRows, 'venta')));
         }
@@ -3373,8 +3455,7 @@ final class AnalyticsService
              LEFT JOIN [PRODIN].[softland].[cwtauxi] a ON a.CodAux = enc.CodAux
              LEFT JOIN [PRODIN].[softland].[cwtvend] v ON v.VenCod = enc.CodVendedor
              WHERE enc.Concepto = 01
-               AND MONTH(enc.Fecha) = ?
-               AND YEAR(enc.Fecha) = ?
+               AND enc.Fecha >= CONVERT(date, ?, 23) AND enc.Fecha < CONVERT(date, ?, 23)
                AND enc.Tipo = 'S'
                AND enc.Factura = 0
                AND enc.Estado = 'V'
@@ -3390,7 +3471,9 @@ final class AnalyticsService
              ORDER BY enc.Folio ASC
         ";
         $stmt = $pool->prepare($sql);
-        $stmt->execute(array_merge([$periodo['mes'], $periodo['anio']], $vendCodes));
+        $inicio = $this->monthStart($periodo['anio'], $periodo['mes']);
+        $limite = (new DateTimeImmutable($inicio))->modify('+1 month')->format('Y-m-d');
+        $stmt->execute(array_merge([$inicio, $limite], $vendCodes));
         $rows = [];
         while ($row = $stmt->fetch(PDO::FETCH_ASSOC)) {
             $rows[] = [
@@ -3673,6 +3756,16 @@ final class AnalyticsService
         return $this->carteraConClasificacionEfectiva($payload, $query);
     }
 
+    public function carteraIndicadores(array $payload, array $query): array
+    {
+        $fecha = $this->monthYear($query);
+        $periodo = sprintf('%04d-%02d', $fecha['anio'], $fecha['mes']);
+        $overrides = $this->overridesCartera?->listar(['periodo' => $periodo, 'activo' => 1]) ?? [];
+        $result = $this->carteraOptimizada($payload, $query, soloIndicadores: !$overrides, omitirContactos: true);
+        if ($overrides) $result = $this->carteraEfectiva($result, $payload, $query, $overrides);
+        return array_diff_key($result, array_flip(['total', 'activos', 'inactivos', 'nuevos', 'recuperados', 'activosMesActual', 'debug']));
+    }
+
     public function carteraForUser(
         int $userId,
         array $query,
@@ -3698,12 +3791,12 @@ final class AnalyticsService
     }
 
     /** Conserva todas las métricas y listas ajenas a clasificación. */
-    private function carteraEfectiva(array $automatico, array $payload, array $query): array
+    private function carteraEfectiva(array $automatico, array $payload, array $query, ?array $overrides = null): array
     {
         if ($this->overridesCartera === null || !isset($automatico['nuevos'], $automatico['recuperados'])) return $automatico;
         $date = $this->monthYear($query);
         $period = sprintf('%04d-%02d', $date['anio'], $date['mes']);
-        $overrides = $this->overridesCartera->listar(['periodo' => $period, 'activo' => 1]);
+        $overrides ??= $this->overridesCartera->listar(['periodo' => $period, 'activo' => 1]);
         if (!$overrides) return $automatico;
         $codes = $this->getVendorCodes($this->currentUserIdFromPayload($payload));
         $filter = trim((string)($query['cod_vendedor'] ?? ''));
@@ -3799,7 +3892,9 @@ final class AnalyticsService
         array $payload,
         array $query,
         ?int $diasRecuperacion = null,
-        int $diasInactividad = 90
+        int $diasInactividad = 90,
+        bool $soloIndicadores = false,
+        bool $omitirContactos = false
     ): array
     {
         @set_time_limit(120);
@@ -3850,92 +3945,104 @@ final class AnalyticsService
         $hasta = new DateTimeImmutable($this->monthEnd($anio, $mes));
         $hastaExclusivo = $desde->modify('first day of next month');
         $ventanaActiva = $hasta->modify(sprintf('-%d days', $diasInactividad));
-        $ventanaRecupero = $hasta->modify(sprintf('-%d days', $diasRecuperacion));
 
         $paramsClients = [];
         $inClients = $this->inClause($vendCodes, $paramsClients);
         $pool = $this->softland();
-
-        $clientsStmt = $pool->prepare(
-            "SELECT DISTINCT CodAux
-             FROM [PRODIN].[softland].[cwtauxven]
-             WHERE VenCod IN ($inClients)"
-        );
-        $clientsStmt->execute($paramsClients);
-        $clients = $clientsStmt->fetchAll(PDO::FETCH_ASSOC);
-        $clientCodes = array_values(array_filter(array_map(static function (array $row): string {
-            return trim((string)($row['CodAux'] ?? ''));
-        }, $clients)));
         [$docsOriginales,$eventosDiferidos] = $this->ventasDiferidas?->periodoCartera($desde->format('Y-m'),$userId,$vendCodes,$this->clasificarFacturaDiferida(...)) ?? [[],[]];
-        $clientCodes = array_values(array_unique([...$clientCodes,...array_column($eventosDiferidos,'codaux')]));
-        if (!$clientCodes) {
-            $empty = [
-                'ok' => true,
-                'TotalClientes' => 0,
-                'ClientesActivos' => 0,
-                'ClientesInactivos' => 0,
-                'ClientesNuevos' => 0,
-                'ClientesRecuperados' => 0,
-                'ClientesActivosMesActual' => 0,
-                'DiasInactividad' => $diasInactividad,
-                'DiasRecuperacion' => $diasRecuperacion,
-                'total' => [], 'activos' => [], 'inactivos' => [], 'nuevos' => [], 'recuperados' => [], 'activosMesActual' => [],
-            ];
-
-            if (filter_var($query['debug'] ?? false, FILTER_VALIDATE_BOOL)) {
-                $empty['debug'] = [
-                    'usuario_id' => $userId,
-                    'codigos_usuario_vendedor_exactos' => $vendCodes,
-                    'cod_vendedor_filtro' => $codVendedorFiltroValido,
-                    'clientes_devueltos_por_cwtauxven' => [],
+        $soloIndicadores = $soloIndicadores && !$docsOriginales && !$eventosDiferidos;
+        $asignadosSql = "SELECT DISTINCT CodAux FROM [PRODIN].[softland].[cwtauxven] WHERE VenCod IN ($inClients)";
+        $paramsPurchases = $paramsClients;
+        $asignadosNormalizados = "SELECT LTRIM(RTRIM(asignados.CodAux)) FROM ($asignadosSql) asignados
+                                WHERE LTRIM(RTRIM(asignados.CodAux)) NOT IN ('', '0')";
+        $inPurchases = $asignadosNormalizados;
+        $clientCodes = [];
+        if (!$soloIndicadores) {
+            $clientsStmt = $pool->prepare($asignadosSql);
+            $clientsStmt->execute($paramsClients);
+            $clients = $clientsStmt->fetchAll(PDO::FETCH_ASSOC);
+            $clientCodes = array_values(array_filter(array_map(static function (array $row): string {
+                return trim((string)($row['CodAux'] ?? ''));
+            }, $clients)));
+            $clientCodes = array_values(array_unique([...$clientCodes,...array_column($eventosDiferidos,'codaux')]));
+            if (!$clientCodes) {
+                $empty = [
+                    'ok' => true,
+                    'TotalClientes' => 0,
+                    'ClientesActivos' => 0,
+                    'ClientesInactivos' => 0,
+                    'ClientesNuevos' => 0,
+                    'ClientesRecuperados' => 0,
+                    'ClientesActivosMesActual' => 0,
+                    'DiasInactividad' => $diasInactividad,
+                    'DiasRecuperacion' => $diasRecuperacion,
+                    'total' => [], 'activos' => [], 'inactivos' => [], 'nuevos' => [], 'recuperados' => [], 'activosMesActual' => [],
                 ];
+                if (filter_var($query['debug'] ?? false, FILTER_VALIDATE_BOOL)) {
+                    $empty['debug'] = [
+                        'usuario_id' => $userId,
+                        'codigos_usuario_vendedor_exactos' => $vendCodes,
+                        'cod_vendedor_filtro' => $codVendedorFiltroValido,
+                        'clientes_devueltos_por_cwtauxven' => [],
+                    ];
+                }
+                return $empty;
             }
-
-            return $empty;
+            $paramsPurchases = [];
+            $inPurchases = $this->inClause($clientCodes, $paramsPurchases);
         }
-
-                $paramsPurchases = [];
-        $inPurchases = $this->inClause($clientCodes, $paramsPurchases);
         $inCurrentVendors = implode(',', array_fill(0, count($vendCodes), '?'));
         $fechaDesde = $desde->format('Y-m-d');
         $fechaHasta = $hasta->format('Y-m-d');
         $fechaActivaDesde = $ventanaActiva->format('Y-m-d');
 
-        $stmt = $pool->prepare(
-            "SELECT h.CodAux,
-                    MIN(CONVERT(date, h.Fecha)) AS FechaPrimera,
-                    MAX(CONVERT(date, h.Fecha)) AS FechaUltima,
-                    MIN(CASE WHEN h.Fecha >= ? AND h.Fecha <= ? THEN CONVERT(date, h.Fecha) END) AS FechaMinMesActual,
-                    MAX(CASE WHEN h.Fecha >= ? AND h.Fecha <= ? AND LTRIM(RTRIM(h.CodVendedor)) IN ($inCurrentVendors) THEN 1 ELSE 0 END) AS TieneMesActual,
-                    MAX(CASE WHEN h.Fecha < ? THEN 1 ELSE 0 END) AS TieneHistorialPrevio,
-                    MAX(CASE WHEN h.Fecha < ? THEN CONVERT(date, h.Fecha) END) AS FechaUltimaPrevia,
-                    MAX(CASE WHEN h.Fecha >= ? AND LTRIM(RTRIM(h.CodVendedor)) IN ($inCurrentVendors) THEN 1 ELSE 0 END) AS EsActivo,
-                    MAX(CASE WHEN LTRIM(RTRIM(h.CodVendedor)) IN ($inCurrentVendors) THEN CONVERT(date, h.Fecha) END) AS FechaUltimaVendedor,
+        $datosContacto = ",
                     MAX(NULLIF(LTRIM(RTRIM(CONVERT(varchar(max), a.NomAux))), '')) AS NomAux,
                     MAX(NULLIF(LTRIM(RTRIM(CONVERT(varchar(max), a.FonAux1))), '')) AS FONAux1,
                     MAX(NULLIF(LTRIM(RTRIM(CONVERT(varchar(max), a.FonAux2))), '')) AS FonAux2,
-                    MAX(NULLIF(LTRIM(RTRIM(CONVERT(varchar(max), a.EMail))), '')) AS EMail
+                    MAX(NULLIF(LTRIM(RTRIM(CONVERT(varchar(max), a.EMail))), '')) AS EMail";
+        $columnasDetalle = $soloIndicadores ? '' : ",
+                    MAX(CONVERT(date, h.Fecha)) AS FechaUltima,
+                    MIN(CASE WHEN h.Fecha >= ? AND h.Fecha <= ? THEN CONVERT(date, h.Fecha) END) AS FechaMinMesActual,
+                    MAX(CASE WHEN h.Fecha < ? THEN CONVERT(date, h.Fecha) END) AS FechaUltimaPrevia,
+                    MAX(CASE WHEN LTRIM(RTRIM(h.CodVendedor)) IN ($inCurrentVendors) THEN CONVERT(date, h.Fecha) END) AS FechaUltimaVendedor"
+                    . ($omitirContactos ? '' : $datosContacto);
+        // Los indicadores solo necesitan que el cliente exista en el maestro.
+        $maestro = '[PRODIN].[softland].[cwtauxi] a';
+        $joinMaestro = $omitirContactos ? '' : "INNER JOIN $maestro ON a.CodAux = h.CodAux";
+        $existeEnMaestro = $omitirContactos ? "AND EXISTS (SELECT 1 FROM $maestro WHERE a.CodAux = h.CodAux)" : '';
+        $comprasSql = "SELECT h.CodAux,
+                    MIN(CONVERT(date, h.Fecha)) AS FechaPrimera,
+                    MAX(CASE WHEN h.Fecha >= ? AND h.Fecha <= ? AND LTRIM(RTRIM(h.CodVendedor)) IN ($inCurrentVendors) THEN 1 ELSE 0 END) AS TieneMesActual,
+                    MAX(CASE WHEN h.Fecha >= ? AND LTRIM(RTRIM(h.CodVendedor)) IN ($inCurrentVendors) THEN 1 ELSE 0 END) AS EsActivo$columnasDetalle
              FROM {$this->fuenteHistoriaComercial('[PRODIN].[softland].[iw_gsaen]')} h
-             INNER JOIN [PRODIN].[softland].[cwtauxi] a ON a.CodAux = h.CodAux
+             $joinMaestro
              WHERE h.CodAux IN ($inPurchases)
+               $existeEnMaestro
                AND h.Tipo = 'F'
                AND h.Estado <> 'A'
                AND h.Fecha <= ?
-             GROUP BY h.CodAux
-             ORDER BY h.CodAux ASC"
-        );
-        $stmt->execute(array_merge(
-            [$fechaDesde, $fechaHasta, $fechaDesde, $fechaHasta],
-            $vendCodes,
-            [$fechaDesde, $fechaDesde, $fechaActivaDesde],
-            $vendCodes,
-            $vendCodes,
-            $paramsPurchases,
-            [$fechaHasta]
-        ));
+             GROUP BY h.CodAux";
+        $paramsCompras = [$fechaDesde, $fechaHasta, ...$vendCodes, $fechaActivaDesde, ...$vendCodes,
+            ...($soloIndicadores ? [] : [$fechaDesde, $fechaHasta, $fechaDesde, ...$vendCodes]),
+            ...$paramsPurchases, $fechaHasta];
+        $stmt = $pool->prepare($soloIndicadores
+            ? "SELECT COUNT(*) AS TotalClientes, COALESCE(SUM(EsActivo), 0) AS ClientesActivos,
+                      COALESCE(SUM(TieneMesActual), 0) AS ClientesActivosMesActual,
+                      COUNT(CASE WHEN FechaPrimera BETWEEN ? AND ? THEN 1 END) AS ClientesNuevos
+               FROM ($comprasSql) compras WHERE LTRIM(RTRIM(compras.CodAux)) <> ''"
+            : "$comprasSql ORDER BY h.CodAux ASC");
+        $stmt->execute($soloIndicadores ? [$fechaDesde, $fechaHasta, ...$paramsCompras] : $paramsCompras);
+
+        $indicadores = [];
+        if ($soloIndicadores) {
+            $indicadores = array_map('intval', $stmt->fetch(PDO::FETCH_ASSOC) ?: []);
+            $indicadores['ClientesInactivos'] = $indicadores['TotalClientes'] - $indicadores['ClientesActivos'];
+            $stmt->closeCursor();
+        }
 
         $rows = [];
-        while ($row = $stmt->fetch(PDO::FETCH_ASSOC)) {
+        while (!$soloIndicadores && ($row = $stmt->fetch(PDO::FETCH_ASSOC))) {
             $codAux = trim((string)($row['CodAux'] ?? ''));
             if ($codAux === '') {
                 continue;
@@ -3983,6 +4090,19 @@ final class AnalyticsService
 
         $paramsRecovered = [];
         $inRecoveredVendors = $this->inClause($vendCodes, $paramsRecovered);
+        $contactos = $omitirContactos ? '' : $datosContacto;
+        $joinContactos = $omitirContactos ? '' : 'LEFT JOIN [PRODIN].[softland].[cwtauxi] a ON a.CodAux = h.CodAux';
+        $columnasContacto = $omitirContactos ? '' : ', ca.NomAux, ca.FONAux1, ca.FonAux2, ca.EMail';
+        $salidaContacto = $omitirContactos ? '' : ', NomAux, FONAux1, FonAux2, EMail';
+        $diferidos = $soloIndicadores ? $this->ventasDiferidas?->idsFacturasDiferidas() ?? [] : [];
+        $excluirDiferidos = $diferidos ? 'AND ABS(NroInt) NOT IN ('.implode(',', $diferidos).')' : '';
+        // Excluir las facturas diferidas tras elegir rn = 1 evita promover otra compra del mismo cliente.
+        $salidaRecuperados = $soloIndicadores
+            ? "SELECT COUNT(*) AS ClientesRecuperados FROM Recuperaciones
+               WHERE rn = 1 $excluirDiferidos AND EXISTS ($asignadosNormalizados)"
+            : "SELECT CodCliente, CodCliente AS CodAux, CodVendedor, Folio, NroInt, FechaCompra,
+                      FechaCompraAnterior, DiasSinComprar$salidaContacto
+               FROM Recuperaciones WHERE rn = 1 ORDER BY CodVendedor, DiasSinComprar DESC, CodCliente";
         $recoveredStmt = $pool->prepare(
             "WITH ComprasActuales AS (
                 SELECT
@@ -3990,13 +4110,9 @@ final class AnalyticsService
                     LTRIM(RTRIM(h.CodVendedor)) AS CodVendedor,
                     h.Folio,
                     h.NroInt,
-                    CAST(h.Fecha AS date) AS FechaCompra,
-                    MAX(NULLIF(LTRIM(RTRIM(CONVERT(varchar(max), a.NomAux))), '')) AS NomAux,
-                    MAX(NULLIF(LTRIM(RTRIM(CONVERT(varchar(max), a.FonAux1))), '')) AS FONAux1,
-                    MAX(NULLIF(LTRIM(RTRIM(CONVERT(varchar(max), a.FonAux2))), '')) AS FonAux2,
-                    MAX(NULLIF(LTRIM(RTRIM(CONVERT(varchar(max), a.EMail))), '')) AS EMail
+                    CAST(h.Fecha AS date) AS FechaCompra$contactos
                 FROM {$this->fuenteHistoriaComercial('[PRODIN].[softland].[iw_gsaen]')} h
-                LEFT JOIN [PRODIN].[softland].[cwtauxi] a ON a.CodAux = h.CodAux
+                $joinContactos
                 WHERE h.Tipo = 'F'
                   AND h.Estado <> 'A'
                   AND h.Fecha >= ?
@@ -4017,11 +4133,7 @@ final class AnalyticsService
                     ca.NroInt,
                     ca.FechaCompra,
                     prev.FechaCompraAnterior,
-                    DATEDIFF(DAY, prev.FechaCompraAnterior, ca.FechaCompra) AS DiasSinComprar,
-                    ca.NomAux,
-                    ca.FONAux1,
-                    ca.FonAux2,
-                    ca.EMail,
+                    DATEDIFF(DAY, prev.FechaCompraAnterior, ca.FechaCompra) AS DiasSinComprar$columnasContacto,
                     ROW_NUMBER() OVER (
                         PARTITION BY ca.CodCliente
                         ORDER BY ca.FechaCompra ASC, ca.NroInt ASC, ca.Folio ASC
@@ -4039,28 +4151,18 @@ final class AnalyticsService
                 WHERE prev.FechaCompraAnterior IS NOT NULL
                   AND DATEDIFF(DAY, prev.FechaCompraAnterior, ca.FechaCompra) > ?
              )
-             SELECT
-                CodCliente,
-                CodCliente AS CodAux,
-                CodVendedor,
-                Folio,
-                NroInt,
-                FechaCompra,
-                FechaCompraAnterior,
-                DiasSinComprar,
-                NomAux,
-                FONAux1,
-                FonAux2,
-                EMail
-             FROM Recuperaciones
-             WHERE rn = 1
-             ORDER BY CodVendedor, DiasSinComprar DESC, CodCliente"
+             $salidaRecuperados"
         );
         $recoveredStmt->execute(array_merge(
             [$desde->format('Y-m-d'), $hastaExclusivo->format('Y-m-d')],
             $paramsRecovered,
-            [$diasRecuperacion]
+            [$diasRecuperacion],
+            $soloIndicadores ? $paramsClients : []
         ));
+        if ($soloIndicadores) {
+            return ['ok' => true, 'DiasInactividad' => $diasInactividad, 'DiasRecuperacion' => $diasRecuperacion,
+                'ClientesRecuperados' => (int)$recoveredStmt->fetchColumn()] + $indicadores;
+        }
 
         $recuperados = [];
         while ($row = $recoveredStmt->fetch(PDO::FETCH_ASSOC)) {
@@ -4094,6 +4196,16 @@ final class AnalyticsService
 
         if ($this->ventasDiferidas !== null) {
             [$rows,$recuperados] = $this->aplicarDiferidasCartera($rows,$recuperados,$docsOriginales,$eventosDiferidos,$diasRecuperacion,$areaUsuario);
+        }
+        if ($omitirContactos) {
+            $activos = array_sum(array_column($rows, 'EsActivo'));
+            $nuevos = array_values(array_filter($rows, static fn(array $row): bool => (int)$row['EsNuevo'] === 1));
+            // Los ajustes manuales solo usan las listas de nuevos y recuperados y los códigos asignados.
+            return ['ok' => true, 'TotalClientes' => count($rows), 'ClientesActivos' => $activos,
+                'ClientesInactivos' => count($rows) - $activos, 'ClientesNuevos' => count($nuevos),
+                'ClientesRecuperados' => count($recuperados), 'ClientesActivosMesActual' => array_sum(array_column($rows, 'EsActivoMesActual')),
+                'DiasInactividad' => $diasInactividad, 'DiasRecuperacion' => $diasRecuperacion,
+                'total' => $rows, 'nuevos' => $nuevos, 'recuperados' => $recuperados];
         }
         $recuperadosPorCliente = array_fill_keys(array_map(
             static fn(array $r): string => trim((string)($r['CodAux'] ?? '')),

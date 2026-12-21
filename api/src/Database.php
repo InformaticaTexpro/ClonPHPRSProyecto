@@ -23,7 +23,7 @@ final class Database
         }
 
         $dsn = sprintf('mysql:host=%s;port=%s;dbname=%s;charset=utf8mb4', $host, $port, $name);
-        $this->mysql = new PDO($dsn, $user, $pass, [
+        $this->mysql = $this->abrirConexion('mariadb', $dsn, $user, $pass, [
             PDO::ATTR_ERRMODE => PDO::ERRMODE_EXCEPTION,
             PDO::ATTR_DEFAULT_FETCH_MODE => PDO::FETCH_ASSOC,
             PDO::ATTR_EMULATE_PREPARES => false,
@@ -157,7 +157,7 @@ final class Database
                 $dsn = $buildSqlsrvDsn($host, $port, $name, $attempt['encrypt'], $attempt['trust'], $timeout, $extraSqlsrvOptions);
 
                 try {
-                    $this->softland = new PDO($dsn, $user, $pass, $options);
+                    $this->softland = $this->abrirConexion('softland', $dsn, $user, $pass, $options);
                     return $this->softland;
                 } catch (Throwable $e) {
                     $message = strtolower($e->getMessage());
@@ -190,7 +190,7 @@ final class Database
                 $dsn = $buildOdbcDsn($odbcDriver, $host, $port, $name, $attempt['encrypt'], $attempt['trust'], $timeout, $extraOdbcOptions);
 
                 try {
-                    $this->softland = new PDO($dsn, $user, $pass, $options);
+                    $this->softland = $this->abrirConexion('softland', $dsn, $user, $pass, $options);
                     return $this->softland;
                 } catch (Throwable $e) {
                     $message = strtolower($e->getMessage());
@@ -226,6 +226,13 @@ final class Database
     {
         $drivers = PDO::getAvailableDrivers();
         return in_array('sqlsrv', $drivers, true) || in_array('odbc', $drivers, true);
+    }
+
+    private function abrirConexion(string $motor, string $dsn, string $user, string $password, array $options): PDO
+    {
+        $perfil = class_exists(DashboardPerfilSqlLocal::class, false) ? DashboardPerfilSqlLocal::actual() : null;
+        return $perfil ? new DashboardPerfilPDO($perfil, $motor, $dsn, $user, $password, $options)
+            : new PDO($dsn, $user, $password, $options);
     }
 
     public function fetchOne(string $sql, array $params = []): ?array

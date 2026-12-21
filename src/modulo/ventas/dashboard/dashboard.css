@@ -458,21 +458,12 @@ img, svg, canvas, table { max-width: 100%; }
 }
 
 .kpi-card--concurso.is-loading::after {
-  content:"Abriendo detalle del concurso...";
+  content:"";
   position:absolute;
   inset:0;
   z-index:2;
-  display:flex;
-  align-items:center;
-  justify-content:center;
-  gap:10px;
-  padding:18px;
   border-radius:inherit;
   background:rgba(255,255,255,.86);
-  color:#4F46E5;
-  font-size:.82rem;
-  font-weight:800;
-  text-align:center;
   backdrop-filter:blur(2px);
 }
 
@@ -480,11 +471,11 @@ img, svg, canvas, table { max-width: 100%; }
   content:"";
   position:absolute;
   top:50%;
-  left:calc(50% - 118px);
+  left:50%;
   z-index:3;
   width:18px;
   height:18px;
-  margin-top:-9px;
+  margin:-9px 0 0 -9px;
   border:3px solid rgba(79,70,229,.18);
   border-top-color:#4F46E5;
   border-radius:50%;
@@ -493,6 +484,18 @@ img, svg, canvas, table { max-width: 100%; }
 
 @keyframes kpiConcursoSpin {
   to { transform:rotate(360deg); }
+}
+
+#muestrasProductosToggle[aria-busy="true"]::after {
+  content:"";
+  display:inline-block;
+  width:.75em;
+  height:.75em;
+  margin-inline-start:.5em;
+  border:2px solid transparent;
+  border-top-color:currentColor;
+  border-radius:50%;
+  animation:kpiConcursoSpin .8s linear infinite;
 }
 
 .kpi-concurso-chevron {
@@ -1425,7 +1428,7 @@ img, svg, canvas, table { max-width: 100%; }
   position: fixed;
   inset: 0;
   left: 240px;
-  z-index: 900;
+  z-index: 90;
   background: rgba(244, 246, 250, 0.82);
   backdrop-filter: blur(3px);
   -webkit-backdrop-filter: blur(3px);
@@ -1440,6 +1443,9 @@ img, svg, canvas, table { max-width: 100%; }
 }
 .main-wrapper--expanded ~ .carga-overlay,
 .carga-overlay--sidebar-collapsed { left: 112px; }
+@media (min-width:769px) {
+  html:has(#appSidebarStyles) .sidebar--collapsed ~ .carga-overlay { left: 68px; }
+}
 .carga-overlay--visible { opacity: 1; pointer-events: all; }
 .ventas-guard :is(.carga-overlay--visible, .cotizaciones-loading.is-open) { pointer-events:none; }
 .ventas-leave-dialog { width:min(32rem,calc(100% - 2rem)); margin:auto; border:1px solid var(--color-gray-light,#dce0e6); border-radius:14px; background:#fff; }
@@ -1646,7 +1652,7 @@ img, svg, canvas, table { max-width: 100%; }
   .notif-panel { width:calc(100vw - 32px); right:-8px; }
   .notif-toast-container { bottom:16px; right:12px; left:12px; }
   .notif-toast { max-width:100%; }
-  .carga-overlay { left: 0; }
+  .carga-overlay, .main-wrapper--expanded ~ .carga-overlay { left: 0; }
   .main-content { padding:18px 16px 20px; }
   .tabla-header,
   .main-footer { gap:12px; flex-wrap:wrap; }
@@ -1690,6 +1696,35 @@ img, svg, canvas, table { max-width: 100%; }
 .muestras-productos { margin-top: 1rem; min-width: 0; }
 .muestras-productos .tabla-wrapper { overflow-x: auto; }
 .muestras-productos .dash-tabla { min-width: 800px; }
+.muestras-comparativo, .muestras-acciones { margin-top: 1rem; min-width: 0; }
+.muestras-comparativo .tabla-wrapper { overflow-x: auto; }
+.muestras-comparativo .dash-tabla { min-width: 810px; }
+.muestras-comparativo .dash-tabla :is(th, td) { padding: .5rem .6rem; white-space: nowrap; }
+.muestras-comparativo .dash-tabla :is(th, td):not(:first-child) { text-align: right; }
+.muestras-comparativo .dash-tabla :is(th, td):last-child { font-weight: 700; background: #f3f5f8; }
+.muestras-comparativo .dash-tabla td.muestras-mes-seleccionado { background: #e5eef9; font-weight: 700; }
+.muestras-mes-fuera::before { content: "\2014"; }
+.muestras-acciones { display: flex; flex-wrap: wrap; align-items: center; gap: .5rem; padding: 0 1rem; }
+.muestras-card { min-width: 0; }
+.dashboard-progreso, .dashboard-seccion-estado, .dashboard-salida:not(:empty) {
+  margin: .4rem 0;
+  font-size: .875rem;
+  color: var(--color-text-secondary, #475569);
+}
+.dashboard-progreso progress {
+  display: block;
+  width: 100%;
+  height: .35rem;
+  margin-top: .35rem;
+  accent-color: var(--color-primary-dark);
+}
+.dashboard-progreso[data-fase="error"] progress { accent-color: var(--color-warning); }
+.dashboard-salida:empty { margin: 0; }
+.dashboard-seccion-estado:not([hidden]) { display: flex; flex-wrap: wrap; align-items: center; gap: .6rem; }
+.dashboard-seccion-estado[data-fase="error"] { color: var(--color-danger, #b91c1c); }
+.dashboard-seccion-estado button { padding: .3rem .55rem; }
+.dashboard-seccion-estado button[hidden] { display: none; }
+.dashboard-datos-pendientes { visibility: hidden; }
 .muestras-modal {
   width: min(1000px, calc(100% - 2rem)); margin: auto; padding: 0; border: 0;
   border-radius: 16px; overflow: visible; background: transparent; color: inherit;

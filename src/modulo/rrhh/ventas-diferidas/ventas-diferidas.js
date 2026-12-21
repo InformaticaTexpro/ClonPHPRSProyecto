@@ -74,7 +74,7 @@ async function abrirModulo() {
       data = await solicitar(url);
     }
     await cargarScript('/src/assets/js/inactividad.js?v=3.0.0');
-    await cargarScript('/src/assets/js/app-sidebar.js?v=1.1.1');
+    await cargarScript('/src/assets/js/app-sidebar.js?v=1.1.7');
     document.getElementById('acceso-ventas').hidden = true;
     document.getElementById('contenido-ventas').hidden = false;
     renderizarVentas(data);
