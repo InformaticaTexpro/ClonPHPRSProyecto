@@ -308,6 +308,20 @@
               </div>
               <div class="user-specific-access__list" id="permSpecificAccess"></div>
             </section>
+            <section class="user-specific-access" id="admin-reapertura-devoluciones" hidden>
+              <h4>Reapertura de Devoluciones</h4>
+              <form class="permission-filters" hidden>
+                <label for="devAdminUsuario">Usuario de Facturación</label>
+                <select class="input-control" id="devAdminUsuario" name="usuario_id" required></select>
+                <label for="devAdminAccion">Acción</label>
+                <select class="input-control" id="devAdminAccion" name="activo"><option value="1">Conceder</option><option value="0">Revocar</option></select>
+                <label for="devAdminMotivo">Justificación</label>
+                <textarea class="input-control" id="devAdminMotivo" name="motivo" required maxlength="4000"></textarea>
+                <button class="btn-primary" type="submit">Guardar permiso</button>
+              </form>
+              <button class="btn-secondary" type="button" data-abrir-reapertura>Gestionar permiso individual</button>
+              <p role="status"></p>
+            </section>
           </div>
         </section>
 
@@ -660,6 +674,7 @@
 <script src="supervision.js"></script>
 <script src="admin.js?v=1.1.0"></script>
 <script src="vendedor-metas.js?v=1.0.0"></script>
+<script type="module" src="devoluciones-reapertura.js?v=9.5.0"></script>
 </body>
 </html>
 

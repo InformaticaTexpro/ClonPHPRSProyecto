@@ -15,8 +15,26 @@ final class ControlGuiasExcel
             || file_get_contents($ruta, false, null, 0, 4) !== "PK\x03\x04") {
             throw new RuntimeException('Seleccione un archivo Excel .xlsx válido de hasta 20 MB.', 422);
         }
+        $directorioTemporal = null;
+        $copiaTemporal = null;
+        $configuracionExcepciones = ini_get('zend.exception_ignore_args');
         try {
-            $zip = new PharData($ruta, 0, null, Phar::ZIP);
+            ini_set('zend.exception_ignore_args', '1');
+            $directorio = sys_get_temp_dir() . DIRECTORY_SEPARATOR
+                . 'gicotex_guias_' . bin2hex(random_bytes(16));
+
+            if (!mkdir($directorio, 0700)) {
+                throw new RuntimeException('No se pudo preparar el archivo temporal.');
+            }
+
+            $directorioTemporal = $directorio;
+            $copiaTemporal = $directorioTemporal . DIRECTORY_SEPARATOR . 'archivo.zip';
+
+            if (!copy($ruta, $copiaTemporal)) {
+                throw new RuntimeException('No se pudo copiar el archivo temporal.');
+            }
+
+            $zip = new PharData($copiaTemporal, 0, null, Phar::ZIP);
             if (isset($zip['xl/vbaProject.bin'])) throw new RuntimeException('El archivo contiene macros.', 422);
             $tipos = $this->xml($zip, '[Content_Types].xml');
             foreach ($tipos->Override as $tipo) {
@@ -29,8 +47,40 @@ final class ControlGuiasExcel
         } catch (Throwable $error) {
             if ($error instanceof RuntimeException && $error->getCode() === 422) throw $error;
             throw new RuntimeException('La estructura del archivo Excel no es válida.', 422);
+        } finally {
+            try {
+                $archivoAbierto = isset($zip);
+                unset($zip);
+
+                if ($copiaTemporal !== null && is_file($copiaTemporal)) {
+                    if ($archivoAbierto) {
+                        try {
+                            Phar::unlinkArchive($copiaTemporal);
+                        } catch (Throwable $errorLimpieza) {
+                            // Alternativa para archivos no liberados por Phar.
+                        }
+                    }
+
+                    clearstatcache(true, $copiaTemporal);
+
+                    if (is_file($copiaTemporal)) {
+                        unlink($copiaTemporal);
+                    }
+                }
+
+                clearstatcache();
+
+                if ($directorioTemporal !== null && is_dir($directorioTemporal)) {
+                    rmdir($directorioTemporal);
+                }
+            } finally {
+                if ($configuracionExcepciones !== false) {
+                    ini_set('zend.exception_ignore_args', $configuracionExcepciones);
+                }
+            }
         }
     }
+
 
     private function xml(PharData $zip, string $entrada): SimpleXMLElement
     {

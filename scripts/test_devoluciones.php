@@ -223,9 +223,10 @@ function probarEntornos(string $base, string $tokenSecret, string $config, PDO $
         $local = $nombre === 'local';
         foreach ($actores as $usuario=>$perfil) {
             $scope = in_array($perfil,['ventas','bodega','laboratorio'],true) ? $perfil : 'facturacion';
-            comprobar(peticion($base, '/contexto?scope=' . $scope, $tokens[$usuario])[0] === ($local ? 200 : 403), "$nombre contexto $perfil");
+            $admitido = $local && !in_array($usuario,[10,12,13],true);
+            comprobar(peticion($base, '/contexto?scope=' . $scope, $tokens[$usuario])[0] === ($admitido ? 200 : 403), "$nombre contexto $perfil");
             foreach (['facturacion','ventas','bodega','laboratorio'] as $entrada) {
-                comprobar(peticion($base, '/?scope=' . $entrada, $tokens[$usuario])[0] === ($local ? 200 : 403),
+                comprobar(peticion($base, '/?scope=' . $entrada, $tokens[$usuario])[0] === ($admitido ? 200 : 403),
                     "$nombre bandeja $entrada para $perfil");
             }
             [$status, $body] = peticion($auth, '/me', $tokens[$usuario]);
@@ -242,28 +243,52 @@ function probarEntornos(string $base, string $tokenSecret, string $config, PDO $
             comprobar(in_array('general', array_column($respuesta['allMenus'], 'codigo'), true), "$nombre conserva menú ajeno para $perfil");
         }
         if ($local) {
-            foreach ([2, 3, 7, 9, 12] as $usuario) {
+            foreach ([2, 7, 9, 12] as $usuario) {
                 comprobar(peticion($base, '/?scope=facturacion', $tokens[$usuario], '{}')[0] === 403,
                     "local conserva la autorización de creación para {$actores[$usuario]}");
             }
+            comprobar(peticion($base,'/',$tokens[3],'{}')[0] === 422,
+                'Bodega puede iniciar la creación, con validación de datos obligatorios');
             foreach ([1, 2, 3, 12] as $usuario) {
-                comprobar(peticion($base, "/$id/calidad?scope=laboratorio", $tokens[$usuario], '{}')[0] === 403,
+                comprobar(peticion($base, "/$id/acciones/evaluar?scope=laboratorio", $tokens[$usuario], '{}')[0] === 403,
                     "local conserva la autorización de Calidad para {$actores[$usuario]}");
             }
-            comprobar(peticion($base, '/contexto?scope=invalido', $tokens[1])[0] === 422,
-                'local llega a la validación interna del scope');
+            comprobar(peticion($base, '/contexto?scope=invalido', $tokens[1])[0] === 200,
+                'El ámbito efectivo se calcula a partir de la sesión autenticada');
             foreach (['', '?scope=ventas', '?scope=facturacion', '?scope=bodega', '?scope=laboratorio'] as $seleccion) {
                 [$status, $body] = peticion($base, '/' . $seleccion, $tokens[14]);
                 $bandeja = json_decode($body, true, 512, JSON_THROW_ON_ERROR);
-                comprobar($status === 200 && $bandeja['datos'] === [] && $bandeja['resumen']['total'] === 0,
-                    "Jefatura sin Ventas propias accede a la bandeja sin expedientes ($seleccion)");
-                foreach (["/$id", "/$id/historial", $adjunto] as $ruta) {
-                    comprobar(peticion($base, $ruta . $seleccion, $tokens[14])[0] === 403,
-                        "Jefatura sin Ventas propias no puede leer datos del expediente ($ruta $seleccion)");
-                }
+                comprobar($status === 200 && in_array($id,array_column($bandeja['datos'],'id')),
+                    "Jefatura tiene consulta comercial sin ampliar su perfil por URL ($seleccion)");
+                comprobar(peticion($base,$adjunto.$seleccion,$tokens[14])[0] === 404,
+                    "La consulta comercial de Jefatura preserva la reserva de archivos ($seleccion)");
+                comprobar(peticion($base, "/$id/acciones/regularizar".$seleccion,$tokens[14],'{}')[0]===403,
+                    "Jefatura no puede regularizar expedientes ($seleccion)");
             }
         }
         foreach ($local ? [] : [1, 11, 14] as $usuario) {
+            foreach ([
+                '/estadisticas',
+                '/estadisticas/exportacion',
+                '/catalogo-recepcion',
+                '/recepciones-previas',
+                '/permiso-reapertura'
+            ] as $rutaNueva) {
+                comprobar(
+                    peticion($base, $rutaNueva, $tokens[$usuario])[0] === 403,
+                    "$nombre deniega nueva ruta GET $rutaNueva a {$actores[$usuario]}"
+                );
+            }
+            foreach ([
+                '/permiso-reapertura',
+                "/$id/acciones/reabrir",
+                "/$id/acciones/regularizar"
+            ] as $rutaNueva) {
+                comprobar(
+                    peticion($base, $rutaNueva, $tokens[$usuario], '{}')[0] === 403,
+                    "$nombre deniega nueva ruta POST $rutaNueva a {$actores[$usuario]}"
+                );
+            }
             foreach (['/','/catalogos','/documentos',"/$id","/$id/historial","/$id/recepciones","/$id/movimientos",
                 "/$id/resoluciones","/$id/adjuntos",$adjunto,'/?scope=ventas','/?scope=bodega','/?scope=laboratorio','/?scope=facturacion',
                 '/contexto?scope=invalido'] as $ruta) {
@@ -394,6 +419,16 @@ try {
     $pdo->exec($catalogos);
     $tablas = $pdo->query("SHOW TABLES LIKE 'devolucion%'")->fetchAll(PDO::FETCH_COLUMN);
     comprobar(count($tablas) === 17, '17 tablas en MariaDB y seeds reaplicables');
+    // Columnas que necesita el contrato HTTP sobre el fixture legado de la suite.
+    $pdo->exec("CREATE TABLE usuario_permiso (id BIGINT PRIMARY KEY AUTO_INCREMENT, usuario_id BIGINT, permiso VARCHAR(100));
+        ALTER TABLE devolucion ADD recepcion_finalizada_en DATETIME NULL;
+        ALTER TABLE devolucion_recepcion_item ADD destino_inicial_id INT UNSIGNED NULL;
+        ALTER TABLE devolucion_movimiento ADD tipo_operacion VARCHAR(30) NULL, ADD confirmado_en DATETIME NULL,
+            ADD estado_verificacion VARCHAR(15) NOT NULL DEFAULT 'PENDIENTE';
+        ALTER TABLE devolucion_resolucion ADD estado_verificacion VARCHAR(15) NOT NULL DEFAULT 'PENDIENTE';
+        CREATE TABLE devolucion_documento_imputacion (id BIGINT PRIMARY KEY, devolucion_item_id BIGINT, cantidad_operacion DECIMAL(15,4));
+        CREATE TABLE devolucion_clasificacion (id BIGINT PRIMARY KEY, recepcion_item_id BIGINT, destino_fisico_id INT, estado VARCHAR(15));
+        ALTER TABLE devolucion_adjunto ADD categoria_acceso VARCHAR(30) NULL;");
     $pdo->exec("UPDATE devolucion_motivo SET nombre='Etiqueta personalizada', activo=0 WHERE codigo='DEV01';");
     $motivosAntes = $pdo->query('SELECT * FROM devolucion_motivo ORDER BY id')->fetchAll();
     $pdo->exec($catalogosAditivos);
