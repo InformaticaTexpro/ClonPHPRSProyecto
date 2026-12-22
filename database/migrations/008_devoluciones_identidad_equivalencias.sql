@@ -8,11 +8,26 @@
 
 DELIMITER $$
 BEGIN NOT ATOMIC
-  IF DATABASE() IS NULL OR BINARY DATABASE() NOT IN ('bdtexpro_vps_test_20261205','bdtexpro_vps_test_20261205_devs8_20261221')
+  IF DATABASE() IS NULL OR NOT (
+      (
+        BINARY DATABASE() IN ('bdtexpro_vps_test_20261205','bdtexpro_vps_test_20261205_devs8_20261221')
+        AND NOT (BINARY @@hostname <=> BINARY 'gicotex.vhn.cl')
+      )
+      OR (
+        BINARY DATABASE() = BINARY 'gicotex_pr51_ensayo'
+        AND (BINARY @@hostname <=> BINARY 'gicotex.vhn.cl')
+        AND (BINARY @gicotex_autorizacion_corte <=> BINARY 'PR51_ENSAYO')
+      )
+      OR (
+        BINARY DATABASE() = BINARY 'texprocl_bdtexpro'
+        AND (BINARY @@hostname <=> BINARY 'gicotex.vhn.cl')
+        AND (BINARY @gicotex_autorizacion_corte <=> BINARY 'PR51_PRODUCCION')
+      )
+    )
     OR NOT (BINARY @gicotex_host_local <=> BINARY @@hostname) OR @@port <> 3306
     OR NOT (IS_USED_LOCK('gicotex.devoluciones.corte') <=> CONNECTION_ID())
     OR @@SESSION.foreign_key_checks <> 1 OR @@SESSION.check_constraint_checks <> 1 THEN
-    SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT = 'Corte no autorizado: esquema, servidor local, bloqueo o controles de integridad incompatibles';
+    SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT = 'Corte no autorizado: esquema, servidor, autorizacion, bloqueo o integridad incompatibles';
   END IF;
   IF EXISTS (
     SELECT 1 FROM (
