@@ -1,71 +1,49 @@
 <?php
 declare(strict_types=1);
 
-return static function (string $method, string $path, array $query, array $body, array $services): bool {
+return static function (string $method,string $path,array $query,array $body,array $services): bool {
     $service = $services['devoluciones'];
     try {
         $actor = require_current_user(false);
-        if (!DevolucionesAccess::habilitada()) {
-            throw new RuntimeException('Sin permiso para acceder a Devoluciones.', 403);
+        if (!DevolucionesAccess::habilitada()) throw new RuntimeException('Sin permiso para acceder a Devoluciones.',403);
+        if ($method === 'GET' && $path === '/contexto') json_response(['ok'=>true,'datos'=>$service->contextoFlujo($actor)]);
+        if ($method === 'GET' && in_array($path,['/estadisticas','/estadisticas/exportacion'],true)) {
+            header('Cache-Control: private, no-store');
+            json_response(['ok'=>true,'datos'=>$service->estadisticasFlujo($actor,$query,$path==='/estadisticas/exportacion')]);
         }
-        $scope = $service->validarScope($actor, $query['scope'] ?? null);
-        if ($method === 'GET' && $path === '/contexto') json_response(['ok' => true, 'datos' => $service->contexto($actor, $scope)]);
-        if ($method === 'GET' && $path === '/catalogos') json_response(['ok' => true, 'datos' => $service->catalogos($actor)]);
-        if ($method === 'GET' && $path === '/documentos') json_response(['ok' => true, 'datos' => $service->buscar($actor, $query)]);
-        if ($path === '/') {
-            if ($method === 'GET') {
-                $datos = $service->listar($actor, $query);
-                json_response(['ok' => true, 'datos' => $datos, 'resumen' => $service->resumen($actor, $query)]);
-            }
-            if ($method === 'POST') json_response(['ok' => true, 'datos' => $service->guardar($actor, $body)], 201);
-            return false;
+        if ($method === 'GET' && $path === '/documentos') json_response(['ok'=>true,'datos'=>$service->buscarFlujo($actor,$query)]);
+        if ($method === 'GET' && $path === '/catalogo-recepcion') json_response(['ok'=>true,'datos'=>$service->catalogoRecepcionFlujo($actor,$query)]);
+        if ($method === 'GET' && $path === '/recepciones-previas') json_response(['ok'=>true,'datos'=>$service->recepcionesPreviasFlujo($actor,$query)]);
+        if ($method === 'GET' && $path === '/permiso-reapertura') json_response(['ok'=>true,'datos'=>$service->usuariosReaperturaFlujo($actor)]);
+        if ($method === 'POST' && $path === '/permiso-reapertura') json_response(['ok'=>true,'datos'=>$service->permisoFlujo($actor,$body)]);
+        if ($method === 'GET' && $path === '/') {
+            $paginacion = null;
+            $datos = $service->listaFlujo($actor,$query,$paginacion);
+            json_response(['ok'=>true,'datos'=>$datos,'paginacion'=>$paginacion]);
         }
-        if (!preg_match('#^/([1-9][0-9]*)(/.*)?$#D', $path, $partes)) return false;
-        $id = filter_var($partes[1], FILTER_VALIDATE_INT, ['options' => ['min_range' => 1]]);
-        if ($id === false) throw new RuntimeException('Identificador de devolución inválido.', 422);
-        $subpath = $partes[2] ?? '';
-        if (in_array($method, ['PUT', 'PATCH'], true) && $subpath === '') {
-            json_response(['ok' => true, 'datos' => $service->guardar($actor, $body, $id)]);
+        if ($method === 'POST' && $path === '/') json_response(['ok'=>true,'datos'=>$service->operarFlujo($actor,null,'ingresar',$body)],201);
+        if (!preg_match('#^/([1-9][0-9]*)(/.*)?$#D',$path,$partes)) return false;
+        $id = filter_var($partes[1],FILTER_VALIDATE_INT);
+        if ($id === false) throw new RuntimeException('Identificador inválido.',422);
+        $ruta = $partes[2] ?? '';
+        if ($method === 'GET' && $ruta === '') json_response(['ok'=>true,'datos'=>$service->detalleFlujo($actor,$id)]);
+        if ($method === 'GET' && preg_match('#^/adjuntos/([1-9][0-9]*)$#D',$ruta,$m)) {
+            $file = $service->descargarFlujo($actor,$id,(int)$m[1]);
+            header('Content-Type: application/octet-stream');
+            header('X-Content-Type-Options: nosniff');
+            header('Cache-Control: private, no-store');
+            header('Content-Length: ' . $file['tamano']);
+            header("Content-Disposition: attachment; filename=adjunto; filename*=UTF-8''" . rawurlencode($file['nombre']));
+            readfile($file['ruta']);
+            return true;
         }
-        if ($method === 'GET') {
-            if ($subpath === '' || in_array($subpath, ['/historial','/recepciones','/movimientos','/resoluciones','/adjuntos'], true)) {
-                json_response(['ok' => true, 'datos' => $service->consultar($actor, $id, $subpath === '' ? 'detalle' : substr($subpath, 1), $scope)]);
-            }
-            if (preg_match('#^/adjuntos/([1-9][0-9]*)$#D', $subpath, $adjunto)) {
-                $adjuntoId = filter_var($adjunto[1], FILTER_VALIDATE_INT);
-                if ($adjuntoId === false) throw new RuntimeException('Identificador de adjunto inválido.', 422);
-                $file = $service->descargar($actor, $id, $adjuntoId, $scope);
-                header('Content-Type: application/octet-stream');
-                header('X-Content-Type-Options: nosniff');
-                header('Cache-Control: private, no-store');
-                header('Content-Length: ' . $file['tamano']);
-                header("Content-Disposition: attachment; filename=adjunto; filename*=UTF-8''" . rawurlencode($file['nombre']));
-                readfile($file['ruta']);
-                return true;
-            }
+        if ($method === 'POST' && $ruta === '/adjuntos') json_response(['ok'=>true,'datos'=>$service->adjuntarFlujo($actor,$id,$_POST,$_FILES['archivo'] ?? [])],201);
+        if ($method === 'POST' && preg_match('#^/acciones/([a-z-]+)$#D',$ruta,$m)) {
+            json_response(['ok'=>true,'datos'=>$service->operarFlujo($actor,$id,$m[1],$body)]);
         }
-        if ($method !== 'POST') return false;
-        if (preg_match('#^/respaldos/([1-9][0-9]*)/(responder|validar|rechazar|cancelar)$#D', $subpath, $respaldo)) {
-            $respaldoId = filter_var($respaldo[1], FILTER_VALIDATE_INT);
-            if ($respaldoId === false) throw new RuntimeException('Identificador de respaldo inválido.', 422);
-            json_response(['ok' => true, 'datos' => $service->gestionarRespaldo($actor, $id, $respaldoId, $respaldo[2], $body)]);
-        }
-        $datos = match ($subpath) {
-            '/asignar' => $service->asignar($actor, $id, $body),
-            '/respaldos' => $service->solicitarRespaldo($actor, $id, $body),
-            '/revisar', '/autorizar', '/rechazar', '/anular' => $service->comercial($actor, $id, substr($subpath, 1), $body),
-            '/recepciones' => $service->recibir($actor, $id, $body),
-            '/movimientos' => $service->mover($actor, $id, $body),
-            '/calidad' => $service->evaluarCalidad($actor, $id, $body, $scope),
-            '/resolucion' => $service->resolver($actor, $id, $body),
-            '/cerrar' => $service->cerrar($actor, $id),
-            '/adjuntos' => $service->adjuntar($actor, $id, $_POST, $_FILES['archivo'] ?? []),
-            default => null,
-        };
-        if ($datos === null) return false;
-        $status = in_array($subpath, ['/respaldos','/recepciones','/movimientos','/adjuntos','/calidad'], true) ? 201 : 200;
-        json_response(['ok' => true, 'datos' => $datos], $status);
-    } catch (PDOException) {
-        throw new RuntimeException('No se pudo completar la operación de Devoluciones.', 500);
+        return false;
+    } catch (PDOException $e) {
+        error_log('Devoluciones: error de base de datos ' . ($e->errorInfo[1] ?? $e->getCode()));
+        throw new RuntimeException('No se pudo completar la operación de Devoluciones.',500);
     }
 };

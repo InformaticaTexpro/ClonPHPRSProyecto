@@ -4,9 +4,17 @@ declare(strict_types=1);
 require_once __DIR__ . '/DevolucionesSoftlandService.php';
 require_once __DIR__ . '/DevolucionesAccess.php';
 require_once __DIR__ . '/VentasPropiasAccess.php';
+require_once __DIR__ . '/DevolucionesFlujo.php';
+require_once __DIR__ . '/DevolucionesOperaciones.php';
+require_once __DIR__ . '/DevolucionesDocumentosFlujo.php';
+require_once __DIR__ . '/DevolucionesEstadisticas.php';
 
 final class DevolucionesService
 {
+    use DevolucionesFlujo;
+    use DevolucionesOperaciones;
+    use DevolucionesDocumentosFlujo;
+    use DevolucionesEstadisticas;
     private const CATALOGOS = [
         'motivos' => 'devolucion_motivo', 'responsabilidades' => 'devolucion_origen_responsabilidad',
         'resoluciones' => 'devolucion_resolucion_tipo', 'destinos' => 'devolucion_destino_fisico',
@@ -1509,7 +1517,18 @@ final class DevolucionesService
         return $dir;
     }
 
-    public function adjuntar(array $actor, int $id, array $datos, array $archivo): array
+    public function adjuntarFlujo(array $actor,int $id,array $datos,array $archivo): array
+    {
+        $this->verFlujo($actor,$id);
+        $rol = match ($datos['contexto'] ?? '') {
+            'RECEPCION'=>'bodega', 'RESPALDO'=> $this->area($actor,'facturacion') ? 'facturacion' : 'ventas',
+            'DEV','ITEM'=>'facturacion', default=>throw new RuntimeException('Contexto de adjunto inválido.',422),
+        };
+        $this->autoridadFlujo($actor,$rol);
+        return $this->adjuntar($actor,$id,$datos,$archivo,true);
+    }
+
+    public function adjuntar(array $actor, int $id, array $datos, array $archivo, bool $flujo = false): array
     {
         $usuario = $this->usuario($actor);
         $contexto = $this->texto($datos, 'contexto', 30, true);
@@ -1524,7 +1543,7 @@ final class DevolucionesService
         elseif ($contexto === 'RESPALDO') $this->exigir($actor, 'facturacion', 'administracion', 'ventas');
         else $this->exigir($actor, 'facturacion', 'administracion');
         $dev = $this->expediente($id);
-        $this->ver($actor, $dev);
+        if (!$flujo) $this->ver($actor, $dev);
 
         $error = $archivo['error'] ?? UPLOAD_ERR_NO_FILE;
         if (in_array($error, [UPLOAD_ERR_INI_SIZE, UPLOAD_ERR_FORM_SIZE], true)) throw new RuntimeException('El archivo excede el límite de carga del servidor.', 413);
@@ -1546,10 +1565,15 @@ final class DevolucionesService
         $movido = false;
         try {
             return $this->transaccion(function () use ($actor, $usuario, $id, $contexto, $relacion, $datos,
-                $nombre, $nombreSeguro, $tamano, $mime, $sha, $temporal, $ruta, &$movido): array {
+                $nombre, $nombreSeguro, $tamano, $mime, $sha, $temporal, $ruta, $flujo, &$movido): array {
                 $dev = $this->expediente($id, true);
-                $this->ver($actor, $dev);
-                $this->estadoPermitido($dev, ['BORRADOR','PENDIENTE_RESPALDO','EN_REVISION','AUTORIZADA','RESUELTA']);
+                if ($flujo) {
+                    $this->verFlujo($actor,$id);
+                    $this->dimensionAbiertaFlujo($dev,$contexto === 'RECEPCION' ? 'recibir' : 'regularizar');
+                } else {
+                    $this->ver($actor, $dev);
+                    $this->estadoPermitido($dev, ['BORRADOR','PENDIENTE_RESPALDO','EN_REVISION','AUTORIZADA','RESUELTA']);
+                }
                 $meta = [];
                 if ($relacion) {
                     [$campo, $tabla] = $relacion;
@@ -1564,6 +1588,9 @@ final class DevolucionesService
                 }
                 if (!move_uploaded_file($temporal, $ruta)) throw new RuntimeException('No se pudo almacenar el adjunto.', 500);
                 $movido = true;
+                if ($flujo) $meta['categoria_acceso'] = match ($contexto) {
+                    'RECEPCION'=>'RECEPCION','RESPALDO'=>'VALIDACION',default=>'COMERCIAL',
+                };
                 $adjunto = $this->insertar('devolucion_adjunto', $meta + ['devolucion_id' => $id, 'contexto' => $contexto,
                     'nombre_original' => $nombre, 'nombre_almacenado' => $nombreSeguro, 'ruta' => $nombreSeguro,
                     'mime_type' => $mime, 'tamano_bytes' => $tamano, 'sha256' => $sha, 'usuario_id' => $usuario]);
@@ -1581,6 +1608,11 @@ final class DevolucionesService
     {
         $this->usuario($actor);
         $this->ver($actor, $this->expediente($id), $scope);
+        return $this->archivoAdjunto($id,$adjuntoId);
+    }
+
+    private function archivoAdjunto(int $id,int $adjuntoId): array
+    {
         $adjunto = $this->fila('SELECT nombre_original, nombre_almacenado, ruta FROM devolucion_adjunto WHERE id=? AND devolucion_id=?', [$adjuntoId, $id]);
         if (!$adjunto || !preg_match('/^[0-9a-f]{64}\.bin$/D', $adjunto['ruta']) || $adjunto['ruta'] !== $adjunto['nombre_almacenado']) {
             throw new RuntimeException('Adjunto no encontrado.', 404);
