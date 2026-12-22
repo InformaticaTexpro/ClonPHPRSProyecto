@@ -267,6 +267,28 @@ function probarEntornos(string $base, string $tokenSecret, string $config, PDO $
             }
         }
         foreach ($local ? [] : [1, 11, 14] as $usuario) {
+            foreach ([
+                '/estadisticas',
+                '/estadisticas/exportacion',
+                '/catalogo-recepcion',
+                '/recepciones-previas',
+                '/permiso-reapertura'
+            ] as $rutaNueva) {
+                comprobar(
+                    peticion($base, $rutaNueva, $tokens[$usuario])[0] === 403,
+                    "$nombre deniega nueva ruta GET $rutaNueva a {$actores[$usuario]}"
+                );
+            }
+            foreach ([
+                '/permiso-reapertura',
+                "/$id/acciones/reabrir",
+                "/$id/acciones/regularizar"
+            ] as $rutaNueva) {
+                comprobar(
+                    peticion($base, $rutaNueva, $tokens[$usuario], '{}')[0] === 403,
+                    "$nombre deniega nueva ruta POST $rutaNueva a {$actores[$usuario]}"
+                );
+            }
             foreach (['/','/catalogos','/documentos',"/$id","/$id/historial","/$id/recepciones","/$id/movimientos",
                 "/$id/resoluciones","/$id/adjuntos",$adjunto,'/?scope=ventas','/?scope=bodega','/?scope=laboratorio','/?scope=facturacion',
                 '/contexto?scope=invalido'] as $ruta) {
