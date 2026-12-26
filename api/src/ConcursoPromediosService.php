@@ -180,12 +180,12 @@ final class ConcursoPromediosService
         };
     }
 
-    public function calcular(?int $detailUser = null, ?string $detailCategory = null, ?int $detailMonth = null, string $desde = '2026-06', string $hasta = '2026-08'): array
+    public function calcular(?int $detailUser = null, ?string $detailCategory = null, ?int $detailMonth = null, string $desde = '2026-06', string $hasta = '2026-08', bool $atribucionVigente = false): array
     {
         $period = self::periodo($desde, $hasta);
         $source = $this->analytics->concursoPromediosFuente($detailMonth === null ? $desde : sprintf('2026-%02d', $detailMonth), $detailMonth === null ? $hasta : sprintf('2026-%02d', $detailMonth), $detailUser !== null);
         [$vendors, $cents, $documents] = $this->atribuir($source, $desde, $detailUser, $detailCategory,
-            $detailUser === null ? [] : [$detailUser => true]);
+            $detailUser === null ? [] : [$detailUser => true], $atribucionVigente);
         if ($detailUser !== null) return ['documentos' => $documents[$detailUser] ?? [], 'total' => ($cents[$detailUser][$detailCategory][$detailMonth] ?? 0) / 100];
         $records = [];
         foreach ($vendors as $id => $vendor) {
@@ -200,12 +200,12 @@ final class ConcursoPromediosService
         return ['registros' => $records, 'vendedores' => count($vendors), 'periodo' => $period];
     }
 
-    public function calcularDetalleLote(string $periodo, array $usuarios): array
+    public function calcularDetalleLote(string $periodo, array $usuarios, bool $atribucionVigente = false): array
     {
         self::periodo($periodo, $periodo);
         $ids = array_fill_keys($usuarios, true);
         $source = $this->analytics->concursoPromediosFuente($periodo, $periodo, true);
-        [$vendors, $cents, $documents] = $this->atribuir($source, $periodo, null, null, $ids);
+        [$vendors, $cents, $documents] = $this->atribuir($source, $periodo, null, null, $ids, $atribucionVigente);
         $result = [];
         $month = (int)substr($periodo, 5);
         foreach ($ids as $id => $_) {
@@ -218,7 +218,7 @@ final class ConcursoPromediosService
         return $result;
     }
 
-    private function atribuir(array $source, string $desde, ?int $detailUser, ?string $detailCategory, array $usuariosConDetalle): array
+    private function atribuir(array $source, string $desde, ?int $detailUser, ?string $detailCategory, array $usuariosConDetalle, bool $atribucionVigente): array
     {
         $vendors = $owners = $sharedOwners = $types = [];
         foreach ($source['relaciones'] as $relation) {
@@ -237,6 +237,7 @@ final class ConcursoPromediosService
             $key = $assignment['documentoClave'];
             $percentage = (float)$assignment['porcentaje'];
             if (!is_finite($percentage) || $percentage < 0 || $percentage > 100) throw new RuntimeException('Porcentaje compartido inválido en folio ' . $assignment['folio'], 409);
+            if ($atribucionVigente && $percentage === 0.0) continue;
             $percentages[$key] = ($percentages[$key] ?? 0) + $percentage;
             if ($percentages[$key] > 100.000001) throw new RuntimeException('Las asignaciones superan el 100% del folio ' . $assignment['folio'] . '. Revise la fuente antes de guardar.', 409);
             // Es la distribución por cuentas de sharedCategoryDistribution: los documentos sin total van a Otros.
@@ -249,7 +250,7 @@ final class ConcursoPromediosService
             }
             foreach ($sharedOwners[$assignment['origenClave']] ?? [] as $id => $_) {
                 $type = $this->vendorCodeType($assignment['codVendedorOrigen'], $types[$id]);
-                $adjustments[$key][$id] = ($adjustments[$key][$id] ?? 0.0) - $this->sharedOutgoingAmount($amount, $type);
+                $adjustments[$key][$id] = ($adjustments[$key][$id] ?? 0.0) - $this->sharedOutgoingAmount($amount, $type, $atribucionVigente && $percentage > 0);
             }
         }
         $cents = $documents = [];
@@ -260,7 +261,8 @@ final class ConcursoPromediosService
             $selected = ($owners[$code] ?? []) + array_fill_keys(array_keys($adjustments[$key] ?? []), true);
             foreach ($selected as $id => $_) {
                 if ($detailUser !== null && $id !== $detailUser) continue;
-                $factor = isset($owners[$code][$id]) ? $this->vendorCodeParticipationFactor($this->vendorCodeType($row['codigoVendedor'], $types[$id])) : 0.0;
+                $explicit = $atribucionVigente && ($percentages[$key] ?? 0) > 0;
+                $factor = isset($owners[$code][$id]) ? $this->vendorCodeParticipationFactor($this->vendorCodeType($row['codigoVendedor'], $types[$id]), $explicit) : 0.0;
                 if (abs($totals[$key] ?? 0) >= 0.000001) $factor += ($adjustments[$key][$id] ?? 0) / $totals[$key];
                 if (abs($factor) < 0.000000001) continue;
                 // Regla exclusiva del concurso, aplicada después de determinar la participación.

@@ -89,6 +89,9 @@ final class VentaDiferidaFixture extends PDO
         $query = preg_replace('/TRY_CONVERT\((?:bigint|int),\s*([\w.]+)\)/i','CAST($1 AS INTEGER)',$query);
         $query = preg_replace('/SUM\(CONVERT\(decimal\(38,\s*6\), (CASE.*?END)\)\)/s', 'SUM($1)', $query);
         $query = preg_replace('/FROM \(VALUES (.+?)\) c\(CodAux\)/s', 'FROM (SELECT column1 AS CodAux FROM (VALUES $1)) c', $query);
+        $query = preg_replace('/CONVERT\(varchar\(64\),0x([0-9a-f]+)\)/i', "CAST(X'$1' AS TEXT)", $query);
+        $query = preg_replace('/JOIN \(VALUES (.+?)\) AS a\(Folio,Vendedor,Periodo,Factor\)/s',
+            'JOIN (SELECT column1 AS Folio,column2 AS Vendedor,column3 AS Periodo,column4 AS Factor FROM (VALUES $1)) AS a', $query);
         $query = preg_replace('/((?:MONTH|YEAR)\([\w.]+\)\s*[<>=]+\s*)\?/i', '$1CAST(? AS INTEGER)', $query);
         $query = preg_replace('/(\bFecha\s*[<>=]+\s*)\?/i', '$1ISO_DATE(?)', $query);
         $query = preg_replace("/'(20\d{2})(\d{2})(\d{2})'/", "'$1-$2-$3'", $query);
@@ -580,6 +583,34 @@ $check($splitAnalytics->resumen(['sub'=>7], ['anio'=>2026,'mes'=>12])['totalVent
     'Resumen incluye el último segundo de diciembre y excluye el primer instante del año siguiente');
 printf("Evolución fixture SQLite: %d → %d consultas Softland de documentos compartidos.\n", $consultasMensuales, 1);
 
+$calendarFixture = $crearCompartida();
+$calendarFixture->exec("UPDATE usuario_vendedor SET tipo='C' WHERE cod_vendedor='629';
+    INSERT INTO cwtauxven VALUES ('SOLO','629'),('NUEVOC','629'),('NUEVOC','700');
+    INSERT INTO factura_compartida VALUES
+        (2,382286,'2026-11-05','NUEVOC',314160,219912,70,'629','700','compartido',11,2026)");
+$calendarFixture->factura(382286,'2026-11-05','629','NUEVOC',314160);
+$calendarFixture->factura(382287,'2026-11-06','629','SOLO',200000);
+$calendarAnalytics = new AnalyticsService(new Database($calendarFixture));
+$readNovember = static function (int $id) use ($calendarAnalytics): array {
+    $years = array_column($calendarAnalytics->clientesNuevosCalendarioForUser($id,['anio'=>2026])['anios'],null,'anio');
+    return $years[2026]['meses'][10];
+};
+$check($readNovember(7) === ['mes'=>11,'cantidad'=>2,'monto'=>194248]
+    && $readNovember(8) === ['mes'=>11,'cantidad'=>1,'monto'=>219912],
+    'Calendario conserva las cohortes y el factor C histórico, y atribuye el folio compartido según el porcentaje explícito');
+$readFolio = static function (int $id) use ($calendarAnalytics): array {
+    $sales = $calendarAnalytics->ventasMes(['sub'=>$id],['anio'=>2026,'mes'=>11,'include_compartidas'=>true])['ventas'];
+    return array_column(array_values(array_filter($sales,static fn(array $row): bool => (int)$row['Folio']===382286)),'monto');
+};
+$check($readFolio(7)===[94248] && $readFolio(8)===[219912],
+    'Ventas del Mes muestra el saldo del origen C y la parte recibida sin duplicar el folio');
+$calendarFixture->exec("INSERT INTO usuario_vendedor VALUES (7,'700','C')");
+$consolidatedAnalytics = new AnalyticsService(new Database($calendarFixture));
+$consolidated = $consolidatedAnalytics->ventasMes(['sub'=>7],['anio'=>2026,'mes'=>11,'include_compartidas'=>true])['ventas'];
+$folioRows = array_values(array_filter($consolidated,static fn(array $row): bool => (int)$row['Folio']===382286));
+$check(count($folioRows)===1 && $folioRows[0]['monto']===314160 && $folioRows[0]['venta_lista_folio']===1000000
+    && $folioRows[0]['pct_descuento']===68.58,'Ventas del Mes consolida origen y receptor del mismo usuario con el descuento original');
+
 $evolucionFixture->exec("ALTER TABLE iw_gsaen ADD Concepto INT;
     ALTER TABLE iw_gsaen ADD Factura INT;
     INSERT INTO iw_gsaen (NroInt,Folio,Tipo,Fecha,Estado,CodVendedor,CodAux,Concepto,Factura) VALUES
@@ -1012,8 +1043,8 @@ $legacy = $summary->invoke($gerencia,$period(11),null,$extended,$relations);
 $legacyRows = [];
 foreach ($legacy['items'] as $row) $legacyRows[] = $freeze->invoke($gerencia,$row,$basesById[$row['usuarioId']],11,$relations);
 $legacyCalls = array_count_values($contestData->cargasConcurso);
-$check(count($legacyRows)===39 && $legacyCalls===['clientes global'=>1,'productos resumen'=>1,'clientes individual'=>39,'productos detalle'=>156],
-    'Flujo anterior con 39 vendedores mide 156 cargas de detalle y 40 de clientes');
+$check(count($legacyRows)===39 && $legacyCalls===['clientes global'=>40,'productos resumen'=>1,'productos detalle'=>156],
+    'El flujo individual mide 156 cargas de detalle y 40 de clientes con el alcance de calificación global');
 $contestData->cargasConcurso = [];
 $start = hrtime(true);
 $closure = (new ReflectionMethod(GerenciaService::class,'concursoCerrar'))->invoke($gerencia,['sub'=>7],$period(11));

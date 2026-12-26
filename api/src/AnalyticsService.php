@@ -547,15 +547,8 @@ final class AnalyticsService
             $key = substr((string)$row['fecha'], 0, 7) . '|' . $this->sharedCodeKey($row['origen']) . '|' . $this->sharedFolioKey($row['folio']);
             $shared[$key][] = $row;
         }
-        $detailCodes = [];
-        if ($detailUser !== null) {
-            foreach ($relations as $relation) if ((int)$relation['usuarioId'] === $detailUser) $detailCodes[] = $relation['codigoAsociado'];
-            foreach ($shared as $shares) foreach ($shares as $share) {
-                if (isset($owners[$this->sharedCodeKey($share['destino'])][$detailUser])) $detailCodes[] = $share['origen'];
-            }
-            $detailCodes = $this->normalizeVendorCodes($detailCodes);
-        }
-        $filterVendor = $detailCodes ? ' AND LTRIM(RTRIM(h.CodVendedor)) IN (' . implode(',', array_fill(0, count($detailCodes), '?')) . ')' : '';
+        // Todos los documentos de los clientes candidatos intervienen en la calificación
+        // de los participantes, también al consultar el detalle de un solo vendedor.
         $expression = $this->commercialAmountSql('h.Tipo', 'm.TotLinea');
         // El histórico solo necesita fechas de compras positivas: no sumar todas sus líneas.
         // EXISTS conserva exactamente los mismos productos/documentos comerciales válidos.
@@ -567,10 +560,9 @@ final class AnalyticsService
             INNER JOIN Candidatos c ON c.CodAux = h.CodAux
             INNER JOIN {$this->fuenteVentaComercial('[PRODIN].[softland].[iw_gmovi]',false)} m ON m.NroInt = h.NroInt AND m.Tipo = h.Tipo
             INNER JOIN {$this->fuenteVentaComercial('[PRODIN].[softland].[iw_tprod]',false)} t ON t.CodProd = m.CodProd
-            WHERE h.Tipo = 'F' AND h.Estado <> 'A' AND h.Fecha >= ? AND h.Fecha < ? $filterVendor
+            WHERE h.Tipo = 'F' AND h.Estado <> 'A' AND h.Fecha >= ? AND h.Fecha < ?
             GROUP BY h.CodAux, h.CodVendedor, h.NroInt, h.Tipo, h.Folio, CONVERT(varchar(10), h.Fecha, 23)");
         $documentParams = array_merge($candidateParams, [$desde, $hasta]);
-        $documentParams = array_merge($documentParams, $detailCodes);
         $stmt->execute($documentParams);
         $monthly = $qualificationDocs = $deferred = [];
         while ($doc = $stmt->fetch(PDO::FETCH_ASSOC)) {
@@ -578,10 +570,12 @@ final class AnalyticsService
             if ($client === '') continue;
             $code = $this->sharedCodeKey($doc['codigoVendedor']);
             $key = substr($doc['fecha'], 0, 7) . '|' . $code . '|' . $this->sharedFolioKey($doc['folio']);
-            $shares = $shared[$key] ?? [];
+            $shares = array_filter($shared[$key] ?? [], static fn(array $s): bool =>
+                (float)$s['porcentaje']>0 && (!isset($s['nroint_diferido']) || (int)$s['nroint_diferido']===(int)$doc['NroInt']));
+            $documentKey = $doc['tipo'] . '|' . $doc['NroInt'];
             $recognized = $this->ventaDiferidaDocumento($doc);
             foreach ($this->clientDocumentAttributions($doc, $owners, $types, $shares) as $id => $attribution) {
-                ['type' => $type, 'factor' => $factor, 'labels' => $labels, 'amount' => $amount] = $attribution;
+                ['factor' => $factor, 'labels' => $labels, 'amount' => $amount] = $attribution;
                 if ($recognized !== null) {
                     $saved = $this->ventaDiferidaClasificacion($recognized,$id);
                     $kind = $saved['concurso'] ?? 'ninguno';
@@ -594,7 +588,8 @@ final class AnalyticsService
                         'fechaOriginal'=>$recognized['fecha_original'],'califica'=>$qualifying >= $rules['ventaMinima'],
                         'puntosBase'=>(float)$rules['puntos'],'puntos'=>0.0,'motivo'=>$qualifying < $rules['ventaMinima']
                             ? 'VENTA < $'.number_format($rules['ventaMinima'],0,',','.') : '',
-                        'pointWeight'=>$factor,'hasSharedSale'=>(bool)$shares,'hasTypeC'=>$type === 'C',
+                        'foliosCompartidos'=>$shares ? [$documentKey=>true] : [],
+                        'newIdentity'=>$kind === 'nuevos' ? ($firstsByRut[$client]['Identidad'] ?? $client) : null,
                         'folios'=>[['tipo'=>$doc['tipo'],'folio'=>$doc['folio'],'fecha'=>$doc['fecha'],
                             'fechaOriginal'=>$recognized['fecha_original'],'codigoVendedor'=>$doc['codigoVendedor'],
                             'original'=>(float)$doc['original'],'atribuida'=>$amount,'porcentaje'=>$factor*100,
@@ -604,20 +599,17 @@ final class AnalyticsService
                 // Solo una factura F constituye venta para nuevo/recuperado.
                 $purchase = $doc['tipo'] !== 'N' && $amount > 0;
                 $monthly[$id][$client] ??= ['ventaMes' => 0.0, 'ventaCalificadora' => 0.0, 'cantidadFolios' => 0, 'primeraMes' => null, 'folios' => [],
-                    'pointWeight' => 0.0, 'hasSharedSale' => false, 'hasTypeC' => false];
+                    'foliosCompartidos' => []];
                 $entry = &$monthly[$id][$client];
-                $entry['ventaMes'] += $amount;
-                $documentKey = $doc['tipo'] . '|' . $doc['NroInt'];
-                if (!isset($qualificationDocs[$id][$client][$documentKey])) {
-                    // El minimo usa la venta original compartida; la atribucion no cambia.
-                    $entry['ventaCalificadora'] += $shares ? (float)$doc['original'] : $amount;
-                    // La presencia evita duplicados; el valor acredita participación positiva compartida.
-                    $qualificationDocs[$id][$client][$documentKey] = $purchase && $factor > 0 && !empty($shares);
+                if (isset($qualificationDocs[$id][$client][$documentKey])) {
+                    unset($entry);
+                    continue;
                 }
+                $entry['ventaMes'] += $amount;
+                $entry['ventaCalificadora'] += $shares ? (float)$doc['original'] : $amount;
+                $qualificationDocs[$id][$client][$documentKey] = $purchase && $factor > 0 && !empty($shares);
                 $entry['cantidadFolios']++;
-                $entry['pointWeight'] += max(0.0, $factor);
-                $entry['hasSharedSale'] = $entry['hasSharedSale'] || count($shares) > 0;
-                $entry['hasTypeC'] = $entry['hasTypeC'] || $type === 'C';
+                if ($purchase && $shares) $entry['foliosCompartidos'][$documentKey] = true;
                 if ($purchase && ($entry['primeraMes'] === null || $doc['fecha'] < $entry['primeraMes'])) $entry['primeraMes'] = $doc['fecha'];
                 if ($amount != 0.0 && (($allDetails && $includeFolios)
                     || ($detailUser === $id && ($clientCode !== null || $includeFolios)))) $entry['folios'][] = [
@@ -642,9 +634,8 @@ final class AnalyticsService
                 $newMonthly[$id][$identity] = $entry + ['clienteCodigo' => (string)$firstRut['CodAuxPrimero'], 'newIdentity' => $identity];
             } else {
                 $group = &$newMonthly[$id][$identity];
-                foreach (['ventaMes', 'ventaCalificadora', 'cantidadFolios', 'pointWeight'] as $field) $group[$field] += $entry[$field];
-                $group['hasSharedSale'] = $group['hasSharedSale'] || $entry['hasSharedSale'];
-                $group['hasTypeC'] = $group['hasTypeC'] || $entry['hasTypeC'];
+                foreach (['ventaMes', 'ventaCalificadora', 'cantidadFolios'] as $field) $group[$field] += $entry[$field];
+                $group['foliosCompartidos'] += $entry['foliosCompartidos'];
                 $group['folios'] = array_merge($group['folios'], $entry['folios']);
                 if ($entry['primeraMes'] !== null && ($group['primeraMes'] === null || $entry['primeraMes'] < $group['primeraMes'])) $group['primeraMes'] = $entry['primeraMes'];
                 unset($group);
@@ -688,12 +679,10 @@ final class AnalyticsService
             $kind = $entry['categoria'];
             $pointClient = $entry['newIdentity'] ?? $entry['clienteCodigo'];
             if ($entry['califica']) {
-                $pointParticipants[$kind][$pointClient][$id] = [
-                    'typeC' => !empty($entry['hasTypeC']),
-                    'shared' => !empty($entry['hasSharedSale']),
-                    'weight' => (float)$entry['pointWeight'],
-                    'basePoints' => $entry['puntosBase'],
-                ];
+                $participant = &$pointParticipants[$kind][$pointClient][$id];
+                $participant ??= ['foliosCompartidos'=>[], 'basePoints'=>$entry['puntosBase']];
+                $participant['foliosCompartidos'] += $entry['foliosCompartidos'];
+                unset($participant);
             }
         }
         $distributedPoints = ['nuevos' => [], 'recuperados' => []];
@@ -701,20 +690,26 @@ final class AnalyticsService
             foreach ($clientsByKind as $client => $participants) {
                 $firstParticipant = reset($participants);
                 $basePoints = (float)($firstParticipant['basePoints'] ?? 0);
-                $distributedPoints[$kind][$client] = self::splitSharedTypeCClientPoints($participants, $basePoints);
+                $distributedPoints[$kind][$client] = self::splitSharedClientPoints($participants, $basePoints);
             }
         }
-        $details = [];
+        $details = $awardedSharedEvents = [];
         foreach ($classified as $row) {
             $id = (int)$row['usuarioId'];
             $kind = (string)$row['categoria'];
             $client = (string)$row['clienteCodigo'];
             $pointClient = $row['newIdentity'] ?? $client;
-            $points = !empty($row['califica']) ? (float)($distributedPoints[$kind][$pointClient][$id] ?? $row['puntosBase']) : 0.0;
+            $counts = !empty($row['califica']);
+            $points = $counts ? (float)$row['puntosBase'] : 0.0;
+            if ($counts && $row['foliosCompartidos']) {
+                $counts = !isset($awardedSharedEvents[$kind][$pointClient][$id]);
+                $awardedSharedEvents[$kind][$pointClient][$id] = true;
+                $points = $counts ? (float)$distributedPoints[$kind][$pointClient][$id] : 0.0;
+            }
             $row['puntos'] = $points;
             if ($allDetails) $row['ventaCalificadoraMes'] = $row['ventaCalificadora'];
-            unset($row['puntosBase'], $row['pointWeight'], $row['hasSharedSale'], $row['hasTypeC'], $row['ventaCalificadora'], $row['newIdentity']);
-            if (!empty($row['califica'])) {
+            unset($row['puntosBase'], $row['foliosCompartidos'], $row['ventaCalificadora'], $row['newIdentity']);
+            if ($counts) {
                 $summary[$id][$kind === 'nuevos' ? 'clientesNuevos' : 'clientesRecuperados']++;
                 $summary[$id][$kind === 'nuevos' ? 'puntosNuevos' : 'puntosRecuperados'] += $points;
             }
@@ -758,7 +753,8 @@ final class AnalyticsService
             }
         }
         $effective = [];
-        foreach ($monthly as $id => $entries) {
+        foreach ($monthly + $byUser as $id => $_) {
+            $entries = $monthly[$id] ?? [];
             $plan = ClienteClasificacionEfectivaService::planificar($byUser[$id]['nuevos'] ?? [], $byUser[$id]['recuperados'] ?? [], $overrides, $identity);
             foreach ($plan['inclusiones'] as $inclusion) {
                 $override = $inclusion['override'];
@@ -774,9 +770,8 @@ final class AnalyticsService
                 if ($kind === 'nuevos') {
                     foreach ($candidates as $otherCode => $other) {
                         if ((string)$otherCode === (string)$code) continue;
-                        foreach (['ventaMes','ventaCalificadora','cantidadFolios','pointWeight'] as $field) $entry[$field] += $other[$field];
-                        $entry['hasSharedSale'] = $entry['hasSharedSale'] || $other['hasSharedSale'];
-                        $entry['hasTypeC'] = $entry['hasTypeC'] || $other['hasTypeC'];
+                        foreach (['ventaMes','ventaCalificadora','cantidadFolios'] as $field) $entry[$field] += $other[$field];
+                        $entry['foliosCompartidos'] += $other['foliosCompartidos'];
                         $entry['folios'] = array_merge($entry['folios'], $other['folios']);
                         if ($other['primeraMes'] !== null && ($entry['primeraMes'] === null || $other['primeraMes'] < $entry['primeraMes'])) $entry['primeraMes'] = $other['primeraMes'];
                     }
@@ -820,21 +815,27 @@ final class AnalyticsService
     public function clientDocumentAttributions(array $doc, array $owners, array $types, array $shares): array
     {
         $code = $this->sharedCodeKey($doc['codigoVendedor']);
+        $portionByCode = [];
+        foreach ($shares as $share) {
+            $portion = max(0.0,min(100.0,(float)$share['porcentaje']));
+            if ($portion <= 0) continue;
+            $destination = $this->sharedCodeKey($share['destino']);
+            $portionByCode[$destination] = ($portionByCode[$destination] ?? 0.0) + $portion;
+        }
+        $totalAssigned = array_sum($portionByCode);
+        if ($totalAssigned > 100.000001) throw new RuntimeException('Las participaciones de un documento superan el 100%.',409);
         $participants = $owners[$code] ?? [];
-        foreach ($shares as $share) $participants += $owners[$this->sharedCodeKey($share['destino'])] ?? [];
+        foreach ($portionByCode as $destination=>$_) $participants += $owners[$destination] ?? [];
         $result = [];
         foreach ($participants as $id => $_) {
             $type = $types[$id][$code] ?? '';
-            $factor = isset($owners[$code][$id]) ? $this->vendorCodeParticipationFactor($type) : 0.0;
+            $factor = isset($owners[$code][$id]) ? $this->vendorCodeParticipationFactor($type,(bool)$portionByCode)
+                - min(1.0,$totalAssigned/100) : 0.0;
             $labels = [];
-            foreach ($shares as $share) {
-                $portion = max(0.0, min(100.0, (float)$share['porcentaje'])) / 100;
-                if (isset($owners[$code][$id])) {
-                    $factor -= $this->sharedOutgoingAmount($portion, $type);
-                    $labels['COMPARTIDA · ORIGEN'] = true;
-                }
-                if (isset($owners[$this->sharedCodeKey($share['destino'])][$id])) {
-                    $factor += $portion;
+            if ($portionByCode && isset($owners[$code][$id])) $labels['COMPARTIDA · ORIGEN'] = true;
+            foreach ($portionByCode as $destination=>$portion) {
+                if (isset($owners[$destination][$id])) {
+                    $factor += $portion/100;
                     $labels['COMPARTIDA · RECIBIDA'] = true;
                 }
             }
@@ -845,27 +846,29 @@ final class AnalyticsService
         return $result;
     }
 
-    public static function splitSharedTypeCClientPoints(array $participants, float $basePoints): array
+    public static function splitSharedClientPoints(array $participants, float $basePoints): array
     {
-        $hasSharedTypeC = count(array_filter($participants, static fn(array $row): bool => !empty($row['typeC']) && !empty($row['shared']))) > 0;
-        if (!$hasSharedTypeC || count($participants) <= 1) {
-            return array_fill_keys(array_keys($participants), $basePoints);
-        }
-
-        $weights = [];
+        $byDocument = [];
         foreach ($participants as $id => $row) {
-            $weight = (float)($row['weight'] ?? 0);
-            $weights[$id] = $weight > 0 ? $weight : 1.0;
+            foreach ($row['foliosCompartidos'] as $document=>$_) $byDocument[$document][$id] = true;
         }
-        $totalWeight = array_sum($weights);
-        if ($totalWeight <= 0) {
-            $totalWeight = count($weights);
-            $weights = array_fill_keys(array_keys($weights), 1.0);
-        }
-
-        $points = array_fill_keys(array_keys($participants), $basePoints);
-        foreach ($weights as $id => $weight) {
-            $points[$id] = $basePoints * ($weight / $totalWeight);
+        $points = [];
+        foreach ($participants as $id=>$_) {
+            if (isset($points[$id])) continue;
+            // Los folios compartidos conectan participantes del mismo evento.
+            // Una venta independiente conserva su propia clasificación.
+            $group = [$id=>true];
+            $queue = [$id];
+            while ($queue) {
+                $member = array_pop($queue);
+                foreach ($participants[$member]['foliosCompartidos'] as $document=>$_) {
+                    foreach (array_diff_key($byDocument[$document],$group) as $other=>$_) {
+                        $group[$other] = true;
+                        $queue[] = $other;
+                    }
+                }
+            }
+            $points += array_fill_keys(array_keys($group),$basePoints/count($group));
         }
         return $points;
     }
@@ -937,6 +940,39 @@ final class AnalyticsService
             $dataEnd = $nextMonth;
         }
         $dataEndText = $dataEnd->format('Y-m-d');
+        $allocationJoin = '';
+        if ($rangeStart < $dataEndText) {
+            $calendarShares = $this->cargarAsignacionesCompartidas($vendorCodes, 1, $selectedYear,
+                [$rangeStart, $dataEndText], includeRelated: true);
+            $selected = array_fill_keys(array_map($this->sharedCodeKey(...), $vendorCodes), true);
+            $documents = [];
+            foreach ($calendarShares as $share) {
+                $folio = $this->sharedFolioKey($share['folio']);
+                $origin = trim((string)$share['codVendedorOrigen']);
+                $month = (int)str_replace('-', '', substr((string)$share['fecha'], 0, 7));
+                $percentage = (float)$share['porcentaje'];
+                if (($share['tipoDocumento'] ?? 'F') !== 'F' || !ctype_digit($folio) || $origin === '' || $percentage <= 0) continue;
+                $key = $this->sharedAllocationDocumentKey($share);
+                $documents[$key] ??= ['folio'=>(int)$folio,'origin'=>$origin,'month'=>$month,
+                    'retains'=>isset($selected[$this->sharedCodeKey($origin)]),'outgoing'=>0.0,'incoming'=>0.0];
+                $documents[$key]['outgoing'] += $percentage;
+                if (isset($selected[$this->sharedCodeKey($share['codVendedorDestino'])])) $documents[$key]['incoming'] += $percentage;
+            }
+            $values = [];
+            foreach ($documents as $document) {
+                if ($document['outgoing'] > 100.000001) throw new RuntimeException('Las participaciones de un documento superan el 100%.', 409);
+                $factor = ($document['incoming'] + ($document['retains'] ? max(0, 100 - $document['outgoing']) : 0)) / 100;
+                // Literales numéricos y hexadecimal para conservar el límite de parámetros de SQL Server.
+                $values[] = sprintf("(%d,CONVERT(varchar(64),0x%s),%d,%.12F)", $document['folio'],
+                    bin2hex($document['origin']), $document['month'], $factor);
+            }
+            if ($values) {
+                $allocationJoin = 'LEFT JOIN (VALUES ' . implode(',', $values) . ') AS a(Folio,Vendedor,Periodo,Factor)
+                    ON a.Folio=h.Folio AND a.Vendedor=LTRIM(RTRIM(h.CodVendedor))
+                    AND a.Periodo=YEAR(h.Fecha)*100+MONTH(h.Fecha)';
+                $participationExpression = "COALESCE(a.Factor, $participationExpression)";
+            }
+        }
         $fechaEvento = $this->ventasDiferidas?->fechaNuevoCalendario($userId,$vendorCodes,$this->clasificarFacturaDiferida(...)) ?? 'FechaPrimera';
         $stmt = $pool->prepare(
             "WITH ClientesAsignados AS (
@@ -961,6 +997,7 @@ final class AnalyticsService
                 INNER JOIN {$this->fuenteVentaComercial('[PRODIN].[softland].[iw_gmovi]',false)} m
                    ON m.NroInt = h.NroInt AND m.Tipo = h.Tipo
                 INNER JOIN ClientesAsignados ca ON ca.CodAux = LTRIM(RTRIM(h.CodAux))
+                 $allocationJoin
                 WHERE h.Tipo = 'F'
                   AND h.Estado <> 'A'
                   AND h.Fecha >= ?
@@ -1606,7 +1643,7 @@ final class AnalyticsService
         return round((1 - (abs($cobrado) / $base)) * 100, 2);
     }
 
-    private function fetchSharedMonthRows(array $vendCodes, int $mes, int $anio): array
+    private function fetchSharedMonthRows(array $vendCodes, int $mes, int $anio, ?array $assignments = null): array
     {
         $codes = $this->normalizeVendorCodes($vendCodes);
         if (!$codes) {
@@ -1617,16 +1654,19 @@ final class AnalyticsService
         foreach ($codes as $code) {
             $selected[$this->sharedCodeKey($code)] = true;
         }
+        if ($assignments === null) {
+            [$assignments] = $this->sharedMonthDetailAmounts($this->fetchSharedAssignments($codes, $mes, $anio, includeRelated: true));
+        }
         $rows = array_values(array_filter(
-            $this->fetchSharedAssignments($codes, $mes, $anio),
+            $assignments,
             fn(array $row): bool => isset($selected[$this->sharedCodeKey($row['codVendedorDestino'] ?? '')])
         ));
 
-        return array_map(static function (array $row): array {
+        return array_map(function (array $row): array {
             $monto = (float)($row['monto_asignado'] ?? 0);
             $montoReal = (float)($row['monto_real_asignado'] ?? $monto);
             $porcentaje = (float)($row['porcentaje'] ?? 0);
-            return [
+            return array_replace([
                 'Folio' => (int)($row['folio'] ?? 0),
                 'fecha_formato' => substr((string)($row['fecha'] ?? ''), 0, 10),
                 'cliente' => trim((string)($row['cliente'] ?? '')),
@@ -1641,8 +1681,53 @@ final class AnalyticsService
                 'es_compartido' => true,
                 'monto_asignado' => (int)round($monto),
                 'porcentaje_asignado' => $porcentaje,
-            ];
+            ], isset($row['detalle_monto']) ? [
+                'documento_compartido' => $this->sharedAllocationDocumentKey($row),
+                'monto' => $row['detalle_monto'],
+                'venta_real_folio' => $row['detalle_real'],
+                'venta_lista_folio' => $row['detalle_real'],
+                'TotLineaReal' => $row['detalle_real'],
+                'monto_asignado' => $row['detalle_monto'],
+            ] : []);
         }, $rows);
+    }
+
+    private function sharedMonthDetailAmounts(array $assignments): array
+    {
+        $groups = $retained = [];
+        foreach ($assignments as $index => $assignment) {
+            if ($this->isExplicitSharedAllocation($assignment)) {
+                $groups[$this->sharedAllocationDocumentKey($assignment)][$index] = $assignment;
+            }
+        }
+        foreach ($groups as $key => $group) {
+            uasort($group, fn(array $a, array $b): int =>
+                [$this->sharedCodeKey($a['codVendedorDestino']), $a['id'] ?? 0]
+                <=> [$this->sharedCodeKey($b['codVendedorDestino']), $b['id'] ?? 0]);
+            $document = reset($group);
+            $assigned = array_sum(array_column($group, 'porcentaje'));
+            if ($assigned > 100.000001) throw new RuntimeException('Las participaciones de un documento superan el 100%.', 409);
+            $portions = array_map(static fn(array $row): float => (float)$row['porcentaje'] / 100, $group);
+            $portions['origin'] = max(0.0, 1 - $assigned / 100);
+            foreach (['monto_neto' => 'detalle_monto', 'monto_real_documento' => 'detalle_real'] as $source => $target) {
+                $amount = (float)$document[$source];
+                $parts = $remainders = [];
+                foreach ($portions as $index => $portion) {
+                    $exact = abs($amount) * $portion;
+                    $parts[$index] = (int)floor($exact);
+                    $remainders[$index] = $exact - $parts[$index];
+                }
+                arsort($remainders, SORT_NUMERIC);
+                $difference = (int)round(abs($amount)) - array_sum($parts);
+                foreach (array_slice(array_keys($remainders), 0, $difference) as $index) $parts[$index]++;
+                foreach ($parts as $index => $value) {
+                    $value *= $amount < 0 ? -1 : 1;
+                    if ($index === 'origin') $retained[$key][$target] = $value;
+                    else $assignments[$index][$target] = $value;
+                }
+            }
+        }
+        return [$assignments, $retained];
     }
 
     public function sharedCodeKey(mixed $value): string
@@ -1663,9 +1748,9 @@ final class AnalyticsService
         return mb_strtoupper($folio);
     }
 
-    private function fetchSharedAssignments(array $vendCodes, int $mes, int $anio, ?array $rango = null): array
+    private function fetchSharedAssignments(array $vendCodes, int $mes, int $anio, ?array $rango = null, bool $includeRelated = false): array
     {
-        $assignments = $this->cargarAsignacionesCompartidas($vendCodes, $mes, $anio, $rango);
+        $assignments = $this->cargarAsignacionesCompartidas($vendCodes, $mes, $anio, $rango, $includeRelated);
         [$folios, $origins] = $this->referenciasCompartidas($assignments);
         if (!$folios || !$origins) return $assignments;
 
@@ -1673,7 +1758,7 @@ final class AnalyticsService
             $this->documentosCompartidos($folios, $origins, $mes, $anio, $rango));
     }
 
-    private function cargarAsignacionesCompartidas(array $vendCodes, int $mes, int $anio, ?array $rango): array
+    private function cargarAsignacionesCompartidas(array $vendCodes, int $mes, int $anio, ?array $rango, bool $includeRelated = false): array
     {
         $codes = $this->normalizeVendorCodes($vendCodes);
         if (!$codes) {
@@ -1682,6 +1767,17 @@ final class AnalyticsService
 
         $placeholders = implode(',', array_fill(0, count($codes), '?'));
         $periodFilter = $rango === null ? 'fc.mes = ? AND fc.anio = ?' : 'fc.fecha >= ? AND fc.fecha < ?';
+        $vendorFilter = "(TRIM(fc.cod_vendedor_principal) IN ($placeholders) OR TRIM(fc.cod_vendedor_compartido) IN ($placeholders))";
+        if ($includeRelated) {
+            $vendorFilter = "EXISTS (
+                SELECT 1 FROM factura_compartida related
+                WHERE related.folio = fc.folio AND related.anio = fc.anio AND related.mes = fc.mes
+                  AND TRIM(related.cod_vendedor_principal) = TRIM(fc.cod_vendedor_principal)
+                  AND related.rol = 'compartido'
+                  AND (TRIM(related.cod_vendedor_principal) IN ($placeholders)
+                       OR TRIM(related.cod_vendedor_compartido) IN ($placeholders))
+            )";
+        }
         $assignments = $this->db->fetchAll(
             "SELECT
                 fc.id,
@@ -1694,15 +1790,26 @@ final class AnalyticsService
                 TRIM(fc.cod_vendedor_principal) AS codVendedorOrigen,
                 TRIM(fc.cod_vendedor_compartido) AS codVendedorDestino
              FROM factura_compartida fc
-             WHERE (TRIM(fc.cod_vendedor_principal) IN ($placeholders)
-                    OR TRIM(fc.cod_vendedor_compartido) IN ($placeholders))
+              WHERE $vendorFilter
                AND $periodFilter
                AND fc.rol = 'compartido'
              ORDER BY fc.fecha DESC, fc.folio DESC, fc.id DESC",
             array_merge($codes, $codes, $rango ?? [$mes, $anio])
         );
-        return $this->asignacionesComerciales($assignments,$rango[0] ?? $this->monthStart($anio,$mes),
-            $rango[1] ?? (new DateTimeImmutable($this->monthStart($anio,$mes)))->modify('+1 month')->format('Y-m-d'),$codes);
+        $assignments = $this->asignacionesComerciales($assignments,$rango[0] ?? $this->monthStart($anio,$mes),
+            $rango[1] ?? (new DateTimeImmutable($this->monthStart($anio,$mes)))->modify('+1 month')->format('Y-m-d'),
+            $includeRelated ? null : $codes);
+        if (!$includeRelated) return $assignments;
+        $selected = array_fill_keys(array_map($this->sharedCodeKey(...), $codes), true);
+        $documents = [];
+        foreach ($assignments as $assignment) {
+            if (isset($selected[$this->sharedCodeKey($assignment['codVendedorOrigen'])])
+                || isset($selected[$this->sharedCodeKey($assignment['codVendedorDestino'])])) {
+                $documents[$this->sharedAllocationDocumentKey($assignment)] = true;
+            }
+        }
+        return array_values(array_filter($assignments, fn(array $assignment): bool =>
+            isset($documents[$this->sharedAllocationDocumentKey($assignment)])));
     }
 
     private function referenciasCompartidas(array $assignments): array
@@ -1791,18 +1898,28 @@ final class AnalyticsService
             ];
         }
 
+        $assignedPercentages = [];
         foreach ($assignments as &$assignment) {
-            if (isset($assignment['nroint_diferido'])) {
-                $assignment['monto_real_asignado'] = $assignment['monto_asignado'];
-                continue;
+            $allocationKey = $this->sharedAllocationDocumentKey($assignment);
+            $percentage = (float)($assignment['porcentaje'] ?? 0);
+            $assignedPercentages[$allocationKey] = ($assignedPercentages[$allocationKey] ?? 0) + max(0, $percentage);
+            if ($assignedPercentages[$allocationKey] > 100.000001) {
+                throw new RuntimeException('Las participaciones de un documento superan el 100%.', 409);
             }
             $key = $this->sharedCodeKey($assignment['codVendedorOrigen'] ?? '') . '|' . $this->sharedFolioKey($assignment['folio'] ?? '');
             $document = $documents[$key] ?? null;
+            if (isset($assignment['nroint_diferido'])) {
+                // Las NC diferidas conservan su valorización de ajuste según el saldo congelado.
+                $assignment['monto_real_documento'] = ($assignment['tipoDocumento'] === 'F' ? ($document['ventaReal'] ?? null) : null)
+                    ?? $assignment['monto_neto'];
+                $assignment['monto_real_asignado'] = $assignment['monto_real_documento'] * (float)$assignment['porcentaje'] / 100;
+                continue;
+            }
             if ($document === null) {
                 $assignment['monto_real_asignado'] = (float)($assignment['monto_asignado'] ?? 0);
                 continue;
             }
-            $percentage = max(0.0, min(100.0, (float)($assignment['porcentaje'] ?? 0))) / 100;
+            $percentage = max(0.0, $percentage) / 100;
             $assignment['monto_neto'] = $document['venta'];
             $assignment['monto_asignado'] = $document['venta'] * $percentage;
             $assignment['tipoDocumento'] = $document['tipo'];
@@ -1987,16 +2104,24 @@ final class AnalyticsService
             $selected[$this->sharedCodeKey($code)] = true;
         }
         $sharedDelta = 0.0;
+        $restoredDocuments = [];
         foreach ($assignments as $assignment) {
             $originKey = $this->sharedCodeKey($assignment['codVendedorOrigen'] ?? '');
             $destinationKey = $this->sharedCodeKey($assignment['codVendedorDestino'] ?? '');
             $amount = (float)($assignment['monto_asignado'] ?? 0);
-            $originType = $this->vendorCodeType($assignment['codVendedorOrigen'] ?? '', $codeTypeMap);
-            $outgoing = $this->sharedOutgoingAmount($amount, $originType);
-            $delta = $teamTypes === null
-                ? (isset($selected[$destinationKey]) ? $amount : 0.0) - (isset($selected[$originKey]) ? $outgoing : 0.0)
-                : $amount * count($teamTypes[$destinationKey] ?? []) - array_sum(array_map(
-                    fn(string $type): float => $this->sharedOutgoingAmount($amount, $type), $teamTypes[$originKey] ?? []));
+            $originTypes = $teamTypes !== null ? ($teamTypes[$originKey] ?? [])
+                : (isset($selected[$originKey]) ? [$this->vendorCodeType($assignment['codVendedorOrigen'], $codeTypeMap)] : []);
+            $receivers = $teamTypes !== null ? count($teamTypes[$destinationKey] ?? []) : (int)isset($selected[$destinationKey]);
+            $delta = $amount * $receivers;
+            $explicit = $this->isExplicitSharedAllocation($assignment);
+            $allocationKey = $this->sharedAllocationDocumentKey($assignment);
+            foreach ($originTypes as $type) {
+                $delta -= $this->sharedOutgoingAmount($amount, $type, $explicit);
+                if ($explicit && !isset($restoredDocuments[$allocationKey])) {
+                    $delta += (float)$assignment['monto_neto'] * (1 - $this->vendorCodeParticipationFactor($type));
+                }
+            }
+            if ($explicit) $restoredDocuments[$allocationKey] = true;
             if (abs($delta) < 0.000001) {
                 continue;
             }
@@ -2136,6 +2261,7 @@ final class AnalyticsService
     private function sharedVendorBalancesFromAssignments(array $codes, array $assignments): array
     {
         $balances = [];
+        $restoredDocuments = [];
 
         $selected = [];
         foreach ($codes as $code) {
@@ -2159,6 +2285,14 @@ final class AnalyticsService
                 $balances[$key][$direction] = ($balances[$key][$direction] ?? 0.0) + $saleAmount;
                 $balances[$key][$direction . '_real'] = ($balances[$key][$direction . '_real'] ?? 0.0) + $realAmount;
                 $balances[$key][$direction . '_folios'][$folioKey] = true;
+                if ($direction !== 'outgoing' || !$this->isExplicitSharedAllocation($assignment)) continue;
+                $balances[$key]['explicit_outgoing'] = ($balances[$key]['explicit_outgoing'] ?? 0.0) + $saleAmount;
+                $balances[$key]['explicit_outgoing_real'] = ($balances[$key]['explicit_outgoing_real'] ?? 0.0) + $realAmount;
+                $document = $this->sharedAllocationDocumentKey($assignment);
+                if (isset($restoredDocuments[$document])) continue;
+                $restoredDocuments[$document] = true;
+                $balances[$key]['explicit_base'] = ($balances[$key]['explicit_base'] ?? 0.0) + (float)$assignment['monto_neto'];
+                $balances[$key]['explicit_base_real'] = ($balances[$key]['explicit_base_real'] ?? 0.0) + (float)$assignment['monto_real_documento'];
             }
         }
         foreach ($balances as &$balance) {
@@ -2168,6 +2302,34 @@ final class AnalyticsService
         unset($balance);
 
         return $balances;
+    }
+
+    private function isExplicitSharedAllocation(array $assignment): bool
+    {
+        return isset($assignment['monto_real_documento']) && (float)($assignment['porcentaje'] ?? 0) > 0;
+    }
+
+    private function sharedAllocationDocumentKey(array $assignment): string
+    {
+        return implode('|', [
+            $this->sharedCodeKey($assignment['codVendedorOrigen'] ?? ''),
+            $this->sharedFolioKey($assignment['folio'] ?? ''),
+            $assignment['tipoDocumento'] ?? 'F',
+            substr((string)($assignment['fecha'] ?? ''), 0, 7),
+        ]);
+    }
+
+    private function sharedOriginAdjustment(array $balance, string $type): array
+    {
+        $restore = 1.0 - $this->vendorCodeParticipationFactor($type);
+        $explicit = (float)($balance['explicit_outgoing'] ?? 0);
+        $explicitReal = (float)($balance['explicit_outgoing_real'] ?? 0);
+        return [
+            $restore * (float)($balance['explicit_base'] ?? 0),
+            $restore * (float)($balance['explicit_base_real'] ?? 0),
+            $explicit + $this->sharedOutgoingAmount(($balance['outgoing'] ?? 0) - $explicit, $type),
+            $explicitReal + $this->sharedOutgoingAmount(($balance['outgoing_real'] ?? $balance['outgoing'] ?? 0) - $explicitReal, $type),
+        ];
     }
 
     private function fetchSharedMonthlyBalances(array $vendCodes, int $anio, array $codeTypeMap = []): array
@@ -2182,8 +2344,8 @@ final class AnalyticsService
             $monthBalance = 0.0;
             foreach ($this->fetchSharedVendorBalances($codes, $mes, $anio) as $balance) {
                 $type = $this->vendorCodeType($balance['codigo'] ?? '', $codeTypeMap);
-                $monthBalance += (float)($balance['incoming'] ?? 0)
-                    - $this->sharedOutgoingAmount($balance['outgoing'] ?? 0, $type);
+                [$base, , $outgoing] = $this->sharedOriginAdjustment($balance, $type);
+                $monthBalance += (float)($balance['incoming'] ?? 0) + $base - $outgoing;
             }
             $balances[$mes] = $monthBalance;
         }
@@ -2248,17 +2410,15 @@ final class AnalyticsService
             $type = $byCode[$key]['tipoCodigo'] ?? '';
             $incoming = (float)($balance['incoming'] ?? 0);
             $incomingReal = (float)($balance['incoming_real'] ?? $balance['incoming'] ?? 0);
-            $outgoing = $this->sharedOutgoingAmount($balance['outgoing'] ?? 0, $type);
-            $outgoingReal = $this->sharedOutgoingAmount(
-                $balance['outgoing_real'] ?? $balance['outgoing'] ?? 0,
-                $type
-            );
+            [$base, $baseReal, $outgoing, $outgoingReal] = $this->sharedOriginAdjustment($balance, $type);
+            $byCode[$key]['ventaBaseAtribuida'] += $base;
+            $byCode[$key]['ventaRealBaseAtribuida'] += $baseReal;
             $byCode[$key]['ventaCompartidaRecibida'] += $incoming;
             $byCode[$key]['ventaRealCompartidaRecibida'] += $incomingReal;
             $byCode[$key]['ventaCompartidaEntregada'] += $outgoing;
             $byCode[$key]['ventaRealCompartidaEntregada'] += $outgoingReal;
-            $byCode[$key]['venta'] += $incoming - $outgoing;
-            $byCode[$key]['ventaReal'] += $incomingReal - $outgoingReal;
+            $byCode[$key]['venta'] += $base + $incoming - $outgoing;
+            $byCode[$key]['ventaReal'] += $baseReal + $incomingReal - $outgoingReal;
         }
 
         return array_values($byCode);
@@ -2703,12 +2863,21 @@ final class AnalyticsService
         foreach ($rows as $row) {
             $folio = trim((string)($row['Folio'] ?? $row['folio'] ?? ''));
             $tipo = trim((string)($row['Tipo'] ?? $row['tipo'] ?? 'F'));
-            $key = $tipo . '|' . $folio;
-            if ($folio === '' || isset($seen[$key])) {
+            $key = $row['documento_compartido'] ?? ($tipo . '|' . $folio);
+            if ($folio === '') continue;
+            if (isset($seen[$key])) {
+                if (isset($row['documento_compartido'])) {
+                    $existing = &$unique[$seen[$key]];
+                    foreach (['monto','venta_real_folio','venta_lista_folio','TotLineaReal','monto_asignado','porcentaje_asignado'] as $field) {
+                        if (isset($row[$field])) $existing[$field] = ($existing[$field] ?? 0) + $row[$field];
+                    }
+                    $existing['pct_descuento'] = $this->discountPercent($existing['venta_lista_folio'], $existing['monto']);
+                    unset($existing);
+                }
                 continue;
             }
 
-            $seen[$key] = true;
+            $seen[$key] = count($unique);
             $unique[] = $row;
         }
 
@@ -3114,14 +3283,10 @@ final class AnalyticsService
             $incomingReal = (float)($balance['incoming_real'] ?? $incoming);
             $incomingFolios = (int)($balance['incoming_folios'] ?? 0);
             $type = $row['tipoCodigo'] ?? '';
-            $outgoing = $this->sharedOutgoingAmount($balance['outgoing'] ?? 0, $type);
-            $outgoingReal = $this->sharedOutgoingAmount(
-                $balance['outgoing_real'] ?? $balance['outgoing'] ?? 0,
-                $type
-            );
+            [$base, $baseReal, $outgoing, $outgoingReal] = $this->sharedOriginAdjustment($balance, $type);
             $outgoingFolios = (int)$this->sharedOutgoingAmount($balance['outgoing_folios'] ?? 0, $type);
-            $ajuste = ($separarAsignadas ? 0.0 : $incoming) - $outgoing;
-            $ajusteReal = ($separarAsignadas ? 0.0 : $incomingReal) - $outgoingReal;
+            $ajuste = $base + ($separarAsignadas ? 0.0 : $incoming) - $outgoing;
+            $ajusteReal = $baseReal + ($separarAsignadas ? 0.0 : $incomingReal) - $outgoingReal;
             $ajusteFolios = ($separarAsignadas ? 0 : $incomingFolios) - $outgoingFolios;
             $ventasAsignadas += $incoming;
             $ventaRealAsignada += $incomingReal;
@@ -3143,14 +3308,10 @@ final class AnalyticsService
             $incomingReal = (float)($balance['incoming_real'] ?? $incoming);
             $incomingFolios = (int)($balance['incoming_folios'] ?? 0);
             $type = $this->vendorCodeType($codigo, $codeTypeMap);
-            $outgoing = $this->sharedOutgoingAmount($balance['outgoing'] ?? 0, $type);
-            $outgoingReal = $this->sharedOutgoingAmount(
-                $balance['outgoing_real'] ?? $balance['outgoing'] ?? 0,
-                $type
-            );
+            [$base, $baseReal, $outgoing, $outgoingReal] = $this->sharedOriginAdjustment($balance, $type);
             $outgoingFolios = (int)$this->sharedOutgoingAmount($balance['outgoing_folios'] ?? 0, $type);
-            $ajuste = ($separarAsignadas ? 0.0 : $incoming) - $outgoing;
-            $ajusteReal = ($separarAsignadas ? 0.0 : $incomingReal) - $outgoingReal;
+            $ajuste = $base + ($separarAsignadas ? 0.0 : $incoming) - $outgoing;
+            $ajusteReal = $baseReal + ($separarAsignadas ? 0.0 : $incomingReal) - $outgoingReal;
             $ajusteFolios = ($separarAsignadas ? 0 : $incomingFolios) - $outgoingFolios;
             $ventasAsignadas += $incoming;
             $ventaRealAsignada += $incomingReal;
@@ -3218,7 +3379,10 @@ final class AnalyticsService
         $periodo = $this->monthYear($query);
         $selected = array_fill_keys(array_map([$this, 'sharedCodeKey'], $codes), true);
         $grouped = [];
-        foreach ($this->fetchSharedAssignments($codes, $periodo['mes'], $periodo['anio']) as $assignment) {
+        [$assignments] = $this->sharedMonthDetailAmounts(
+            $this->fetchSharedAssignments($codes, $periodo['mes'], $periodo['anio'], includeRelated: true)
+        );
+        foreach ($assignments as $assignment) {
             $destinationKey = $this->sharedCodeKey($assignment['codVendedorDestino'] ?? '');
             if (!isset($selected[$destinationKey])) {
                 continue;
@@ -3230,7 +3394,7 @@ final class AnalyticsService
             $grouped[$originKey]['NombreAsignador'] = $this->getVendorName($origin);
             $grouped[$originKey]['folios'][$folioKey] = true;
             $grouped[$originKey]['MontoAsignado'] = ($grouped[$originKey]['MontoAsignado'] ?? 0.0)
-                + (float)($assignment['monto_asignado'] ?? 0);
+                + (float)($assignment['detalle_monto'] ?? $assignment['monto_asignado'] ?? 0);
         }
 
         $rows = array_values(array_map(static fn(array $row): array => [
@@ -3266,7 +3430,10 @@ final class AnalyticsService
         $periodo = $this->monthYear($query);
         $selected = array_fill_keys(array_map([$this, 'sharedCodeKey'], $codes), true);
         $rows = [];
-        foreach ($this->fetchSharedAssignments($codes, $periodo['mes'], $periodo['anio']) as $assignment) {
+        [$assignments] = $this->sharedMonthDetailAmounts(
+            $this->fetchSharedAssignments($codes, $periodo['mes'], $periodo['anio'], includeRelated: true)
+        );
+        foreach ($assignments as $assignment) {
             $origin = trim((string)($assignment['codVendedorOrigen'] ?? ''));
             if (!isset($selected[$this->sharedCodeKey($origin)])) {
                 continue;
@@ -3282,7 +3449,7 @@ final class AnalyticsService
                 'CodigoAsignado' => $destination,
                 'NombreAsignado' => $this->getVendorName($destination),
                 'porcentaje' => (float)($assignment['porcentaje'] ?? 0),
-                'MontoAsignado' => (float)($assignment['monto_asignado'] ?? 0),
+                'MontoAsignado' => (float)($assignment['detalle_monto'] ?? $assignment['monto_asignado'] ?? 0),
             ];
         }
 
@@ -3312,6 +3479,9 @@ final class AnalyticsService
             return ['ok' => true, 'ventas' => []];
         }
 
+        [$assignments, $retained] = $this->sharedMonthDetailAmounts(
+            $this->fetchSharedAssignments($vendCodes, $mes, $anio, includeRelated: true)
+        );
         $pool = $this->softland();
         $saleExpression = $this->commercialAmountSql('enc.Tipo', 'm.TotLinea');
         $realExpression = $this->commercialAmountSql('enc.Tipo', 'm.CantFacturada * ISNULL(t.PrecioVta, 0)');
@@ -3356,6 +3526,14 @@ final class AnalyticsService
             $factor = $this->vendorCodeParticipationFactor($type);
             $monto = $this->asFloat($row['monto'] ?? 0) * $factor;
             $lista = $this->asFloat($row['venta_lista_folio'] ?? 0) * $factor;
+            $allocationKey = $this->sharedAllocationDocumentKey([
+                'codVendedorOrigen' => $code, 'folio' => $row['Folio'],
+                'tipoDocumento' => trim((string)$row['Tipo']), 'fecha' => $row['fecha_formato'],
+            ]);
+            if (isset($retained[$allocationKey])) {
+                $monto = $retained[$allocationKey]['detalle_monto'];
+                $lista = $retained[$allocationKey]['detalle_real'];
+            }
             $deferred = $this->ventasDiferidas?->documento((int)($row['NroInt'] ?? 0),(string)($row['Tipo'] ?? ''));
             $ventas[] = [
                 'Folio' => (int)($row['Folio'] ?? 0),
@@ -3371,7 +3549,7 @@ final class AnalyticsService
                 'TotLineaReal' => (int)round($lista),
                 'pct_descuento' => $this->discountPercent($lista, $monto),
                 'es_compartido' => false,
-            ] + ($deferred ? [
+            ] + (isset($retained[$allocationKey]) ? ['documento_compartido' => $allocationKey] : []) + ($deferred ? [
                 'NroInt'=>abs((int)$row['NroInt']),'fecha_original'=>$deferred['fecha_original'],
                 'vendedor_original'=>$deferred['vendedor_codigo'],
                 'reconocimiento_diferido'=>$this->sharedCodeKey($code) !== '1',
@@ -3379,11 +3557,13 @@ final class AnalyticsService
         }
 
         if ($includeCompartidas) {
-            $ventas = array_merge($ventas, $this->fetchSharedMonthRows($vendCodes, $mes, $anio));
+            $ventas = array_merge($ventas, $this->fetchSharedMonthRows($vendCodes, $mes, $anio, $assignments));
             $ventas = $this->uniqueMonthRows($ventas);
             $ventas = $this->sortMonthSalesRows($ventas);
         }
 
+        foreach ($ventas as &$venta) unset($venta['documento_compartido']);
+        unset($venta);
         return ['ok' => true, 'ventas' => $ventas];
     }
 

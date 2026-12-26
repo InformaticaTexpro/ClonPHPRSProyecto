@@ -51,24 +51,25 @@ $tests = [
     ['round-114-5', ConcursoReglasMeta::evaluate(1000, 1145)['cumplimiento'], 115],
 ];
 
-$splitTypeCNew = AnalyticsService::splitSharedTypeCClientPoints([
-    1 => ['typeC' => true, 'shared' => true, 'weight' => 0.5],
-    2 => ['typeC' => true, 'shared' => true, 'weight' => 0.5],
+$splitTypeCNew = AnalyticsService::splitSharedClientPoints([
+    1 => ['foliosCompartidos' => ['F|1' => true]],
+    2 => ['foliosCompartidos' => ['F|1' => true]],
 ], 5.0);
-$splitTypeCRecovered = AnalyticsService::splitSharedTypeCClientPoints([
-    1 => ['typeC' => true, 'shared' => true, 'weight' => 0.5],
-    2 => ['typeC' => true, 'shared' => true, 'weight' => 0.5],
+$splitTypeCRecovered = AnalyticsService::splitSharedClientPoints([
+    1 => ['foliosCompartidos' => ['F|1' => true]],
+    2 => ['foliosCompartidos' => ['F|1' => true]],
 ], 3.0);
-$directTypeC = AnalyticsService::splitSharedTypeCClientPoints([
-    1 => ['typeC' => true, 'shared' => false, 'weight' => 1.0],
+$directTypeC = AnalyticsService::splitSharedClientPoints([
+    1 => ['foliosCompartidos' => []],
 ], 5.0);
-$otherTypes = AnalyticsService::splitSharedTypeCClientPoints([
-    1 => ['typeC' => false, 'shared' => true, 'weight' => 0.5],
-    2 => ['typeC' => false, 'shared' => true, 'weight' => 0.5],
+$otherTypes = AnalyticsService::splitSharedClientPoints([
+    1 => ['foliosCompartidos' => ['F|1' => true, 'F|2' => true]],
+    2 => ['foliosCompartidos' => ['F|1' => true]],
+    3 => ['foliosCompartidos' => []],
 ], 5.0);
-$sharedTypeCWithOther = AnalyticsService::splitSharedTypeCClientPoints([
-    23 => ['typeC' => true, 'shared' => true, 'weight' => 0.5],
-    99 => ['typeC' => false, 'shared' => true, 'weight' => 0.5],
+$sharedTypeCWithOther = AnalyticsService::splitSharedClientPoints([
+    23 => ['foliosCompartidos' => ['F|1' => true]],
+    99 => ['foliosCompartidos' => ['F|1' => true]],
 ], 3.0);
 
 $tests = array_merge($tests, [
@@ -79,8 +80,9 @@ $tests = array_merge($tests, [
     ['split-c-recuperado-v2', $splitTypeCRecovered[2] ?? null, 1.5],
     ['split-c-recuperado-total', array_sum($splitTypeCRecovered), 3.0],
     ['split-c-directo', $directTypeC[1] ?? null, 5.0],
-    ['split-otros-tipos-sin-cambio-v1', $otherTypes[1] ?? null, 5.0],
-    ['split-otros-tipos-sin-cambio-v2', $otherTypes[2] ?? null, 5.0],
+    ['split-sin-ponderar-folios-v1', $otherTypes[1] ?? null, 2.5],
+    ['split-sin-ponderar-folios-v2', $otherTypes[2] ?? null, 2.5],
+    ['split-venta-independiente', $otherTypes[3] ?? null, 5.0],
     ['split-c-con-vendedor-p-c', $sharedTypeCWithOther[23] ?? null, 1.5],
     ['split-c-con-vendedor-p-p', $sharedTypeCWithOther[99] ?? null, 1.5],
     ['split-c-con-vendedor-p-total', array_sum($sharedTypeCWithOther), 3.0],
@@ -127,13 +129,86 @@ class Database
     public function softlandAvailable(): bool { return true; }
 }
 
+// Folio de aceptación: la fuente y las asignaciones son dobles en memoria.
+$folio = ['folio'=>382286,'fecha'=>'2026-12-05','codVendedorOrigen'=>'8479','tipoDocumento'=>'F'];
+$source = [['codigoOrigen'=>'8479','folio'=>382286,'tipoDocumento'=>'F',
+    'ventaDocumento'=>314160,'ventaRealDocumento'=>400000]];
+$valueShares = new ReflectionMethod(AnalyticsService::class, 'valorarAsignacionesCompartidas');
+$vendorBalances = new ReflectionMethod(AnalyticsService::class, 'sharedVendorBalancesFromAssignments');
+$detailAmounts = new ReflectionMethod(AnalyticsService::class, 'sharedMonthDetailAmounts');
+$service = new AnalyticsService(new Database(new ConcursoClientPDO([]), []));
+$owners = [8479=>[1=>true],454=>[2=>true],27=>[3=>true],777=>[4=>true],455=>[2=>true]];
+$types = [1=>[8479=>'C'],2=>[454=>'P',455=>'C'],3=>[27=>'P'],4=>[777=>'P']];
+foreach ([
+    'directa-c'=>[[],[157080,0,0,0]],
+    'mitades'=>[[454=>50],[157080,157080,0,0]],
+    '70-30'=>[[454=>70],[94248,219912,0,0]],
+    'anterior'=>[[454=>33,27=>34],[103673,103673,106814,0]],
+    'ajustada'=>[[454=>50,27=>34],[50266,157080,106814,0]],
+    'cien'=>[[454=>100,27=>0],[0,314160,0,0]],
+    'cuatro'=>[[454=>50,27=>25,777=>20],[15708,157080,78540,62832]],
+    'dos-codigos-mismo-usuario'=>[[454=>25,455=>25,27=>34],[50266,157080,106814,0]],
+] as $case => [$distribution,$expected]) {
+    $assignments = $clientShares = [];
+    foreach ($distribution as $code=>$percent) {
+        $assignments[] = $folio + ['codVendedorDestino'=>(string)$code,'porcentaje'=>$percent];
+        $clientShares[] = ['destino'=>(string)$code,'porcentaje'=>$percent];
+    }
+    $valued = $valueShares->invoke($service,$assignments,$source);
+    $balances = $vendorBalances->invoke($service,array_keys($owners),$valued);
+    $rows = $service->applySharedSalesToVendorRows(
+        [['codigoVendedor'=>'8479','venta'=>314160,'ventaReal'=>400000]],12,2026,[],[8479=>'C'],null,$balances
+    );
+    $amounts = $real = [1=>0.,2=>0.,3=>0.,4=>0.];
+    foreach ($rows as $row) {
+        $id = array_key_first($owners[(int)$row['codigoVendedor']]);
+        $amounts[$id] += $row['venta'];
+        $real[$id] += $row['ventaReal'];
+    }
+    $document = ['codigoVendedor'=>'8479','original'=>314160];
+    $attributed = $service->clientDocumentAttributions($document,$owners,$types,$clientShares);
+    foreach ($amounts as $id=>$amount) {
+        $tests[] = ["382286-$case-$id-neto", (int)round($amount), $expected[$id - 1]];
+        $tests[] = ["382286-$case-$id-atribucion-clientes", $attributed[$id]['amount'] ?? 0.0, $amount];
+        if ($real[$id] > 0) $tests[] = ["382286-$case-$id-descuento", round((1 - $amount/$real[$id])*100,2), 21.46];
+    }
+    $tests[] = ["382286-$case-conservacion-neto", array_sum($amounts), $distribution ? 314160 : 157080];
+    $tests[] = ["382286-$case-conservacion-lista", array_sum($real), $distribution ? 400000 : 200000];
+    if ($distribution) {
+        [$detail,$retained] = $detailAmounts->invoke($service,$valued);
+        $originalDetail = reset($retained);
+        $detailByOwner = [1=>$originalDetail['detalle_monto'],2=>0,3=>0,4=>0];
+        foreach ($detail as $row) {
+            $id = array_key_first($owners[(int)$row['codVendedorDestino']]);
+            $detailByOwner[$id] += $row['detalle_monto'] ?? 0;
+        }
+        $tests[] = ["382286-$case-detalle", array_values($detailByOwner), $expected];
+        $tests[] = ["382286-$case-detalle-conservacion", array_sum($detailByOwner), 314160];
+        $tests[] = ["382286-$case-detalle-conservacion-lista", $originalDetail['detalle_real'] + array_sum(array_column($detail,'detalle_real')), 400000];
+        if (in_array($case,['anterior','ajustada','cuatro'],true)) {
+            $participants = array_map(static fn(array $row): array => ['foliosCompartidos'=>['F|382286'=>true]],$attributed);
+            foreach ([5.0,3.0] as $base) {
+                $points = AnalyticsService::splitSharedClientPoints($participants,$base);
+                foreach ($points as $id=>$value) $tests[] = ["382286-$case-$id-$base-puntos", $value, $base / count($participants)];
+                $tests[] = ["382286-$case-$base-suma-puntos", array_sum($points), $base];
+            }
+        }
+    }
+}
+$assignments = array_map(static fn(int $code): array => $folio + ['codVendedorDestino'=>(string)$code,'porcentaje'=>[454=>50,27=>50][$code]], [454,27]);
+$onePeso = $valueShares->invoke($service,$assignments,[array_replace($source[0],['ventaDocumento'=>1,'ventaRealDocumento'=>1])]);
+[$rounded,$origin] = $detailAmounts->invoke($service,$onePeso);
+$tests[] = ['redondeo-asignacion-total-no-excede-un-peso',array_sum(array_column($rounded,'detalle_monto')),1];
+$tests[] = ['redondeo-asignacion-total-original-cero',reset($origin)['detalle_monto'],0];
+
 foreach ([
     ['carol-compartida', 241536, true, 'C', true, 120768, 1.5, false],
     ['compartida-bajo-minimo', 199999, true, 'C', false, 99999.5, 0, false],
+    ['compartida-minimo-inclusivo-p', 200000, true, 'P', true, 100000, 1.5, false],
     ['directa-califica', 241536, false, 'P', true, 241536, 3, false],
     ['directa-bajo-minimo', 199999, false, 'P', false, 199999, 0, false],
     ['directa-c-conserva-atribucion', 241536, false, 'C', false, 120768, 0, false],
-    ['documento-no-duplicado-para-minimo', 110000, true, 'C', false, 110000, 0, true],
+    ['documento-no-duplicado-para-minimo', 110000, true, 'C', false, 55000, 0, true],
 ] as [$case, $original, $sharedSale, $type, $qualifies, $attributed, $points, $duplicate]) {
     $relations = [
         ['usuarioId' => 1, 'codigoAsociado' => '479', 'tipo' => $type],
@@ -255,8 +330,7 @@ foreach ([
         'porcentaje' => $percentage, 'origen' => '630', 'destino' => '454']];
     $expectedUsers = $percentage !== null ? [1, 2] : (in_array('630', $assignedCodes, true) ? [1] : []);
     $qualifies = $original >= 200000;
-    $originFactor = $originType === 'C' ? .5 : 1.0;
-    $weights = $percentage === null ? $originFactor : $originFactor + $percentage / 100;
+    $originFactor = $percentage === null ? ($originType === 'C' ? .5 : 1.0) : (100 - $percentage) / 100;
     foreach ([null, 1, 2, 3] as $user) {
         $pdo = new ConcursoClientPDO([
             [['clienteCodigo' => 'AR', 'cliente' => 'A & R SPA', 'primera' => '2026-10-05', 'ultimaPrevia' => null]],
@@ -275,7 +349,7 @@ foreach ([
         foreach ($visible as $id) {
             $row = array_values(array_filter($rows, static fn(array $r): bool => $r['usuarioId'] === $id))[0] ?? [];
             $factor = $id === 1 ? $originFactor : $percentage / 100;
-            $points = $qualifies ? 5 * $factor / $weights : 0;
+            $points = $qualifies ? 5 / count($expectedUsers) : 0;
             $tests[] = ["$case-$scope-$id-venta", $row['ventaMes'] ?? -1, $original * $factor];
             $tests[] = ["$case-$scope-$id-califica", $row['califica'] ?? null, $qualifies];
             $tests[] = ["$case-$scope-$id-puntos", $row['puntos'] ?? -1, $points];
