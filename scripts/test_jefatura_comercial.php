@@ -484,7 +484,7 @@ try {
         $negative=$get('/dashboard',['desde'=>'2026-01-31','hasta'=>'2026-01-31'])['empresa'];
         $expect([$negative['ventaEmpresa'],$negative['ventaEquipoAtribuida'],$negative['ventaFisicaEquipo'],
             $negative['ventaFisicaFueraEquipo'],$negative['coberturaFisicaEquipo']],
-            [200.0,300.0,200.0,0.0,100.0],'Las compartidas internas cambian Mi Equipo sin cambiar los importes físicos ni la cobertura');
+            [200.0,200.0,200.0,0.0,100.0],'La asignación interna completa conserva la venta atribuida, la física y la cobertura');
         $formerPeriod=['desde'=>'2026-02-10','hasta'=>'2026-02-10'];
         $beforeRemoval=$service->route(array_replace($actor,['id'=>7]),'GET','/dashboard',$formerPeriod)['empresa'];
         $pdo->exec('UPDATE jefatura_comercial_supervision SET activo=0 WHERE supervisor_usuario_id=7 AND vendedor_usuario_id=4');
@@ -588,7 +588,7 @@ try {
     $expect([$a['meta'],$a['meses']['2026-01']['meta'],$a['meses']['2026-02']['meta'],$b['meta']],[220.0,120.0,100.0,null],'Meta mensual prioritaria, anual completa y ausencia');
     $expect(array_column($dashboard['meses'],'parcial'),[true,true],'Se identifican meses parciales');
     $expect([$a['venta'],$a['ventaBaseAtribuida'],$a['ventaCompartidaEntregada'],$b['venta'],$b['ventaCompartidaRecibida']],
-        [-130.0,420.0,549.5,650.0,649.5],'El KPI conserva F/D/N, P/C y compartidas históricas del Dashboard de Ventas');
+        [-130.0,520.0,649.5,650.0,649.5],'El KPI compensa la base C del folio compartido y registra toda la entrega');
     $expect($dashboard['total']['venta'],520.0,'La transferencia del folio 4 no aumenta la venta del equipo');
     foreach (['cliente','producto'] as $type) {
         $expect($dashboard['rankings'][$type]['universo'],520.0,'Ranking reconcilia la atribución para '.$type);

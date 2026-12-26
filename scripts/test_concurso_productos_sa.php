@@ -92,6 +92,24 @@ foreach (['QUIMICOS','ACCESORIOS','TRAT_AGUA','AEROSOLES','OTROS'] as $category)
 }
 $check(count($seen)===8, 'Ningún producto perdido');
 
+$attribution = new ReflectionMethod($service, 'atribuir');
+$sharedSource = [
+    'relaciones'=>[
+        ['usuarioId'=>1,'codigoPrincipal'=>'V1','vendedor'=>'Origen','codigoAsociado'=>'V1','claveCompartida'=>'V1','tipo'=>'C'],
+        ['usuarioId'=>2,'codigoPrincipal'=>'V2','vendedor'=>'Receptor','codigoAsociado'=>'V2','claveCompartida'=>'V2','tipo'=>'P'],
+    ],
+    'catalogo'=>['Q'=>'QUIMICOS'],
+    'ventas'=>[['documentoClave'=>'12|V1|382286','codigoVendedor'=>'V1','original'=>314160,'cuentaCategoria'=>'Q','mes'=>12]],
+    'asignaciones'=>[['documentoClave'=>'12|V1|382286','codVendedorOrigen'=>'V1','origenClave'=>'V1','destinoClave'=>'V2',
+        'monto_asignado'=>219912,'porcentaje'=>70,'folio'=>382286]],
+];
+[, $historical] = $attribution->invoke($service,$sharedSource,'2026-12',null,null,[],false);
+[, $live] = $attribution->invoke($service,$sharedSource,'2026-12',null,null,[],true);
+$check([$historical[1]['TRAT_AGUA'][12],$historical[2]['TRAT_AGUA'][12]] === [15708000,21991200],
+    'El modo de base histórica conserva el cálculo C anterior');
+$check([$live[1]['TRAT_AGUA'][12],$live[2]['TRAT_AGUA'][12]] === [9424800,21991200],
+    'Los productos del mes vigente conservan el total con una entrega del 70%');
+
 // Reproducir la mezcla de tab+SA con otros productos en la misma cuenta/factura.
 // Solo se modifica la fixture SQLite en memoria y se revierte al terminar.
 $fixture=$db->softland();

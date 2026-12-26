@@ -136,14 +136,14 @@ trait SharedServiceHelpers
         return '';
     }
 
-    protected function vendorCodeParticipationFactor(mixed $type): float
+    protected function vendorCodeParticipationFactor(mixed $type, bool $explicit = false): float
     {
-        return strtoupper(trim((string)$type)) === 'C' ? 0.5 : 1.0;
+        return !$explicit && strtoupper(trim((string)$type)) === 'C' ? 0.5 : 1.0;
     }
 
-    protected function sharedOutgoingAmount(mixed $amount, mixed $vendorCodeType): float
+    protected function sharedOutgoingAmount(mixed $amount, mixed $vendorCodeType, bool $explicit = false): float
     {
-        return $this->vendorCodeParticipationFactor($vendorCodeType) < 1.0 ? 0.0 : (float)$amount;
+        return $this->vendorCodeParticipationFactor($vendorCodeType, $explicit) < 1.0 ? 0.0 : (float)$amount;
     }
 
     protected function vendorCodes(array $payload): array

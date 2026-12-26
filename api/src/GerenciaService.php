@@ -295,18 +295,18 @@ final class GerenciaService
         $productDetails = [];
         $calculator = new ConcursoPromediosService($this->db, $this->analytics);
         if ($detalleCierre) {
-            foreach ($calculator->calcularDetalleLote($periodo, array_keys($vendors)) as $id => $categories) {
+            foreach ($calculator->calcularDetalleLote($periodo, array_keys($vendors), atribucionVigente: true) as $id => $categories) {
                 foreach ($categories as $category => $detail) {
                     $monthly[$id][$category] = (float)$detail['total'];
                     $productDetails[$id][$category] = $detail['documentos'];
                 }
             }
         } elseif ($selectedUser === null) {
-            $sales = $calculator->calcular(null, null, null, $periodo, $periodo);
+            $sales = $calculator->calcular(null, null, null, $periodo, $periodo, atribucionVigente: true);
             foreach ($sales['registros'] as $row) $monthly[(int)$row['usuario_id']][$row['categoria']] = (float)$row['ventas_mensuales'][$periodo];
         } else {
             foreach (ConcursoBaseOficialStore::CATEGORIAS as $category) {
-                $detail = $calculator->calcular($selectedUser, $category, $mes, $periodo, $periodo);
+                $detail = $calculator->calcular($selectedUser, $category, $mes, $periodo, $periodo, atribucionVigente: true);
                 $monthly[$selectedUser][$category] = (float)$detail['total'];
                 $productDetails[$selectedUser][$category] = $detail['documentos'];
             }
@@ -481,7 +481,7 @@ final class GerenciaService
             }
             if ($detalleCierre && !isset($category['documentos'])) throw new RuntimeException('Detalle mensual de productos incompleto.', 409);
             $detail = isset($category['documentos']) ? ['total' => array_sum(array_column($category['documentos'], 'atribuida')), 'documentos' => $category['documentos']]
-                : (new ConcursoPromediosService($this->db, $this->analytics))->calcular($id, $name, $month, $period, $period);
+                : (new ConcursoPromediosService($this->db, $this->analytics))->calcular($id, $name, $month, $period, $period, atribucionVigente: true);
             if (abs((float)$detail['total'] - (float)$category['ventaMes']) > .011) {
                 throw new RuntimeException('El detalle de productos no coincide con la venta mensual.', 409);
             }
@@ -674,7 +674,7 @@ final class GerenciaService
                 + array_intersect_key($vendorBase, ['baseInicialCero' => true]));
         }
         $periodo = sprintf('2026-%02d', $mes);
-        $result = (new ConcursoPromediosService($this->db, $this->analytics))->calcular($id, $category, $mes, $periodo, $periodo);
+        $result = (new ConcursoPromediosService($this->db, $this->analytics))->calcular($id, $category, $mes, $periodo, $periodo, atribucionVigente: true);
         return ['ok' => true, 'documentos' => $result['documentos'], 'total' => $result['total']];
     }
 

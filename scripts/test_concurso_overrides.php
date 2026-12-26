@@ -83,7 +83,7 @@ foreach ([1,2] as $id) {
     $eq((float)$r['resumen'][$id]['puntosRecuperados'],0.0,'Ningún participante recibe puntos');
 }
 $source=file_get_contents(dirname(__DIR__).'/api/src/AnalyticsService.php');
-$eq(strpos($source,'$classified = $this->concursoAplicarClasificacionEfectiva(')<strpos($source,'self::splitSharedTypeCClientPoints($participants'),true,'Clasificación efectiva antes del split');
+$eq(strpos($source,'$classified = $this->concursoAplicarClasificacionEfectiva(')<strpos($source,'self::splitSharedClientPoints($participants'),true,'Clasificación efectiva antes del split');
 $revert($exclude);
 $eq($run(),$auto,'Revertir devuelve exactamente los eventos y puntos automáticos');
 $newExclude=$make('NUEVO','EXCLUIR');
